@@ -5,25 +5,25 @@ playlists:
     libraries: Movies, TV Shows
     mdblist_list: https://mdblist.com/lists/stealthgyro/marvel-cinematic-universe-mcu
     summary: Marvel Cinematic Universe In Order
-    url_poster: https://imgur.com/cx4CpKo
+    url_poster: https://i.imgur.com/cx4CpKo.png
   X-Men Movies Chronological Order:
     sync_to_users: all
     sync_mode: sync
     libraries: Movies, TV Shows
     mdblist_list: https://mdblist.com/lists/wheezer0610/x-men-universe
-    url_poster: https://imgur.com/SDliKrF
+    url_poster: https://i.imgur.com/SDliKrF.png
   Star Wars Chronological Order:
     sync_to_users: all
     sync_mode: sync
     libraries: Movies, TV Shows
     mdblist_list: https://mdblist.com/lists/kraftynic/star-wars-chronology
-    url_poster: https://imgur.com/3mjh2IC
+    url_poster: https://i.imgur.com/3mjh2IC.png
   Star Wars Movies Chronological Order:
     sync_to_users: all
     sync_mode: sync
     libraries: Movies, TV Shows
     trakt_list: https://trakt.tv/users/aethorne/lists/star-wars-movies-only-chronological?sort=rank,asc
-    url_poster: https://imgur.com/3mjh2IC
+    url_poster: https://i.imgur.com/3mjh2IC.png
   Walt Disney Animated Feature Films:
     sync_to_users: all
     sync_mode: sync
@@ -34,7 +34,7 @@ playlists:
     sync_mode: sync
     libraries: Movies, TV Shows
     mdblist_list: https://mdblist.com/lists/hdlists/james-bond-movies
-    url_poster: https://imgur.com/D32fFj3
+    url_poster: https://i.imgur.com/D32fFj3.png
   Fast & Furious Movies Chronological Order:
     sync_to_users: all
     sync_mode: sync
@@ -42,31 +42,31 @@ playlists:
     mdblist_list:
       url: https://mdblist.com/lists/jamestrakt8462/fast-and-furious-collection
       sort_by: released.desc
-    url_poster: https://imgur.com/xD4UaZr
+    url_poster: https://i.imgur.com/xD4UaZr.png
   Harry Potter Movies Chronological Order:
     sync_to_users: all
     sync_mode: sync
     libraries: Movies, TV Shows
     mdblist_list: https://mdblist.com/lists/thebirdod/harry-potter-collection
-    url_poster: https://imgur.com/U9hMb2s
+    url_poster: https://i.imgur.com/U9hMb2s.png
   Lord of the Rings Movies Chronological Order:
     sync_to_users: all
     sync_mode: sync
     libraries: Movies, TV Shows
     mdblist_list: https://mdblist.com/lists/wheezer0610/lord-of-the-rings
-    url_poster: https://imgur.com/kBTAKrD
+    url_poster: https://i.imgur.com/kBTAKrD.png
   Jurassic Park Movies Chronological Order:
     sync_to_users: all
     sync_mode: sync
     libraries: Movies, TV Shows
     mdblist_list: https://mdblist.com/lists/thebirdod/jurassic-park-collection
-    url_poster: https://imgur.com/OGGfRwb
+    url_poster: https://i.imgur.com/OGGfRwb.png
   Hunger Games Movies Chronological Order:
     sync_to_users: all
     sync_mode: sync
     libraries: Movies, TV Shows
     trakt_list: https://trakt.tv/users/totes30/lists/hunger-games?sort=released,asc
-    url_poster: https://imgur.com/5zGSCgb
+    url_poster: https://i.imgur.com/5zGSCgb.png
   Top Gear/Grand Tour Specials:
     sync_to_users: all
     sync_mode: sync
@@ -79,14 +79,10 @@ playlists:
     sync_mode: sync
     libraries: Movies, TV Shows
     builder_level: episode
-    imdb_list:
-      - list_id: ls025976544
-      - list_id: ls003863000
-      - list_id: ls027454200
-      - list_id: ls027886673
-      - list_id: ls097998599
-      - list_id: ls000096828
-      - list_id: ls4152410162
-      - list_id: ls091759067
+    imdb_search:
+      type: "movie,tv_movie,tv_episode,tv_special"
+      list.any: "ls025976544,ls003863000,ls027454200,ls027886673,ls097998599,ls000096828,ls4152410162,ls091759067"
+      sort_by: title.asc
+      limit: 0
     summary: Christmas movies and television episodes.
     url_poster: https://i.imgur.com/QwpFuM9.png
