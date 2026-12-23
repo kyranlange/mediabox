@@ -245,5 +245,80 @@ class TestContainerDirPermissions(unittest.TestCase):
             self.assertFalse(migrate.check_dir_writable_by_ids(d, st.st_uid + 1, st.st_gid + 1))
 
 
+class TestEnsureKometaConfig(unittest.TestCase):
+    def test_copies_template_with_locip_and_optional_tokens_only_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kdir = Path(tmp) / "plex-meta-manager"
+            kdir.mkdir()
+            tmpl = kdir / "config.yml.template"
+            live = kdir / "config.yml"
+            tmpl.write_text(
+                "plex:\n"
+                "  url: http://locip:32400\n"
+                "  token: \n"
+                "tmdb:\n"
+                "  apikey: \n"
+                "tautulli:\n"
+                "  url: http://locip:8181\n"
+                "  apikey: \n"
+                "radarr:\n"
+                "  url: http://locip:7878\n"
+                "  token: \n"
+                "sonarr:\n"
+                "  url: http://locip:8989\n"
+                "  token: \n",
+                encoding="utf-8",
+            )
+
+            created = migrate.ensure_kometa_config(
+                kdir,
+                locip="192.168.1.50",
+                tokens={
+                    "plex": "plex-tok:123",
+                    "tmdb": "tmdb-key",
+                    "radarr": "radarr-tok",
+                    "sonarr": "",
+                },
+            )
+            self.assertTrue(created)
+            rendered = live.read_text(encoding="utf-8")
+            self.assertIn("url: http://192.168.1.50:32400", rendered)
+            self.assertIn("url: http://192.168.1.50:8181", rendered)
+            self.assertIn("url: http://192.168.1.50:7878", rendered)
+            self.assertIn("url: http://192.168.1.50:8989", rendered)
+            self.assertIn('token: "plex-tok:123"', rendered)
+            self.assertIn('apikey: "tmdb-key"', rendered)
+            self.assertIn('token: "radarr-tok"', rendered)
+            # Unsupplied tautulli/sonarr stay empty
+            self.assertIn("tautulli:\n  url: http://192.168.1.50:8181\n  apikey: \n", rendered)
+            self.assertIn("sonarr:\n  url: http://192.168.1.50:8989\n  token: \n", rendered)
+
+            # Existing live config with real tokens must never be overwritten
+            live.write_text("plex:\n  token: real-secret-token\n", encoding="utf-8")
+            tmpl.write_text("plex:\n  token:\n  timeout: 90\n", encoding="utf-8")
+
+            created_again = migrate.ensure_kometa_config(
+                kdir, locip="10.0.0.1", tokens={"plex": "new-tok"}
+            )
+            self.assertFalse(created_again)
+            self.assertEqual(
+                live.read_text(encoding="utf-8"),
+                "plex:\n  token: real-secret-token\n",
+            )
+
+    def test_rejects_non_regular_target_and_missing_template(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kdir = Path(tmp) / "missing_tmpl"
+            kdir.mkdir()
+            with self.assertRaises(RuntimeError):
+                migrate.ensure_kometa_config(kdir)
+
+            kdir_bad = Path(tmp) / "bad_target"
+            (kdir_bad / "config.yml").mkdir(parents=True)
+            (kdir_bad / "config.yml.template").write_text("plex:\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                migrate.ensure_kometa_config(kdir_bad)
+
+
 if __name__ == "__main__":
     unittest.main()

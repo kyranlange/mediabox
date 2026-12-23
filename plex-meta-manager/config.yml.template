@@ -67,7 +67,7 @@ webhooks:                                       # Can be individually specified 
   changes:
   delete:
 plex:                                           # Can be individually specified per library as well; REQUIRED for the script to run
-  url: http://192.168.1.10:32400
+  url: http://locip:32400
   token: 
   timeout: 60
   clean_bundles: false
@@ -81,7 +81,7 @@ tmdb:                                           # REQUIRED for the script to run
   cache_expiration: 60
   region:
 tautulli:                                       # Can be individually specified per library as well
-  url: http://192.168.1.10:8181
+  url: http://locip:8181
   apikey: 
 omdb:
   apikey:
@@ -97,7 +97,7 @@ anidb:                                          # Not required for AniDB builder
   language: en
   client:
 radarr:                                         # Can be individually specified per library as well
-  url: http://192.168.1.10:7878
+  url: http://locip:7878
   token: 
   add_missing: false
   add_existing: false
@@ -113,7 +113,7 @@ radarr:                                         # Can be individually specified 
   ignore_cache: false
   monitor_existing: false
 sonarr:                                         # Can be individually specified per library as well
-  url: http://192.168.1.10:8989
+  url: http://locip:8989
   token: 
   add_missing: false
   add_existing: false

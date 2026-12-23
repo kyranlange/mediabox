@@ -142,7 +142,8 @@ class Ci:
                     (
                         "import glob, yaml\n"
                         "files = ['docker-compose.yml', *glob.glob('prep/*.yaml'), "
-                        "*glob.glob('plex-meta-manager/*.yml')]\n"
+                        "*glob.glob('plex-meta-manager/*.yml'), "
+                        "'plex-meta-manager/config.yml.template']\n"
                         "for p in files:\n"
                         "    with open(p, encoding='utf-8') as f:\n"
                         "        yaml.safe_load(f)\n"

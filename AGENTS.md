@@ -66,7 +66,9 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   network namespace; `deluge` and `sabnzbd` intentionally keep `./delugevpn/config` and
   `./sabnzbdvpn/config` host paths for zero-migration upgrades; `wud` mounts `./docker-compose.yml`
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
-  is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`); `*arr` services
+  is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`), with
+  `plex-meta-manager/config.yml.template` tracked in Git and live `plex-meta-manager/config.yml`
+  gitignored (`mediabox.py` copies the template only when `config.yml` is missing); `*arr` services
   and `jackett` mount `${DLDIR}/complete` while `mediabox.py` creates `completed` and `incomplete`.
 
 ### Workflow
@@ -147,7 +149,7 @@ Validation commands safe to run in a checkout without starting the stack:
 - YAML syntax:
   ```bash
   python3 -c 'import glob, yaml
-  for p in ["docker-compose.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml")]:
+  for p in ["docker-compose.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml"), "plex-meta-manager/config.yml.template"]:
       yaml.safe_load(open(p))'
   ```
 - Compose config validation (use a temporary env file outside the repo and remove any temporary

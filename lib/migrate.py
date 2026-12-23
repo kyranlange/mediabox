@@ -185,3 +185,82 @@ def check_dir_writable_by_ids(path: Path, uid: int, gid: int) -> bool:
     if st.st_gid == gid and (mode & 0o070) == 0o070:
         return True
     return (mode & 0o007) == 0o007
+
+
+_KOMETA_TOKEN_FIELDS: dict[str, str] = {
+    "plex": "token",
+    "tmdb": "apikey",
+    "tautulli": "apikey",
+    "radarr": "token",
+    "sonarr": "token",
+}
+
+
+def _apply_kometa_tokens(text: str, tokens: dict[str, str]) -> str:
+    """Inject optional YAML-quoted tokens into matching Kometa config sections."""
+    lines = text.splitlines(keepends=True)
+    current_section: str | None = None
+    out: list[str] = []
+
+    for line in lines:
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            out.append(line)
+            continue
+
+        indent = len(line) - len(stripped)
+        if indent == 0 and ":" in stripped:
+            section = stripped.split(":", 1)[0].strip()
+            current_section = section
+            out.append(line)
+            continue
+
+        if current_section in _KOMETA_TOKEN_FIELDS:
+            field = _KOMETA_TOKEN_FIELDS[current_section]
+            token_val = tokens.get(current_section, "").strip()
+            if token_val and stripped.startswith(f"{field}:"):
+                if "\n" in token_val or "\r" in token_val:
+                    raise ValueError(
+                        f"Kometa token for '{current_section}' cannot contain newlines."
+                    )
+                newline = "\n" if line.endswith("\n") else ""
+                out.append(f"{' ' * indent}{field}: {json.dumps(token_val)}{newline}")
+                continue
+
+        out.append(line)
+
+    return "".join(out)
+
+
+def ensure_kometa_config(
+    kometa_dir: Path = Path("plex-meta-manager"),
+    locip: str | None = None,
+    tokens: dict[str, str] | None = None,
+) -> bool:
+    """Render config.yml.template to config.yml only when config.yml does not exist.
+
+    Substitutes locip literally and optionally injects YAML-quoted tokens for
+    plex, tmdb, tautulli, radarr, and sonarr. Never overwrites an existing
+    plex-meta-manager/config.yml so live API tokens and Kometa Quickstart edits
+    stay intact. Returns True if created.
+    """
+    template = kometa_dir / "config.yml.template"
+    live = kometa_dir / "config.yml"
+
+    if live.is_symlink() or (live.exists() and not live.is_file()):
+        raise RuntimeError(f"{live} exists and is not a regular file.")
+
+    if live.is_file():
+        return False
+
+    if not template.is_file():
+        raise RuntimeError(f"Missing Kometa config template: {template}")
+
+    content = template.read_text(encoding="utf-8")
+    if locip:
+        content = content.replace("locip", locip)
+    if tokens:
+        content = _apply_kometa_tokens(content, tokens)
+
+    live.write_text(content, encoding="utf-8")
+    return True

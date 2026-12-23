@@ -196,6 +196,32 @@ def _docker_service_cmd(action: str, container: str) -> None:
         )
 
 
+def _prompt_kometa_tokens() -> dict[str, str]:
+    """Optionally collect core Kometa tokens (hidden input, Enter to skip)."""
+    if not sys_lib.prompt_yes_no(
+        "Would you like to enter Kometa API tokens now "
+        "(otherwise configure later via Kometa Quickstart)?",
+        default=False,
+    ):
+        return {}
+
+    print("\nEnter any Kometa tokens you have ready (input is hidden; press Enter to skip):")
+    prompts = (
+        ("plex", "  Plex token: "),
+        ("tmdb", "  TMDb API key: "),
+        ("tautulli", "  Tautulli API key: "),
+        ("radarr", "  Radarr API token: "),
+        ("sonarr", "  Sonarr API token: "),
+    )
+    tokens: dict[str, str] = {}
+    for key, label in prompts:
+        val = getpass.getpass(label).strip()
+        if val:
+            tokens[key] = val
+    print()
+    return tokens
+
+
 def _sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> None:
     """Sync prep/*.yaml into homepage/*.yaml using 3-way merge with .new fallback."""
     needs_review: list[tuple[Path, Path]] = []
@@ -416,6 +442,10 @@ def main() -> int:
         )
         print()
 
+    kometa_tokens: dict[str, str] = {}
+    if not Path("plex-meta-manager/config.yml").exists():
+        kometa_tokens = _prompt_kometa_tokens()
+
     # Validate/create WUD, Gluetun, and Homepage secret files and resolve VPN region
     # BEFORE stopping the running stack or backing up .env so cancellation leaves state intact.
     try:
@@ -499,6 +529,16 @@ def main() -> int:
     _archive_legacy_backups()
     _warn_container_permissions(puid, pgid, dirs["BOOKDIR"])
     _sync_homepage_configs(locip, thishost, puid, pgid)
+    try:
+        if migrate.ensure_kometa_config(
+            Path("plex-meta-manager"), locip=locip, tokens=kometa_tokens
+        ):
+            print(
+                "Created plex-meta-manager/config.yml from config.yml.template; "
+                "configure remaining tokens or OAuth via Kometa Quickstart."
+            )
+    except (RuntimeError, ValueError, PermissionError) as exc:
+        print(f"Warning: could not initialise Kometa config ({exc}).", file=sys.stderr)
 
     # Gracefully stop and remove retired containers (no SIGKILL) and archive muximux/.
     retired, retire_errors = migrate.retire_legacy_containers()

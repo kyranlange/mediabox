@@ -79,7 +79,7 @@ Once the prerequisites are all taken care of you can move forward with using med
     cd /opt/mediabox/
     ```
 
-4.  Configure Kometa in `plex-meta-manager/config.yml`, or use Kometa Quickstart at `http://<IP_ADDRESS>:7171`. See the [Kometa Quickstart guide](https://kometa.wiki/en/latest/kometa/scripts/quickstart/) for setup details.
+4.  Configure Kometa in `plex-meta-manager/config.yml` (`mediabox.py` renders it from `plex-meta-manager/config.yml.template` with your LAN IP and optional hidden token prompts when `config.yml` is missing, and never overwrites it; `config.yml` is gitignored so live tokens never conflict with `git pull`), or use Kometa Quickstart at `http://<IP_ADDRESS>:7171`. See the [Kometa Quickstart guide](https://kometa.wiki/en/latest/kometa/scripts/quickstart/) for setup details.
 
 5.  Run `./mediabox.sh` (or `./mediabox.py`) as the non-root account that owns the checkout and has Docker access. Do not run it with `sudo`; `mediabox.py` exits if run as root. Containers run with the `mediabox` account's UID/GID.
 
@@ -142,6 +142,8 @@ WUD checks container images every six hours and automatically updates Compose-ma
 ### Kometa Quickstart
 
 Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application data is stored in `kometa-quickstart/`; the existing Kometa configuration is mounted at `/kometa-config`. To work with the configuration used by the Kometa container, choose Quickstart's external/containerized config mode and set its config path to `/kometa-config`. Kometa continues to run in its separate container. Keep port 7171 on a trusted network; do not expose it directly to the internet.
+
+When upgrading an older checkout where `plex-meta-manager/config.yml` was previously tracked in Git, back up your live `plex-meta-manager/config.yml` before `git pull`, then restore it as an untracked file afterwards.
 
 ## Development & CI
 

@@ -87,18 +87,18 @@ Goal: Make `mediabox.sh` safe and idempotent for upgrading a long-running, pre-G
   - Synced `homepage/*.yaml` before `docker compose up` (while `homepage` is stopped) with `PermissionError` handling and `diff -u` instructions.
   - Updated `.dagger/modules/ci/src/ci/__init__.py` (`git` in `python_env` and `homepage/.env` placeholder in `yaml_and_compose`), `README.md`, and `AGENTS.md`.
 
-#### Phase 4: Kometa `config.yml.template` Conversion
+#### Phase 4: Kometa `config.yml.template` Conversion *(done — ready for commit)*
 
-- **Commit scope:** `plex-meta-manager/config.yml.template`, `.gitignore`, `mediabox.sh`, `README.md`, `AGENTS.md`
-- **Adversarial review:** Never
+- **Commit scope:** `plex-meta-manager/config.yml.template` (renamed from `config.yml`), `.gitignore`, `lib/migrate.py`, `tests/test_migrate.py`, `mediabox.py`, `.dagger/modules/ci/src/ci/__init__.py`, `README.md`, `AGENTS.md`, `implementation-plan.md`
+- **Adversarial review:** Never (branch-wide review covers Phases 1–3)
 
-- [ ] **P4-1: Rename `plex-meta-manager/config.yml` to `config.yml.template`** (`plex-meta-manager/config.yml`, `.gitignore`)
-  - `git mv plex-meta-manager/config.yml plex-meta-manager/config.yml.template`.
-  - Add `plex-meta-manager/config.yml` to `.gitignore` so live tokens and Kometa Quickstart edits remain untracked.
-- [ ] **P4-2: Initialise `plex-meta-manager/config.yml` safely in `mediabox.sh`** (`mediabox.sh`, `README.md`, `AGENTS.md`)
-  - Copy `plex-meta-manager/config.yml.template` to `plex-meta-manager/config.yml` only when `config.yml` is missing.
-  - Never overwrite an existing `plex-meta-manager/config.yml`.
-  - Document the one-time server migration step in `README.md` and update `AGENTS.md`.
+- [x] **P4-1: Rename `plex-meta-manager/config.yml` to `config.yml.template`** (`plex-meta-manager/config.yml.template`, `.gitignore`)
+  - Renamed `plex-meta-manager/config.yml` to `plex-meta-manager/config.yml.template`.
+  - Added `plex-meta-manager/config.yml` to `.gitignore` so live tokens and Kometa Quickstart edits stay untracked.
+- [x] **P4-2: Initialise `plex-meta-manager/config.yml` safely in `mediabox.py`** (`lib/migrate.py`, `tests/test_migrate.py`, `mediabox.py`, `.dagger/modules/ci/src/ci/__init__.py`, `README.md`, `AGENTS.md`)
+  - Replaced hardcoded `192.168.1.10` with `locip` in `config.yml.template`.
+  - Added `ensure_kometa_config` to render `config.yml.template` with `locip` and optional hidden token prompts (`plex`, `tmdb`, `tautulli`, `radarr`, `sonarr`) only when `config.yml` is missing, never overwriting an existing live `config.yml`.
+  - Added `plex-meta-manager/config.yml.template` to CI YAML validation and documented the one-time server migration step in `README.md` and `AGENTS.md`.
 
 #### Live-Server Pre-Gluetun Upgrade Runbook
 
@@ -120,6 +120,7 @@ Follow these precautions on the existing server **before** running the updated `
 
 Future project workstreams and known tech debt to prioritise after active work:
 
+- [ ] **Auto-discover local service API keys post-launch**: Read generated API keys/tokens from local service configs (`radarr/config.xml`, `sonarr/config.xml`, `lidarr/config.xml`, `sabnzbdvpn/config/sabnzbd.ini`, `tautulli/config.ini`, `plex/.../Preferences.xml`) after startup to pre-fill `homepage/.env` (`HOMEPAGE_VAR_*`) and optionally `plex-meta-manager/config.yml`, handling container `mediabox`-owned permission constraints cleanly.
 - [ ] **Reconcile download directory naming (`complete` vs `completed`)**: `*arr` services and `jackett` mount `${DLDIR}/complete` in `docker-compose.yml`, while `mediabox.py` creates `completed` and `incomplete`. Decide whether to standardise with a non-destructive migration or document explicitly.
 - [ ] **Audit unused `.env` / Compose fields**: `PMSTAG` is prompted and written to `.env` but `plex` in `docker-compose.yml` hardcodes `plexinc/pms-docker:latest`; `PWD` is written to `.env` as a legacy Minio carryover; `speedtest` hardcodes `DISPLAY_TIMEZONE="Australia/Adelaide"` instead of `${TZ}`.
 - [ ] **Audit direct Docker socket mounts**: Review `glances` (`/var/run/docker.sock:ro`), `netdata` (`/var/run/docker.sock:rw`), `portainer`, and `wud` against `dockerproxy` where feasible.
@@ -130,4 +131,7 @@ Future project workstreams and known tech debt to prioritise after active work:
 
 - [x] Replace archived binhex VPN images with Gluetun, Deluge, and SABnzbd (`37dc700`, `7b1e98a` on `main`).
 - [x] Phase 1: Rewrite Mediabox setup scripts in stdlib-only Python 3 with thin `.sh` shims and hardened upgrades (`c0a4e9b` on `harden-mediabox-upgrade`).
-- [x] Set up Dagger v1.0.0 CI (`dagger check` + `.github/workflows/ci.yml`) running unit tests with `lib/` coverage, Ruff lint/format, Mypy, ShellCheck, YAML, and `docker compose config -q`.
+- [x] Set up Dagger v1.0.0 CI (`dagger check` + `.github/workflows/ci.yml`) running unit tests with `lib/` coverage, Ruff lint/format, Mypy, ShellCheck, YAML, and `docker compose config -q` (`f82cb45` on `harden-mediabox-upgrade`).
+- [x] Phase 2: Safe legacy container retirement, Deluge/Jackett JSON patching, bounded waits, and permission audits (`dadd517` on `harden-mediabox-upgrade`).
+- [x] Phase 3: Homepage `HOMEPAGE_VAR_*` secrets in `chmod 600` `homepage/.env`, `thishost` fix, and 3-way merge with `.new` safe fallback (`4fad427` on `harden-mediabox-upgrade`).
+- [x] Phase 4: Convert `plex-meta-manager/config.yml` to tracked `config.yml.template`, gitignore live `config.yml`, and initialise only when missing.
