@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from lib import env as env_lib
+from lib import homepage as homepage_lib
 from lib import migrate
 from lib import system as sys_lib
 from lib import vpn as vpn_lib
@@ -195,16 +196,49 @@ def _docker_service_cmd(action: str, container: str) -> None:
         )
 
 
+def _sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> None:
+    """Sync prep/*.yaml into homepage/*.yaml using 3-way merge with .new fallback."""
+    needs_review: list[tuple[Path, Path]] = []
+    for filename in homepage_lib.HOMEPAGE_TEMPLATE_FILES:
+        template_path = Path("prep") / filename
+        target_path = Path("homepage") / filename
+        base_path = Path("homepage/.base") / filename
+        try:
+            status = homepage_lib.sync_homepage_file(
+                template_path, target_path, base_path, locip, thishost
+            )
+        except PermissionError as exc:
+            print(
+                f"Warning: could not update {target_path} ({exc}). "
+                f"Container-owned files under homepage/ may be owned by {puid}:{pgid}.",
+                file=sys.stderr,
+            )
+            continue
+
+        if status == "merged":
+            print(f"Merged upstream updates into {target_path}.")
+        elif status in ("conflict", "deferred"):
+            needs_review.append((target_path, target_path.with_name(f"{filename}.new")))
+
+    if needs_review:
+        print(
+            "\nHomepage notice: existing config file(s) were left untouched to preserve your edits.\n"
+            "Review and merge new upstream template changes with:"
+        )
+        for live_path, new_path in needs_review:
+            print(f"  diff -u {live_path} {new_path}")
+        print("Then restart Homepage: docker compose restart homepage\n")
+
+
 def _configure_post_launch(
     locip: str,
-    thishost: str,
     daemonun: str,
     daemonpass: str,
     is_upgrade: bool,
     puid: int,
     pgid: int,
 ) -> int:
-    print("Configuring Deluge, Jackett, and Homepage")
+    print("Configuring Deluge and Jackett")
     print("This may take a few minutes...\n")
 
     core_conf = Path("delugevpn/config/core.conf")
@@ -258,38 +292,6 @@ def _configure_post_launch(
         )
     finally:
         _docker_service_cmd("start", "jackett")
-
-    homepage_services = Path("homepage/services.yaml")
-    if not vpn_lib.wait_for_file(homepage_services, timeout=120.0):
-        print(
-            "Timed out waiting for homepage/services.yaml. Check 'docker compose logs homepage'.",
-            file=sys.stderr,
-        )
-        return 1
-
-    _docker_service_cmd("stop", "homepage")
-    try:
-        for filename in ("services.yaml", "settings.yaml", "docker.yaml", "bookmarks.yaml"):
-            shutil.copyfile(Path("prep") / filename, Path("homepage") / filename)
-
-        for target_name, replacements in (
-            ("services.yaml", (("locip", locip), ("daemonpass", daemonpass))),
-            ("docker.yaml", (("locip", locip),)),
-            ("settings.yaml", (("thishost", thishost),)),
-        ):
-            target_path = Path("homepage") / target_name
-            content = target_path.read_text(encoding="utf-8")
-            for old, new in replacements:
-                content = content.replace(old, new)
-            target_path.write_text(content, encoding="utf-8")
-    except PermissionError as exc:
-        print(
-            f"Warning: could not update Homepage configs ({exc}). "
-            f"Container-owned files under homepage/ may be owned by {puid}:{pgid}.",
-            file=sys.stderr,
-        )
-    finally:
-        _docker_service_cmd("start", "homepage")
 
     stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
     if stale_ovpn:
@@ -414,14 +416,17 @@ def main() -> int:
         )
         print()
 
-    # Validate/create WUD and Gluetun secret files and resolve VPN region BEFORE
-    # stopping the running stack or backing up .env so cancellation leaves state intact.
+    # Validate/create WUD, Gluetun, and Homepage secret files and resolve VPN region
+    # BEFORE stopping the running stack or backing up .env so cancellation leaves state intact.
     try:
         env_lib.ensure_wud_env(Path("wud"))
         vpn_lib.ensure_gluetun_env(Path("gluetun"))
+        created_hp_env = homepage_lib.ensure_homepage_env(Path("homepage"))
     except (RuntimeError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    if created_hp_env:
+        print("Created starter homepage/.env (mode 600) for Homepage widget API keys.")
 
     if change_vpn or not vpnregion:
         selected = vpn_lib.select_vpn_region()
@@ -493,6 +498,7 @@ def main() -> int:
 
     _archive_legacy_backups()
     _warn_container_permissions(puid, pgid, dirs["BOOKDIR"])
+    _sync_homepage_configs(locip, thishost, puid, pgid)
 
     # Gracefully stop and remove retired containers (no SIGKILL) and archive muximux/.
     retired, retire_errors = migrate.retire_legacy_containers()
@@ -518,7 +524,7 @@ def main() -> int:
         return 1
     print()
 
-    rc = _configure_post_launch(locip, thishost, daemonun, daemonpass, is_upgrade, puid, pgid)
+    rc = _configure_post_launch(locip, daemonun, daemonpass, is_upgrade, puid, pgid)
     if rc != 0:
         return rc
 

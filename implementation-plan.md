@@ -69,26 +69,23 @@ Goal: Make `mediabox.sh` safe and idempotent for upgrading a long-running, pre-G
   - Audited `qmcgaw/gluetun`: runs as root inside the container and only applies `PUID`/`PGID` to files Gluetun writes, not mounted `/gluetun/auth/config.toml`.
   - Warn with exact `sudo chown` commands when `./metube`, `./plex-meta-manager`, or `${BOOKDIR}/Audio Books` lack `mediabox` (`PUID:PGID`) write access.
 
-#### Phase 3: Homepage `HOMEPAGE_VAR_*` Secrets and 3-Way Merge
+#### Phase 3: Homepage `HOMEPAGE_VAR_*` Secrets and 3-Way Merge *(done — ready for commit)*
 
-- **Commit scope:** `docker-compose.yml`, `mediabox.sh`, `lib/`, `tests/`, `prep/services.yaml`, `prep/settings.yaml`, `.gitignore`, `README.md`, `AGENTS.md`
-- **Adversarial review:** Worth one (multi-service change spanning `docker-compose.yml`, `mediabox.sh`, `prep/`, and credential file)
+- **Commit scope:** `docker-compose.yml`, `mediabox.py`, `lib/homepage.py`, `tests/test_homepage.py`, `prep/services.yaml`, `prep/settings.yaml`, `.dagger/modules/ci/src/ci/__init__.py`, `README.md`, `AGENTS.md`, `implementation-plan.md`
+- **Adversarial review:** Worth one (multi-service change spanning `docker-compose.yml`, `mediabox.py`, `prep/`, and credential file)
 
-- [ ] **P3-1: Fix `prep/settings.yaml` hostname placeholder** (`prep/settings.yaml#L5`, `mediabox.sh#L371`)
-  - Change `title: thisishost Media Box` to `title: thishost Media Box`.
-- [ ] **P3-2: Move Homepage widget secrets to `homepage/.env` (`HOMEPAGE_VAR_*`)** (`docker-compose.yml#L162-L176`, `prep/services.yaml`, `mediabox.sh#L368-L371`)
-  - Add `env_file: ./homepage/.env` to `homepage` in `docker-compose.yml`.
-  - Generate starter `homepage/.env` (`umask 077`, `chmod 600`, gitignored) if absent, with placeholder `HOMEPAGE_VAR_*` keys for Deluge, SABnzbd, Lidarr, Ombi, Radarr, Sonarr, Portainer, Tautulli, Plex, Jellyfin, and AudioBookShelf.
-  - Reference `{{HOMEPAGE_VAR_*}}` in `prep/services.yaml` and remove unsafe `perl` interpolation of `$daemonpass`.
-  - Ensure `homepage/.env` exists before `docker compose stop` and `docker compose up`.
-  - Document in `README.md` that Homepage's Deluge widget expects the Deluge Web UI password (not necessarily the daemon RPC password).
-- [ ] **P3-3: Implement tested 3-way merge for `homepage/*.yaml` with `.new` fallback** (`mediabox.sh#L362-L373`, `prep/`)
-  - Write failing tests covering fresh install, clean 3-way merge, first upgrade without baseline, merge conflict fallback, and unchanged no-op.
-  - Render `prep/{services,settings,docker,bookmarks}.yaml` with literal placeholder replacement (no regex/code interpolation).
-  - Fresh install (target missing): write rendered file to `homepage/<file>` and save baseline in `homepage/.base/<file>`.
-  - Upgrade with existing `homepage/.base/<file>`: run `git merge-file` on a temp copy; if exit `0`, atomically update `homepage/<file>` and refresh `homepage/.base/<file>`.
-  - First upgrade (no `.base` yet) or merge conflict: leave live `homepage/<file>` untouched, write rendered output to `homepage/<file>.new` when different, and print `diff -u` instructions.
-  - Update `README.md` and `AGENTS.md`.
+- [x] **P3-1: Fix `prep/settings.yaml` hostname placeholder** (`prep/settings.yaml#L5`)
+  - Changed `title: thisishost Media Box` to `title: thishost Media Box`.
+- [x] **P3-2: Move Homepage widget secrets to `homepage/.env` (`HOMEPAGE_VAR_*`)** (`docker-compose.yml`, `prep/services.yaml`, `lib/homepage.py`, `mediabox.py`)
+  - Added `env_file: ./homepage/.env` to `homepage` in `docker-compose.yml`.
+  - Created `ensure_homepage_env` (`O_NOFOLLOW`, `chmod 600`, gitignored) generating starter `HOMEPAGE_VAR_*` keys for all 11 widget services without rotating existing entries.
+  - Updated `prep/services.yaml` to reference `"{{HOMEPAGE_VAR_*}}"` and removed `$daemonpass` substitution.
+  - Ensured `homepage/.env` exists before `docker compose stop` and `docker compose up`.
+  - Documented in `README.md` that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge Web UI password.
+- [x] **P3-3: Implement tested 3-way merge for `homepage/*.yaml` with `.new` fallback** (`lib/homepage.py`, `tests/test_homepage.py`, `mediabox.py`)
+  - Implemented `render_homepage_template` (literal `locip`/`thishost` substitution) and `sync_homepage_file` (`git merge-file` against `homepage/.base/` with `.new` safe fallback on first upgrade or conflict).
+  - Synced `homepage/*.yaml` before `docker compose up` (while `homepage` is stopped) with `PermissionError` handling and `diff -u` instructions.
+  - Updated `.dagger/modules/ci/src/ci/__init__.py` (`git` in `python_env` and `homepage/.env` placeholder in `yaml_and_compose`), `README.md`, and `AGENTS.md`.
 
 #### Phase 4: Kometa `config.yml.template` Conversion
 

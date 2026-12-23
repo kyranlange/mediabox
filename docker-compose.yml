@@ -172,6 +172,9 @@ services:
         container_name: homepage
         restart: unless-stopped
         network_mode: "bridge"
+        env_file:
+            # Holds HOMEPAGE_VAR_* widget API keys/passwords (chmod 600, gitignored).
+            - './homepage/.env'
         ports:
             - '${IP_ADDRESS}:80:3000'
         environment:

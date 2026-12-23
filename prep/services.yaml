@@ -18,7 +18,7 @@
         widget:
             type: deluge
             url: http://locip:8112
-            password: daemonpass
+            password: "{{HOMEPAGE_VAR_DELUGE_PASSWORD}}"
     - Jackett:
         icon: jackett.png
         href: http://locip:9117
@@ -43,10 +43,10 @@
         description: Usenet Downloader
         server: my-docker
         container: sabnzbd
-        widget: 
+        widget:
             type: sabnzbd
             url: http://locip:8080
-            key: 
+            key: "{{HOMEPAGE_VAR_SABNZBD_API_KEY}}"
 
 
 - Managing:
@@ -67,7 +67,7 @@
         widget:
             type: lidarr
             url: http://locip:8686
-            key: 
+            key: "{{HOMEPAGE_VAR_LIDARR_API_KEY}}"
     - Ombi:
         icon: "ombi.png"
         href: "http://locip:3579"
@@ -78,7 +78,7 @@
         widget:
             type: ombi
             url: http://locip:3579
-            key: 
+            key: "{{HOMEPAGE_VAR_OMBI_API_KEY}}"
     - Radarr:
         icon: "radarr.png"
         href: "http://locip:7878"
@@ -89,7 +89,7 @@
         widget:
             type: radarr
             url: http://locip:7878
-            key: 
+            key: "{{HOMEPAGE_VAR_RADARR_API_KEY}}"
     - Sonarr:
         icon: "sonarr.png"
         href: "http://locip:8989"
@@ -100,7 +100,7 @@
         widget:
             type: sonarr
             url: http://locip:8989
-            key: 
+            key: "{{HOMEPAGE_VAR_SONARR_API_KEY}}"
     - Kometa Quickstart:
         icon: /icons/kometa-quickstart.webp
         href: "http://locip:7171"
@@ -142,7 +142,7 @@
             type: portainer
             url: http://locip:9000
             env: 1
-            key: 
+            key: "{{HOMEPAGE_VAR_PORTAINER_API_KEY}}"
     - Speedtest:
         icon: "speedtest-tracker"
         href: "http://locip:8765"
@@ -163,7 +163,7 @@
         widget:
             type: tautulli
             url: http://locip:8181
-            key: 
+            key: "{{HOMEPAGE_VAR_TAUTULLI_API_KEY}}"
 
 - Watching:
     - Plex:
@@ -176,7 +176,7 @@
         widget:
             type: plex
             url: http://locip:32400
-            key: 
+            key: "{{HOMEPAGE_VAR_PLEX_TOKEN}}"
     - Jellyfin:
         href: http://locip:8096/web
         siteMonitor: http://locip:8096/web
@@ -187,7 +187,7 @@
         widget:
             type: jellyfin
             url: http://locip:8096
-            key: 
+            key: "{{HOMEPAGE_VAR_JELLYFIN_API_KEY}}"
             enableBlocks: true # optional, defaults to false
             enableNowPlaying: true # optional, defaults to true
             enableUser: true # optional, defaults to false
@@ -204,5 +204,4 @@
         widget:
             type: audiobookshelf
             url: http://locip:13378
-            key: 
-            
+            key: "{{HOMEPAGE_VAR_AUDIOBOOKSHELF_API_KEY}}"

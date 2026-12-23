@@ -41,6 +41,17 @@ class Ci:
             core()
             .container()
             .from_(PYTHON_IMAGE)
+            .with_exec(
+                [
+                    "sh",
+                    "-ec",
+                    (
+                        "apt-get update -qq && "
+                        "apt-get install -y -qq --no-install-recommends git && "
+                        "rm -rf /var/lib/apt/lists/*"
+                    ),
+                ]
+            )
             .with_mounted_cache("/root/.cache/pip", pip_cache)
             .with_exec(
                 [
@@ -152,8 +163,8 @@ class Ci:
                     "sh",
                     "-ec",
                     (
-                        "mkdir -p wud gluetun && "
-                        "touch wud/.env gluetun/.env gluetun/deluge.env && "
+                        "mkdir -p wud gluetun homepage && "
+                        "touch wud/.env gluetun/.env gluetun/deluge.env homepage/.env && "
                         "cat <<'EOF' > /tmp/mediabox.env\n"
                         "HOSTNAME=mediabox-ci\n"
                         "IP_ADDRESS=192.168.1.10\n"

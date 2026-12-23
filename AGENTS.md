@@ -36,9 +36,10 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   - Prefer `dockerproxy` (`locip:2375`, read-only) over mounting `/var/run/docker.sock`. Justify
     any direct Docker socket mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
-    `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`, PIA/Deluge
-    credentials, Homepage widget keys, Kometa tokens). Generated secret files (`wud/.env`,
-    `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be `chmod 600`.
+    `homepage/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`,
+    PIA/Deluge credentials, Homepage widget keys, Kometa tokens). Generated secret files
+    (`homepage/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
+    `gluetun/auth/config.toml`) must be `chmod 600`.
   - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through `gluetun`
     (`network_mode: "service:gluetun"`, `PORT_FORWARD_ONLY=true`, `VPN_PORT_FORWARDING=on`), with
     Gluetun's control server bound to `127.0.0.1:8000` and scoped to read-only routes in
@@ -53,9 +54,11 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   (create persistent directories and any `chmod 600` env files), `.gitignore` (ignore runtime data
   directories and backups), `prep/services.yaml` (plus any local icon in `prep/icons/`), and
   `README.md`.
-- **Edit `prep/*.yaml`, never `homepage/*.yaml`**: `mediabox.py` overwrites `homepage/*.yaml` from
-  `prep/*.yaml` on every run and replaces `locip`, `daemonpass`, and `thishost`. Keep those
-  placeholders intact and leave widget `key:` fields empty in `prep/services.yaml`.
+- **Edit `prep/*.yaml` for upstream templates; keep widget secrets in `homepage/.env`**:
+  `mediabox.py` renders `prep/*.yaml` (`locip` and `thishost` placeholders) and 3-way merges
+  changes into `homepage/*.yaml` against `homepage/.base/` via `git merge-file` (falling back to
+  `homepage/*.yaml.new` without overwriting live files on first upgrade or conflicts). Keep
+  `"{{HOMEPAGE_VAR_*}}"` placeholders intact in `prep/services.yaml`; never commit real keys.
 - **Use `docker compose` (v2 plugin)**, never legacy `docker-compose`.
 - **Check cross-service side-effects before editing**: `jellyfin` is intentionally commented out
   in `docker-compose.yml`; `gluetun` is excluded from WUD auto-recreate
@@ -92,7 +95,7 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   risk, naming the commits to review**:
   - **Always:** Docker socket mounts, Linux capabilities (`cap_add`), host networking or PID
     namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `lib/vpn.py`), credential
-    handling (`.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
+    handling (`.env`, `homepage/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
     `gluetun/auth/config.toml`), destructive or state-migrating changes in
     `mediabox.py`/`change_vpn.py`, or a new container image or tool.
   - **Worth one:** WUD auto-update changes, or a change spanning `docker-compose.yml`,
@@ -148,7 +151,8 @@ Validation commands safe to run in a checkout without starting the stack:
       yaml.safe_load(open(p))'
   ```
 - Compose config validation (use a temporary env file outside the repo and remove any temporary
-  `wud/.env`, `gluetun/.env`, and `gluetun/deluge.env` placeholders afterwards if absent):
+  `homepage/.env`, `wud/.env`, `gluetun/.env`, and `gluetun/deluge.env` placeholders afterwards if
+  absent):
   ```bash
   docker compose --env-file /tmp/mediabox.env config -q
   ```
