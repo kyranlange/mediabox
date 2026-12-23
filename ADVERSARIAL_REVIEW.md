@@ -179,49 +179,34 @@ Model families: distinct / same-family limitation recorded.
 - Priority invariants that must never regress:
   - Published ports in `docker-compose.yml` bind to `${IP_ADDRESS}` (never
     `0.0.0.0`), with no host port collisions.
-  - `mediabox.sh` and `change_vpn.sh` exit when run as root (`EUID -eq 0`), and
-    containers run as the non-root `mediabox` system account (`PUID`/`PGID` or
-    `user: "${PUID}:${PGID}"`).
-  - `mediabox.sh` never installs or updates Docker Engine, Docker Compose, or
-    host packages, and uses `docker compose` (v2 plugin), never legacy
-    `docker-compose`.
-  - Docker socket access uses read-only `dockerproxy` (`locip:2375`) unless a
-    direct `/var/run/docker.sock` mount is required and justified; every
-    `cap_add`, `pid: host`, `network_mode: host`, or `security_opt` is minimal
-    and justified.
-  - Torrent and Usenet clients (`delugevpn`, `sabnzbdvpn`) stay routed through
-    PIA VPN (`VPN_ENABLED=yes`, `STRICT_PORT_FORWARD=yes`,
-    `LAN_NETWORK=${CIDR_ADDRESS}`).
-  - No secrets, credentials, API keys, or generated runtime files (`.env`,
-    `*.env`, `wud/.env`, PIA/Deluge credentials, Homepage widget keys, Kometa
-    tokens) are committed; generated secret files (`wud/.env`) are `chmod 600`.
-  - `prep/*.yaml` remains the tracked source of truth for Homepage (retaining
-    `locip`, `daemonpass`, and `thishost` placeholders and empty widget `key:`
-    fields), while `homepage/*.yaml` stays generated and gitignored.
+  - Setup and management scripts exit when run as root (`EUID -eq 0`), never
+    install or update host packages or Docker components, use `docker compose`
+    v2, and run containers as the non-root `mediabox` account.
+  - Container privileges stay minimal: prefer read-only `dockerproxy` over
+    direct `/var/run/docker.sock` mounts, and justify every `cap_add`,
+    `pid: host`, `network_mode: host`, or `security_opt`.
+  - Download clients stay isolated behind the VPN gateway with an active
+    kill-switch and authenticated internal APIs or proxies.
+  - No secrets, credentials, API keys, or generated runtime files are
+    committed; generated secret files are `chmod 600` and gitignored.
+  - `prep/*.yaml` remains the tracked source of truth for Homepage templates
+    with placeholders intact and no committed credentials.
 - Known weak spots that always get a second pass:
-  - Shell quoting, word splitting, unquoted globs, `perl -i -pe` replacement
-    escaping (credentials or IPs containing `/` or metacharacters), infinite
-    `while [ ! -f ... ]` wait loops, and the `.env` -> `1.env` / `git stash` /
-    `git pull` self-restart flow in `mediabox.sh` and `change_vpn.sh`.
-  - Five-file service drift across `docker-compose.yml`, `mediabox.sh`,
-    `.gitignore`, `prep/services.yaml`, and `README.md`.
-  - Cross-service volume and path mismatches (`${DLDIR}/complete` vs
-    `completed`/`incomplete`, `${BOOKDIR}/Audio Books` vs
-    `content/books/audiobooks`, `plex-meta-manager/` shared by `kometa` and
-    `kometa-quickstart`, and `wud` mounting `./docker-compose.yml` at
-    `/opt/mediabox/docker-compose.yml:rw`).
-  - Unintended changes to `jellyfin` (intentionally commented out in
-    `docker-compose.yml`) or new runtime/backup files missing from `.gitignore`.
-  - Container image provenance, licences, and WUD auto-update settings that
-    could break or self-corrupt the running stack.
-- Out of scope: upstream PIA profiles in `ovpn/` (unless modified in the
-  reviewed diff) and legacy `prep/mediaboxconfig.html`.
+  - Shell safety in setup/helper scripts: quoting, word splitting, unquoted
+    globs, delimiter/regex escaping in in-place edits, wait loops, and
+    destructive upgrade or git operations.
+  - Multi-file drift when adding, removing, or renaming services across
+    Compose, scripts, `.gitignore`, Homepage templates, and `README.md` (see
+    `AGENTS.md`).
+  - Cross-service coupling: shared network namespaces, shared host volume
+    paths, and auto-update rules (WUD) recreating a container that other
+    services depend on.
+  - Container image provenance, licences, and maintenance status.
+- Out of scope: legacy `prep/mediaboxconfig.html`.
 - Review roles and fix workflow: R and C are external agents the maintainer
-  starts, never M. Fixes follow `AGENTS.md`: run all validation checks, write a
-  failing test first when adding testable logic, and get the maintainer's
-  approval before committing; M deletes the report once its findings are
-  resolved. Escalation authority: the repository's maintainer.
-- Scope: the commits the maintainer names, such as `master..HEAD`; a finding
+  starts, never M. Fixes follow `AGENTS.md`; M deletes the report once its
+  findings are resolved. Escalation authority: the repository's maintainer.
+- Scope: the commits the maintainer names, such as `main..HEAD`; a finding
   outside them is reported as out of scope, not fixed.
 - Report: R writes the final pre-fix report, in the Output format above, to
   `reviews/<branch>-<short commit hash>.md` (gitignored, replacing `/` in
@@ -229,8 +214,6 @@ Model families: distinct / same-family limitation recorded.
   per-lens verdict. Printing the report without writing the file is an
   incomplete review. M never edits the file.
 - Commands, run once by R before C's first audit, so C audits what they reveal:
-  `bash -n mediabox.sh change_vpn.sh`, the YAML parse check from `AGENTS.md`
-  `## Setup`, and (where Docker is available) containerised ShellCheck and
-  `docker compose --env-file /tmp/mediabox.env config -q` (removing any
-  temporary env files afterwards; record under `Not checked` if Docker is
-  unavailable).
+  every validation and test command listed in `AGENTS.md` `## Setup` (cleaning
+  up any temporary placeholder env files afterwards; record under `Not checked`
+  if Docker is unavailable).
