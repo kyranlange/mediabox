@@ -5,16 +5,15 @@ from __future__ import annotations
 
 import getpass
 import os
-import re
 import shutil
 import socket
 import subprocess
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 
 from lib import env as env_lib
+from lib import migrate
 from lib import system as sys_lib
 from lib import vpn as vpn_lib
 
@@ -91,15 +90,26 @@ def _prompt_media_directories() -> dict[str, str]:
     }
 
 
+def _safe_mkdir(path: Path) -> None:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except PermissionError:
+        print(
+            f"Warning: could not create directory '{path}' (permission denied); "
+            "ensure it exists and is writable by the 'mediabox' account.",
+            file=sys.stderr,
+        )
+
+
 def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
     resolved = dict(dirs)
     if not resolved["DLDIR"]:
-        Path("content/completed").mkdir(parents=True, exist_ok=True)
-        Path("content/incomplete").mkdir(parents=True, exist_ok=True)
+        _safe_mkdir(Path("content/completed"))
+        _safe_mkdir(Path("content/incomplete"))
         resolved["DLDIR"] = str(REPO_ROOT / "content")
     else:
-        Path(resolved["DLDIR"], "completed").mkdir(parents=True, exist_ok=True)
-        Path(resolved["DLDIR"], "incomplete").mkdir(parents=True, exist_ok=True)
+        _safe_mkdir(Path(resolved["DLDIR"], "completed"))
+        _safe_mkdir(Path(resolved["DLDIR"], "incomplete"))
 
     defaults = {
         "TVDIR": "content/tv",
@@ -112,10 +122,12 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
     for key, rel_path in defaults.items():
         if not resolved[key]:
             target = REPO_ROOT / rel_path
-            target.mkdir(parents=True, exist_ok=True)
-            if key == "BOOKDIR":
-                (target / "audiobooks").mkdir(parents=True, exist_ok=True)
+            _safe_mkdir(target)
             resolved[key] = str(target)
+
+    # Match docker-compose.yml's `${BOOKDIR}/Audio Books:/audiobooks` mount so
+    # Docker does not auto-create the directory owned by root:root.
+    _safe_mkdir(Path(resolved["BOOKDIR"], "Audio Books"))
     return resolved
 
 
@@ -157,7 +169,41 @@ def _docker_quiet(args: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _configure_post_launch(locip: str, thishost: str, daemonun: str, daemonpass: str) -> int:
+def _warn_container_permissions(puid: int, pgid: int, book_dir: str) -> None:
+    """Warn if directories mounted by non-root user-mapped containers lack mediabox write access."""
+    targets = (
+        (Path("metube"), "metube"),
+        (Path("plex-meta-manager"), "kometa"),
+        (Path(book_dir, "Audio Books"), "audiobookshelf"),
+    )
+    for path, service in targets:
+        if path.is_dir() and not migrate.check_dir_writable_by_ids(path, puid, pgid):
+            print(
+                f"Warning: '{path}' is not writable by '{LOCAL_USERNAME}' ({puid}:{pgid}), "
+                f"which '{service}' runs as. Fix with:\n"
+                f"  sudo chown -R {puid}:{pgid} '{path}'",
+                file=sys.stderr,
+            )
+
+
+def _docker_service_cmd(action: str, container: str) -> None:
+    proc = _docker_quiet([action, container])
+    if proc.returncode != 0:
+        print(
+            f"Warning: 'docker {action} {container}' exited with status {proc.returncode}.",
+            file=sys.stderr,
+        )
+
+
+def _configure_post_launch(
+    locip: str,
+    thishost: str,
+    daemonun: str,
+    daemonpass: str,
+    is_upgrade: bool,
+    puid: int,
+    pgid: int,
+) -> int:
     print("Configuring Deluge, Jackett, and Homepage")
     print("This may take a few minutes...\n")
 
@@ -170,50 +216,91 @@ def _configure_post_launch(locip: str, thishost: str, daemonun: str, daemonpass:
         )
         return 1
 
-    _docker_quiet(["stop", "deluge"])
-    Path("delugevpn/config/core.conf~").unlink(missing_ok=True)
-    core_text = core_conf.read_text(encoding="utf-8")
-    core_text = core_text.replace('"allow_remote": false,', '"allow_remote": true,')
-    core_text = core_text.replace('"move_completed": false,', '"move_completed": true,')
-    core_conf.write_text(core_text, encoding="utf-8")
-    _docker_quiet(["start", "deluge"])
+    _docker_service_cmd("stop", "deluge")
+    try:
+        Path("delugevpn/config/core.conf~").unlink(missing_ok=True)
+        deluge_res = migrate.patch_deluge_core_conf(core_conf, is_upgrade=is_upgrade)
+        if deluge_res["cleared_listen_interface"]:
+            print("Cleared stale VPN IP from delugevpn/config/core.conf listen_interface.")
+        migrate.ensure_deluge_auth_entry(Path("delugevpn/config/auth"), daemonun, daemonpass)
+    except PermissionError as exc:
+        print(
+            f"Warning: could not update Deluge config ({exc}). "
+            f"Container-owned files under delugevpn/config may be owned by {puid}:{pgid}.",
+            file=sys.stderr,
+        )
+    except ValueError as exc:
+        print(f"Warning: could not parse delugevpn/config/core.conf ({exc}).", file=sys.stderr)
+    finally:
+        _docker_service_cmd("start", "deluge")
 
     jackett_conf = Path("jackett/Jackett/ServerConfig.json")
-    while not jackett_conf.is_file():
-        time.sleep(1)
-    _docker_quiet(["stop", "jackett"])
-    jackett_text = jackett_conf.read_text(encoding="utf-8")
-    jackett_text = re.sub(
-        r'"FlareSolverrUrl": ".*",',
-        f'"FlareSolverrUrl": "http://{locip}:8191",',
-        jackett_text,
-    )
-    jackett_conf.write_text(jackett_text, encoding="utf-8")
-    _docker_quiet(["start", "jackett"])
+    if not vpn_lib.wait_for_file(jackett_conf, timeout=120.0):
+        print(
+            "Timed out waiting for jackett/Jackett/ServerConfig.json. "
+            "Check 'docker compose logs jackett'.",
+            file=sys.stderr,
+        )
+        return 1
 
-    auth_file = Path("delugevpn/config/auth")
-    with auth_file.open("a", encoding="utf-8") as handle:
-        handle.write(f"{daemonun}:{daemonpass}:10\n")
+    _docker_service_cmd("stop", "jackett")
+    try:
+        migrate.patch_jackett_flaresolverr_url(jackett_conf, locip)
+    except PermissionError as exc:
+        print(
+            f"Warning: could not update Jackett FlareSolverrUrl ({exc}). "
+            f"Container-owned files under jackett/Jackett may be owned by {puid}:{pgid}.",
+            file=sys.stderr,
+        )
+    except ValueError as exc:
+        print(
+            f"Warning: could not parse jackett/Jackett/ServerConfig.json ({exc}).", file=sys.stderr
+        )
+    finally:
+        _docker_service_cmd("start", "jackett")
 
     homepage_services = Path("homepage/services.yaml")
-    while not homepage_services.is_file():
-        time.sleep(1)
-    _docker_quiet(["stop", "homepage"])
-    for filename in ("services.yaml", "settings.yaml", "docker.yaml", "bookmarks.yaml"):
-        shutil.copyfile(Path("prep") / filename, Path("homepage") / filename)
+    if not vpn_lib.wait_for_file(homepage_services, timeout=120.0):
+        print(
+            "Timed out waiting for homepage/services.yaml. Check 'docker compose logs homepage'.",
+            file=sys.stderr,
+        )
+        return 1
 
-    for target_name, replacements in (
-        ("services.yaml", (("locip", locip), ("daemonpass", daemonpass))),
-        ("docker.yaml", (("locip", locip),)),
-        ("settings.yaml", (("thishost", thishost),)),
-    ):
-        target_path = Path("homepage") / target_name
-        content = target_path.read_text(encoding="utf-8")
-        for old, new in replacements:
-            content = content.replace(old, new)
-        target_path.write_text(content, encoding="utf-8")
+    _docker_service_cmd("stop", "homepage")
+    try:
+        for filename in ("services.yaml", "settings.yaml", "docker.yaml", "bookmarks.yaml"):
+            shutil.copyfile(Path("prep") / filename, Path("homepage") / filename)
 
-    _docker_quiet(["start", "homepage"])
+        for target_name, replacements in (
+            ("services.yaml", (("locip", locip), ("daemonpass", daemonpass))),
+            ("docker.yaml", (("locip", locip),)),
+            ("settings.yaml", (("thishost", thishost),)),
+        ):
+            target_path = Path("homepage") / target_name
+            content = target_path.read_text(encoding="utf-8")
+            for old, new in replacements:
+                content = content.replace(old, new)
+            target_path.write_text(content, encoding="utf-8")
+    except PermissionError as exc:
+        print(
+            f"Warning: could not update Homepage configs ({exc}). "
+            f"Container-owned files under homepage/ may be owned by {puid}:{pgid}.",
+            file=sys.stderr,
+        )
+    finally:
+        _docker_service_cmd("start", "homepage")
+
+    stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
+    if stale_ovpn:
+        print(
+            "\nSecurity notice: obsolete OpenVPN files from the legacy binhex VPN images "
+            "still exist on disk (including plaintext credentials if present):"
+        )
+        for path in stale_ovpn:
+            print(f"  - {path.relative_to(REPO_ROOT)}")
+        print("Remove them once you confirm Gluetun, Deluge, and SABnzbd are working.\n")
+
     return 0
 
 
@@ -405,13 +492,17 @@ def main() -> int:
     print(".env file creation complete\n")
 
     _archive_legacy_backups()
+    _warn_container_permissions(puid, pgid, dirs["BOOKDIR"])
 
-    # Adjust for removal of Muximux and archived binhex VPN containers.
-    _docker_quiet(["rm", "-f", "muximux"])
-    muximux_dir = Path("muximux")
-    if muximux_dir.is_dir():
-        shutil.move(str(muximux_dir), "historical/muximux")
-    _docker_quiet(["rm", "-f", "delugevpn", "sabnzbdvpn"])
+    # Gracefully stop and remove retired containers (no SIGKILL) and archive muximux/.
+    retired, retire_errors = migrate.retire_legacy_containers()
+    if retired:
+        print(f"Stopped and removed legacy containers: {', '.join(retired)}")
+    for err in retire_errors:
+        print(f"Warning: {err}", file=sys.stderr)
+    archived_muximux = migrate.archive_legacy_dir(Path("muximux"), Path("historical/muximux"))
+    if archived_muximux is not None:
+        print(f"Archived legacy muximux directory to {archived_muximux}")
 
     print("The containers will now be pulled and launched")
     print("This may take a while depending on your download speed")
@@ -427,7 +518,7 @@ def main() -> int:
         return 1
     print()
 
-    rc = _configure_post_launch(locip, thishost, daemonun, daemonpass)
+    rc = _configure_post_launch(locip, thishost, daemonun, daemonpass, is_upgrade, puid, pgid)
     if rc != 0:
         return rc
 

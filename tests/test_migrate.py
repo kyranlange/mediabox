@@ -1,0 +1,249 @@
+"""Unit tests for Phase 2 migration, post-launch config, and permission helpers."""
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from lib import migrate
+
+
+class TestRetireLegacyContainers(unittest.TestCase):
+    def test_stops_then_removes_present_legacy_containers(self):
+        calls: list[list[str]] = []
+
+        def fake_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(
+                    args, 0, stdout="plex\ndelugevpn\nsabnzbdvpn\nouroboros\n", stderr=""
+                )
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        retired, errors = migrate.retire_legacy_containers(runner=fake_runner)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(retired, ["delugevpn", "sabnzbdvpn", "ouroboros"])
+        self.assertEqual(
+            calls,
+            [
+                ["docker", "ps", "-a", "--format", "{{.Names}}"],
+                ["docker", "stop", "delugevpn"],
+                ["docker", "rm", "delugevpn"],
+                ["docker", "stop", "sabnzbdvpn"],
+                ["docker", "rm", "sabnzbdvpn"],
+                ["docker", "stop", "ouroboros"],
+                ["docker", "rm", "ouroboros"],
+            ],
+        )
+
+    def test_reports_errors_without_aborting_other_containers(self):
+        calls: list[list[str]] = []
+
+        def fake_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(
+                    args, 0, stdout="delugevpn\nsabnzbdvpn\n", stderr=""
+                )
+            if args == ["docker", "stop", "delugevpn"]:
+                return subprocess.CompletedProcess(args, 1, stdout="", stderr="stop failed")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        retired, errors = migrate.retire_legacy_containers(runner=fake_runner)
+
+        self.assertEqual(retired, ["sabnzbdvpn"])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("delugevpn", errors[0])
+        self.assertNotIn(["docker", "rm", "delugevpn"], calls)
+
+
+class TestArchiveLegacyDir(unittest.TestCase):
+    def test_moves_directory_and_avoids_nesting_when_dest_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "muximux"
+            dest = root / "historical" / "muximux"
+            src.mkdir()
+            (src / "data.txt").write_text("v1", encoding="utf-8")
+
+            moved = migrate.archive_legacy_dir(src, dest, stamp="2026-12-23_18:00:00")
+            self.assertEqual(moved, dest)
+            self.assertFalse(src.exists())
+            self.assertEqual((dest / "data.txt").read_text(encoding="utf-8"), "v1")
+
+            # Second archive must not nest muximux inside historical/muximux/muximux
+            src.mkdir()
+            (src / "data.txt").write_text("v2", encoding="utf-8")
+            moved2 = migrate.archive_legacy_dir(src, dest, stamp="2026-12-23_18:05:00")
+            expected = root / "historical" / "muximux_2026-12-23_18:05:00"
+            self.assertEqual(moved2, expected)
+            self.assertFalse((dest / "muximux").exists())
+            self.assertEqual((expected / "data.txt").read_text(encoding="utf-8"), "v2")
+
+            self.assertIsNone(migrate.archive_legacy_dir(root / "missing", dest))
+
+
+class TestDelugeMigration(unittest.TestCase):
+    def _parse_concatenated_json(self, text: str) -> list[dict]:
+        decoder = json.JSONDecoder()
+        objs: list[dict] = []
+        idx = 0
+        length = len(text)
+        while idx < length:
+            while idx < length and text[idx].isspace():
+                idx += 1
+            if idx >= length:
+                break
+            obj, idx = decoder.raw_decode(text, idx)
+            objs.append(obj)
+        return objs
+
+    def test_patches_deluge_two_object_core_conf_on_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core_conf = Path(tmp) / "core.conf"
+            header = {"file": 1, "format": 1}
+            body = {
+                "allow_remote": False,
+                "listen_interface": "10.37.112.14",
+                "move_completed": False,
+                "max_active_limit": 8,
+            }
+            core_conf.write_text(
+                json.dumps(header, indent=4) + json.dumps(body, indent=4),
+                encoding="utf-8",
+            )
+
+            result = migrate.patch_deluge_core_conf(core_conf, is_upgrade=True)
+
+            self.assertTrue(result["cleared_listen_interface"])
+            objs = self._parse_concatenated_json(core_conf.read_text(encoding="utf-8"))
+            self.assertEqual(len(objs), 2)
+            self.assertEqual(objs[0], header)
+            self.assertTrue(objs[1]["allow_remote"])
+            self.assertEqual(objs[1]["listen_interface"], "")
+            # Upgrade must preserve user's existing move_completed=False
+            self.assertFalse(objs[1]["move_completed"])
+            self.assertEqual(objs[1]["max_active_limit"], 8)
+
+    def test_patches_fresh_install_and_preserves_tun0(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core_conf = Path(tmp) / "core.conf"
+            core_conf.write_text(
+                json.dumps(
+                    {
+                        "allow_remote": False,
+                        "listen_interface": "tun0",
+                        "move_completed": False,
+                    },
+                    indent=4,
+                ),
+                encoding="utf-8",
+            )
+
+            result = migrate.patch_deluge_core_conf(core_conf, is_upgrade=False)
+
+            self.assertFalse(result["cleared_listen_interface"])
+            objs = self._parse_concatenated_json(core_conf.read_text(encoding="utf-8"))
+            self.assertEqual(len(objs), 1)
+            self.assertTrue(objs[0]["allow_remote"])
+            self.assertEqual(objs[0]["listen_interface"], "tun0")
+            self.assertTrue(objs[0]["move_completed"])
+
+    def test_ensure_deluge_auth_entry_deduplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_file = Path(tmp) / "auth"
+            auth_file.write_text("localclient:abcdef:10\nadmin2:other:10", encoding="utf-8")
+
+            added = migrate.ensure_deluge_auth_entry(auth_file, "admin", "secret")
+            self.assertTrue(added)
+            lines = auth_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(lines, ["localclient:abcdef:10", "admin2:other:10", "admin:secret:10"])
+
+            # Running again must not duplicate admin
+            added_again = migrate.ensure_deluge_auth_entry(auth_file, "admin", "secret")
+            self.assertFalse(added_again)
+            self.assertEqual(
+                auth_file.read_text(encoding="utf-8").splitlines(),
+                ["localclient:abcdef:10", "admin2:other:10", "admin:secret:10"],
+            )
+
+    def test_find_stale_openvpn_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(migrate.find_stale_openvpn_files(root), [])
+
+            ovpn_a = root / "delugevpn" / "config" / "openvpn"
+            ovpn_b = root / "sabnzbdvpn" / "config" / "openvpn"
+            ovpn_a.mkdir(parents=True)
+            ovpn_b.mkdir(parents=True)
+            (ovpn_a / "credentials.conf").write_text("user\npass\n", encoding="utf-8")
+            (ovpn_a / "au_sydney.ovpn").write_text("remote ...\n", encoding="utf-8")
+            (ovpn_b / "credentials.conf").write_text("user\npass\n", encoding="utf-8")
+            (ovpn_b / "readme.txt").write_text("ignore\n", encoding="utf-8")
+
+            found = migrate.find_stale_openvpn_files(root)
+            rel = sorted(str(p.relative_to(root)) for p in found)
+            self.assertEqual(
+                rel,
+                [
+                    "delugevpn/config/openvpn/au_sydney.ovpn",
+                    "delugevpn/config/openvpn/credentials.conf",
+                    "sabnzbdvpn/config/openvpn/credentials.conf",
+                ],
+            )
+
+
+class TestJackettConfig(unittest.TestCase):
+    def test_updates_null_and_existing_flaresolverr_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "ServerConfig.json"
+            cfg.write_text(
+                json.dumps(
+                    {
+                        "Port": 9117,
+                        "APIKey": "keep-me",
+                        "FlareSolverrUrl": None,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+            self.assertTrue(migrate.patch_jackett_flaresolverr_url(cfg, "192.168.1.50"))
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertEqual(data["FlareSolverrUrl"], "http://192.168.1.50:8191")
+            self.assertEqual(data["APIKey"], "keep-me")
+            self.assertEqual(data["Port"], 9117)
+
+            # Second run with same IP is a no-op
+            self.assertFalse(migrate.patch_jackett_flaresolverr_url(cfg, "192.168.1.50"))
+
+            # Updating to a new IP changes the URL cleanly
+            self.assertTrue(migrate.patch_jackett_flaresolverr_url(cfg, "10.0.0.12"))
+            data2 = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertEqual(data2["FlareSolverrUrl"], "http://10.0.0.12:8191")
+
+
+class TestContainerDirPermissions(unittest.TestCase):
+    def test_check_dir_writable_by_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "metube"
+            d.mkdir()
+            os.chmod(d, 0o755)
+            st = d.stat()
+
+            self.assertTrue(migrate.check_dir_writable_by_ids(d, st.st_uid, st.st_gid))
+            # Different uid and gid on 0755 dir is NOT writable
+            self.assertFalse(migrate.check_dir_writable_by_ids(d, st.st_uid + 1, st.st_gid + 1))
+
+            # Group-writable 0775 allows matching gid
+            os.chmod(d, 0o775)
+            self.assertTrue(migrate.check_dir_writable_by_ids(d, st.st_uid + 1, st.st_gid))
+            self.assertFalse(migrate.check_dir_writable_by_ids(d, st.st_uid + 1, st.st_gid + 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

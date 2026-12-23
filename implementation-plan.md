@@ -47,28 +47,27 @@ Goal: Make `mediabox.sh` safe and idempotent for upgrading a long-running, pre-G
   - Resolve `TZ` on Ubuntu 24.04+ via `timedatectl` -> `/etc/localtime` symlink -> `/etc/timezone`.
   - Detect primary IPv4 via `ip -j -4` and mask exact CIDR with `ipaddress.IPv4Interface`.
 
-#### Phase 2: Safe Container Migration, Deluge/Jackett Config, and Ownership Checks
+#### Phase 2: Safe Container Migration, Deluge/Jackett Config, and Ownership Checks *(done — ready for commit)*
 
-- **Commit scope:** `mediabox.sh`, `lib/`, `tests/`
+- **Commit scope:** `mediabox.py`, `lib/migrate.py`, `tests/test_migrate.py`, `implementation-plan.md`
 - **Adversarial review:** Required (VPN migration and container state changes)
 
-- [ ] **P2-1: Gracefully stop retired containers before removal** (`mediabox.sh#L310-L315`)
-  - Run `docker stop` before `docker rm` for `delugevpn` and `sabnzbdvpn` (instead of `docker rm -f` / `SIGKILL`) so Deluge fastresume/state and SABnzbd DB flush cleanly.
-  - Detect and warn/gracefully stop other retired containers (`homer`, `ouroboros`, `plex-meta-manager`) if running outside the current Compose project.
-  - Avoid nesting `muximux/` inside `historical/muximux/` if the destination already exists.
-- [ ] **P2-2: Fix Deluge migration, `auth` deduplication, and ordering** (`mediabox.sh#L336-L355`)
-  - Clear any stale `tun0` IP in `"listen_interface"` in `delugevpn/config/core.conf` left by `binhex/arch-delugevpn` while `deluge` is stopped.
-  - Avoid forcing `"move_completed": true` on existing deployments if already configured.
-  - Update `delugevpn/config/auth` while `deluge` is stopped (not after `docker start`) and only append `$daemonun:$daemonpass:10` if the user entry is absent.
-  - Warn if obsolete plaintext OpenVPN credential files remain in `delugevpn/config/openvpn/` or `sabnzbdvpn/config/openvpn/`.
-- [ ] **P2-3: Bound Jackett/Homepage waits and fix `FlareSolverrUrl` update** (`mediabox.sh#L349-L362`)
-  - Replace unbounded `while` loops for Jackett and Homepage with `wait_for_file` and clear timeout errors.
-  - Fix Jackett `FlareSolverrUrl` replacement to handle both `null` (fresh install) and quoted string values without greedy regex matching.
-- [ ] **P2-4: Audit host `$USER` vs `mediabox` (`PUID:PGID`) permissions** (`mediabox.sh#L198-L235`, `L342-L373`, `docker-compose.yml#L23`, `L153-L154`, `L261`, `L392`)
-  - Check exit codes on post-launch file edits (`delugevpn/config`, `jackett/Jackett`, `homepage`) and handle/report permission errors when containers `chown` configs to `mediabox:mediabox`.
-  - Create `${BOOKDIR}/Audio Books` in `mediabox.sh` (matching `docker-compose.yml`) so Docker does not auto-create it as `root:root`.
-  - Verify whether `qmcgaw/gluetun` `chown`s `/gluetun/auth/config.toml` to `PUID:PGID` (which would block subsequent non-root runs of `ensure_gluetun_env` and `change_vpn.sh`).
-  - Verify write permissions for direct user-mapped containers (`metube`, `kometa`) on `./metube` and `./plex-meta-manager`.
+- [x] **P2-1: Gracefully stop retired containers before removal** (`lib/migrate.py`, `mediabox.py`)
+  - Run `docker stop` before `docker rm` for present legacy containers (`muximux`, `delugevpn`, `sabnzbdvpn`, `homer`, `ouroboros`, `plex-meta-manager`) instead of `docker rm -f` (`SIGKILL`).
+  - Avoid nesting `muximux/` inside `historical/muximux/` when the destination already exists (`archive_legacy_dir`).
+- [x] **P2-2: Fix Deluge migration, `auth` deduplication, and ordering** (`lib/migrate.py`, `mediabox.py`)
+  - Parse Deluge 2.x concatenated two-object JSON cleanly and clear any stale IP literal in `"listen_interface"` left by `binhex/arch-delugevpn` (preserving `"tun0"` and `""`).
+  - Preserve existing `"move_completed"` on upgrades (only set `true` on fresh installs).
+  - Update `delugevpn/config/auth` while `deluge` is stopped and only append `$daemonun:$daemonpass:10` if the username is absent.
+  - Print a security warning listing obsolete OpenVPN `credentials.conf` / `*.ovpn` files left under `delugevpn/config/openvpn/` and `sabnzbdvpn/config/openvpn/`.
+- [x] **P2-3: Bound Jackett/Homepage waits and fix `FlareSolverrUrl` update** (`lib/migrate.py`, `mediabox.py`)
+  - Replace unbounded wait loops for Jackett and Homepage with `wait_for_file(..., timeout=120.0)` and clear log hints.
+  - Update Jackett's `FlareSolverrUrl` via JSON parsing (handling fresh `null` and existing URLs).
+- [x] **P2-4: Audit host `$USER` vs `mediabox` (`PUID:PGID`) permissions** (`lib/migrate.py`, `mediabox.py`)
+  - Catch and report `PermissionError` clearly on post-launch edits (`delugevpn/config`, `jackett/Jackett`, `homepage`).
+  - Create `${BOOKDIR}/Audio Books` in `mediabox.py` (matching `docker-compose.yml`) so Docker does not auto-create it as `root:root`.
+  - Audited `qmcgaw/gluetun`: runs as root inside the container and only applies `PUID`/`PGID` to files Gluetun writes, not mounted `/gluetun/auth/config.toml`.
+  - Warn with exact `sudo chown` commands when `./metube`, `./plex-meta-manager`, or `${BOOKDIR}/Audio Books` lack `mediabox` (`PUID:PGID`) write access.
 
 #### Phase 3: Homepage `HOMEPAGE_VAR_*` Secrets and 3-Way Merge
 
