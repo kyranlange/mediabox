@@ -1,5 +1,9 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/vpn.sh
+source "$SCRIPT_DIR/lib/vpn.sh"
+
 # User to run the containers as
 localuname=mediabox
 
@@ -64,7 +68,7 @@ if [ -e 1.env ]; then
     podcastdirectory=$(grep PODCASTDIR 1.env | cut -d = -f2)
     pmstag=$(grep PMSTAG 1.env | cut -d = -f2)
     pmstoken=$(grep PMSTOKEN 1.env | cut -d = -f2)
-    vpnremote=$(grep VPN_REMOTE 1.env | cut -d = -f2)
+    vpnregion=$(grep '^VPN_REGION=' 1.env | cut -d = -f2-)
     # Echo back the media directories, and other info to see if changes are needed
     printf "These are the Media Directory paths currently configured.\\n"
     printf "Your DOWNLOAD Directory is: %s \\n" "$dldirectory"
@@ -83,6 +87,12 @@ if [ -e 1.env ]; then
     read  -r -p "Do you need to change your PLEX Release Type? (y/n) " pmsanswer "$(echo \n)"
     printf "\\n\\n"
     read  -r -p "Do you need to change your PIA Credentials? (y/n) " piaanswer "$(echo \n)"
+    if [ -n "$vpnregion" ]; then
+        printf "\\n\\n"
+        printf "Your PIA VPN Region is: %s" "$vpnregion"
+        printf "\\n\\n"
+        read -r -p "Do you need to change your PIA VPN Region? (y/n) " vpnanswer
+    fi
     # Now we need ".env" to exist again so we can stop just the Medaibox containers
     mv 1.env .env
     # Stop the current Mediabox stack
@@ -189,9 +199,9 @@ fi
 
 
 mkdir -p audiobookshelf/metadata
-mkdir -p delugevpn
-mkdir -p delugevpn/config/openvpn
+mkdir -p delugevpn/config
 mkdir -p glances
+mkdir -p gluetun
 #mkdir -p filebrowser
 mkdir -p flaresolverr
 mkdir -p historical/env_files
@@ -202,7 +212,7 @@ mkdir -p kometa-quickstart
 mkdir -p lazylibrarian
 mkdir -p lidarr
 mkdir -p metube
-mkdir -p sabnzbdvpn/config/openvpn
+mkdir -p sabnzbdvpn/config
 mkdir -p ombi
 #mkdir -p overseerr
 mkdir -p "plex/Library/Application Support/Plex Media Server/Logs"
@@ -235,47 +245,13 @@ if ! chmod 600 wud/.env; then
     exit 1
 fi
 
-if [ -z "$vpnremote" ]; then
-    # Create menu - Select and Move the PIA VPN files
-    echo "The following PIA Servers are avialable that support port-forwarding (for DelugeVPN and SabnzbdVPN); Please select one:"
-    PS3="Use a number to select a Server File or 'c' to cancel: "
-    # List the ovpn files
-    select filename in ovpn/*.ovpn
-    do
-        # leave the loop if the user says 'c'
-        if [[ "$REPLY" == c ]]; then break; fi
-        # complain if no file was selected, and loop to ask again
-        if [[ "$filename" == "" ]]
-        then
-            echo "'$REPLY' is not a valid number"
-            continue
-        fi
-        # now we can use the selected file
-        echo "$filename selected"
-        # remove any existing ovpn, crt & pem files in the deluge config/ovpn
-        rm delugevpn/config/openvpn/*.ovpn > /dev/null 2>&1
-        rm delugevpn/config/openvpn/*.crt > /dev/null 2>&1
-        rm delugevpn/config/openvpn/*.pem > /dev/null 2>&1
-        # remove any existing ovpn, crt & pem files in the sabnzbd config/ovpn
-        rm sabnzbdvpn/config/openvpn/*.ovpn > /dev/null 2>&1
-        rm sabnzbdvpn/config/openvpn/*.crt > /dev/null 2>&1
-        rm sabnzbdvpn/config/openvpn/*.pem > /dev/null 2>&1
-        # copy the selected ovpn file to deluge & sabnzbd config/ovpn
-        cp "$filename" delugevpn/config/openvpn/ > /dev/null 2>&1
-        cp "$filename" sabnzbdvpn/config/openvpn/ > /dev/null 2>&1
+ensure_gluetun_env gluetun || exit 1
 
-        vpnremote=$(grep "remote" "$filename" | cut -d ' ' -f2  | head -1)
-        # Adjust for the PIA OpenVPN ciphers fallback
-        echo "cipher aes-256-gcm" >> delugevpn/config/openvpn/*.ovpn
-        echo "cipher aes-256-gcm" >> sabnzbdvpn/config/openvpn/*.ovpn
-        # it'll ask for another unless we leave the loop
-        break
-    done
-    # TODO - Add a default server selection if none selected ..
-    cp ovpn/*.crt delugevpn/config/openvpn/ > /dev/null 2>&1
-    cp ovpn/*.pem delugevpn/config/openvpn/ > /dev/null 2>&1
-    cp ovpn/*.crt sabnzbdvpn/config/openvpn/ > /dev/null 2>&1
-    cp ovpn/*.pem sabnzbdvpn/config/openvpn/ > /dev/null 2>&1
+if [ -z "$vpnregion" ] || [ "$vpnanswer" == "y" ]; then
+    vpnregion="$(select_vpn_region)" || {
+        echo "A PIA VPN region is required to continue."
+        exit 1
+    }
 fi
 
 # Create the .env file
@@ -315,7 +291,7 @@ echo "CIDR_ADDRESS=$lannet"
 echo "TZ=$time_zone"
 echo "PMSTAG=$pmstag"
 echo "PMSTOKEN=$pmstoken"
-echo "VPN_REMOTE=$vpnremote"
+echo "VPN_REGION=$vpnregion"
 } >> .env
 echo ".env file creation complete"
 printf "\\n\\n"
@@ -324,9 +300,10 @@ printf "\\n\\n"
 mv 20*.env historical/env_files/ > /dev/null 2>&1
 mv historical/20*.env historical/env_files/ > /dev/null 2>&1
 
-# Adjust for removal of Muximux
+# Adjust for removal of Muximux and archived binhex VPN containers
 docker rm -f muximux > /dev/null 2>&1
 [ -d "muximux/" ] && mv muximux/ historical/muximux/
+docker rm -f delugevpn sabnzbdvpn > /dev/null 2>&1
 
 # Download & Launch the containers
 echo "The containers will now be pulled and launched"
@@ -347,16 +324,16 @@ printf "\\n\\n"
 fi
 
 # Finish up the config
-printf "Configuring DelugeVPN, Muximux, and Permissions \\n"
+printf "Configuring Deluge, Jackett, and Homepage \\n"
 printf "This may take a few minutes...\\n\\n"
 
-# Configure DelugeVPN: Set Daemon access on, delete the core.conf~ file
+# Configure Deluge: Set Daemon access on, delete the core.conf~ file
 while [ ! -f delugevpn/config/core.conf ]; do sleep 1; done
-docker stop delugevpn > /dev/null 2>&1
+docker stop deluge > /dev/null 2>&1
 rm delugevpn/config/core.conf~ > /dev/null 2>&1
 perl -i -pe 's/"allow_remote": false,/"allow_remote": true,/g'  delugevpn/config/core.conf
 perl -i -pe 's/"move_completed": false,/"move_completed": true,/g'  delugevpn/config/core.conf
-docker start delugevpn > /dev/null 2>&1
+docker start deluge > /dev/null 2>&1
 
 # Configure FlareSolverr URL for Jackett
 while [ ! -f jackett/Jackett/ServerConfig.json ]; do sleep 1; done

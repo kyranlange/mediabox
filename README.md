@@ -5,10 +5,11 @@ Mediabox is an all Docker Container based media aggregator stack.
 Components include:
 
 *   [AudioBookShelf](https://www.audiobookshelf.org)
-*   [Deluge torrent client (using VPN)](http://deluge-torrent.org/)
+*   [Deluge torrent client (routed via Gluetun VPN)](http://deluge-torrent.org/)
 *   [Docker Socket Proxy](https://github.com/Tecnativa/docker-socket-proxy)
 *   [Flaresolverr proxy server to bypass Cloudflare protection (Used with Jackett)](https://github.com/FlareSolverr/FlareSolverr)
 *   [Glances system monitoring](https://nicolargo.github.io/glances/)
+*   [Gluetun VPN client gateway](https://github.com/qdm12/gluetun)
 *   [Homepage - Server Dashboard](https://github.com/benphelps/homepage)
 *   [Jackett Tracker API and Proxy](https://github.com/Jackett/Jackett)
 *   [Jellyfin Free Software Media System](https://github.com/jellyfin/jellyfin)
@@ -23,7 +24,7 @@ Components include:
 *   [Plex media server](https://www.plex.tv/)
 *   [Portainer Docker Container manager](https://portainer.io/)
 *   [Radarr movie library manager](https://radarr.video/)
-*   [SABnzbd Usenet download tool (using VPN)](https://github.com/sabnzbd/sabnzbd)
+*   [SABnzbd Usenet download tool (routed via Gluetun VPN)](https://github.com/sabnzbd/sabnzbd)
 *   [Sonarr TV library manager](https://sonarr.tv/)
 *   [Speedtest - Tracker](https://github.com/henrywhitaker3/Speedtest-Tracker)
 *   [Tautulli Plex Media Server monitor](https://github.com/tautulli/tautulli)
@@ -31,7 +32,7 @@ Components include:
 ## Prerequisites
 
 *   [Ubuntu Server](https://ubuntu.com/download/server) on a release supported by Docker Engine
-*   [VPN account from Private internet Access](https://www.privateinternetaccess.com/) (Please see [binhex's Github Repo](https://github.com/binhex/arch-delugevpn) if you want to use a different VPN)
+*   [VPN account from Private Internet Access](https://www.privateinternetaccess.com/) (see the [Gluetun wiki](https://github.com/qdm12/gluetun-wiki) if you want to use a different VPN provider)
 *   [Git](https://git-scm.com/)
 *   [Docker Engine](https://docs.docker.com/engine/install/ubuntu/)
 *   [Docker Compose plugin](https://docs.docker.com/compose/install/linux/)
@@ -52,15 +53,7 @@ sudo apt install curl git openssl
 docker compose version
 ```
 
-The DelugeVPN container may require the `iptable_mangle` kernel module:
-
-`$ sudo /sbin/modprobe iptable_mangle`
-
-`$ sudo bash -c "echo iptable_mangle >> /etc/modules"`
-
-Reboot your machine manually, or using the command line:
-
-`$ sudo reboot`
+Gluetun requires the host `/dev/net/tun` device (enabled by default on Ubuntu Server).
 
 ## Using Mediabox
 
@@ -108,11 +101,11 @@ On first setup, the script prompts for:
 
 3.  Paths for downloads, TV, miscellaneous files, movies, music, books, and podcasts. Press Enter to use directories created under the repository.
 
-4.  A PIA server that supports port forwarding.
+4.  A PIA region that supports port forwarding (for Gluetun).
 
 5.  A username and password for the Deluge daemon.
 
-During upgrades, the script asks whether to keep the configured media paths, Plex release, and PIA credentials.
+During upgrades, the script asks whether to keep the configured media paths, Plex release, PIA credentials, and PIA VPN region.
 
 Upon completion, the script launches the Mediabox containers.
 
@@ -125,6 +118,19 @@ Once it is up and running, some configuration is required
 ### Homepage
 
 Some Homepage widgets require API keys. Add them to `prep/services.yaml`; the setup script copies this template to `homepage/services.yaml` each time it runs. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
+
+### Gluetun
+
+Deluge and SABnzbd share Gluetun's network namespace (`network_mode: service:gluetun`), reusing `./delugevpn/config` and `./sabnzbdvpn/config` so existing setups upgrade in place.
+
+- **HTTP proxy**: available on `http://<IP_ADDRESS>:8118` with generated credentials in `gluetun/.env` (`HTTPPROXY_USER` and `HTTPPROXY_PASSWORD`).
+- **Port forwarding**: Gluetun requests a PIA forwarded port and exposes its authenticated HTTP control server only on `127.0.0.1:8000` inside the shared VPN namespace; `deluge` syncs the port automatically using `gluetun/deluge.env`.
+- **Changing regions**: run `./change_vpn.sh` to pick a new PIA region and recreate `gluetun`, `deluge`, and `sabnzbd` together.
+- **Updating Gluetun**: WUD watches `gluetun` for updates but skips auto-recreating it so `deluge` and `sabnzbd` are not orphaned on a dead network namespace. Update manually with:
+
+  ```bash
+  docker compose pull gluetun && docker compose up -d --force-recreate gluetun deluge sabnzbd
+  ```
 
 ### WUD
 

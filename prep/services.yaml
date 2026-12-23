@@ -3,13 +3,18 @@
 # https://gethomepage.dev/en/configs/services
 
 - Downloading:
+    - Gluetun:
+        icon: "gluetun.png"
+        description: VPN Gateway
+        server: my-docker
+        container: gluetun
     - Deluge:
         icon: deluge.png
         href: http://locip:8112
         ping: http://locip:8112
         description: Torrent Downloader
         server: my-docker
-        container: delugevpn
+        container: deluge
         widget:
             type: deluge
             url: http://locip:8112
@@ -37,7 +42,7 @@
         ping: http://locip:8080
         description: Usenet Downloader
         server: my-docker
-        container: sabnzbdvpn
+        container: sabnzbd
         widget: 
             type: sabnzbd
             url: http://locip:8080

@@ -2,7 +2,7 @@
 
 Rules an agent would otherwise get wrong. The project overview, prerequisites, and service list are
 in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `change_vpn.sh`,
-`prep/`, and `plex-meta-manager/`.
+`lib/vpn.sh`, `prep/`, and `plex-meta-manager/`.
 
 ## Project Instructions
 
@@ -36,19 +36,22 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
   - Prefer `dockerproxy` (`locip:2375`, read-only) over mounting `/var/run/docker.sock`. Justify
     any direct Docker socket mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
-    `wud/.env`, PIA/Deluge credentials, Homepage widget keys, Kometa tokens). Generated secret files
-    such as `wud/.env` must be `chmod 600`.
-  - Keep torrent and Usenet clients (`delugevpn`, `sabnzbdvpn`) routed through PIA VPN
-    (`VPN_ENABLED=yes`, `STRICT_PORT_FORWARD=yes`).
+    `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, PIA/Deluge credentials, Homepage widget keys,
+    Kometa tokens). Generated secret files such as `wud/.env`, `gluetun/.env`, and
+    `gluetun/deluge.env` must be `chmod 600`.
+  - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through `gluetun`
+    (`network_mode: "service:gluetun"`, `PORT_FORWARD_ONLY=true`, `VPN_PORT_FORWARDING=on`), with
+    Gluetun's control server bound to `127.0.0.1:8000` and basic-auth enabled.
 - **Keep `AGENTS.md` up to date** with what an agent would get wrong without it. **Do not describe
   how a feature works here.**
 
 ### Stack Conventions
 
-- **Adding or removing a service touches five places**: `docker-compose.yml` (check for host port
-  collisions and bind to `${IP_ADDRESS}`), `mediabox.sh` (create persistent directories and any
-  `chmod 600` env files), `.gitignore` (ignore runtime data directories and backups),
-  `prep/services.yaml` (plus any local icon in `prep/icons/`), and `README.md`.
+- **Adding or removing a service touches five places**: `docker-compose.yml` (keep services in
+  alphabetical order, check for host port collisions, and bind to `${IP_ADDRESS}`), `mediabox.sh`
+  (create persistent directories and any `chmod 600` env files), `.gitignore` (ignore runtime data
+  directories and backups), `prep/services.yaml` (plus any local icon in `prep/icons/`), and
+  `README.md`.
 - **Edit `prep/*.yaml`, never `homepage/*.yaml`**: `mediabox.sh` overwrites `homepage/*.yaml` from
   `prep/*.yaml` on every run and replaces `locip`, `daemonpass`, and `thishost` with `perl`. Keep
   those placeholders intact and leave widget `key:` fields empty in `prep/services.yaml`.
@@ -57,8 +60,11 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
   runs `git stash` and `git pull` before continuing, and re-executes itself if `mediabox.sh`
   changed.
 - **Check cross-service side-effects before editing**: `jellyfin` is intentionally commented out
-  in `docker-compose.yml`; `wud` mounts `./docker-compose.yml` at
-  `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
+  in `docker-compose.yml`; `gluetun` is excluded from WUD auto-recreate
+  (`wud.trigger.exclude=dockercompose.local`) so `deluge` and `sabnzbd` are not orphaned on a dead
+  network namespace; `deluge` and `sabnzbd` intentionally keep `./delugevpn/config` and
+  `./sabnzbdvpn/config` host paths for zero-migration upgrades; `wud` mounts `./docker-compose.yml`
+  at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
   is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`); `*arr` services
   and `jackett` mount `${DLDIR}/complete` while `mediabox.sh` creates `completed` and `incomplete`.
 
@@ -68,11 +74,11 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
    checking it: run `bash -n` on edited shell scripts (plus containerised `shellcheck` where Docker
    is available), parse all edited YAML files, and run `docker compose config -q` when Docker is
    available.
-2. **Tests first for testable logic.** Mediabox currently has no automated test suite; when adding
-   tests or non-trivial script logic, write the failing test first, run it, show the failure, and
-   **stop for the user's approval before writing production code** (also for a bug reported in work
-   just done, and again when a second place needs a change mid-task). Break every new test on
-   purpose to confirm it catches regressions.
+2. **Tests first for testable logic.** Run `bash tests/test_vpn_scripts.sh` after editing VPN
+   helper logic; when adding tests or non-trivial script logic, write the failing test first, run
+   it, show the failure, and **stop for the user's approval before writing production code** (also
+   for a bug reported in work just done, and again when a second place needs a change mid-task).
+   Break every new test on purpose to confirm it catches regressions.
 3. **Verify UI changes visually** (for example, Homepage cards or service web UIs when running the
    stack): screenshot before claiming a UI works, and check layout, links, and scrolling in Firefox
    too, the user's main browser.
@@ -87,9 +93,9 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
   agent the user starts; never run a review yourself.** A review is costly, so **advise one by
   risk, naming the commits to review**:
   - **Always:** Docker socket mounts, Linux capabilities (`cap_add`), host networking or PID
-    namespaces, VPN/network config (`delugevpn`, `sabnzbdvpn`, `ovpn/`), credential handling
-    (`.env`, `wud/.env`), destructive or state-migrating changes in `mediabox.sh`/`change_vpn.sh`,
-    or a new container image or tool.
+    namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `lib/vpn.sh`), credential
+    handling (`.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`), destructive or
+    state-migrating changes in `mediabox.sh`/`change_vpn.sh`, or a new container image or tool.
   - **Worth one:** WUD auto-update changes, or a change spanning `docker-compose.yml`,
     `mediabox.sh`, and `prep/` across multiple services.
   - **Never:** documentation, wording, icons, `.gitignore` updates, or Kometa collection tweaks.
@@ -125,13 +131,14 @@ Target runtime is Ubuntu Server with Docker Engine, Docker Compose v2 plugin (`d
 
 Validation commands safe to run in a checkout without starting the stack:
 
-- Shell syntax:
+- Shell syntax and unit tests:
   ```bash
-  bash -n mediabox.sh change_vpn.sh
+  bash -n mediabox.sh change_vpn.sh lib/vpn.sh tests/test_vpn_scripts.sh
+  bash tests/test_vpn_scripts.sh
   ```
-- ShellCheck (containerised, no local install):
+- ShellCheck (containerised, no local install; works with Docker or Podman):
   ```bash
-  docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:stable /mnt/mediabox.sh /mnt/change_vpn.sh
+  docker run --rm -v "$PWD:/mnt:ro" docker.io/koalaman/shellcheck:stable -x /mnt/mediabox.sh /mnt/change_vpn.sh /mnt/lib/vpn.sh /mnt/tests/test_vpn_scripts.sh
   ```
 - YAML syntax:
   ```bash
@@ -140,7 +147,7 @@ Validation commands safe to run in a checkout without starting the stack:
       yaml.safe_load(open(p))'
   ```
 - Compose config validation (use a temporary env file outside the repo and remove any temporary
-  `wud/.env` placeholder afterwards if absent):
+  `wud/.env`, `gluetun/.env`, and `gluetun/deluge.env` placeholders afterwards if absent):
   ```bash
   docker compose --env-file /tmp/mediabox.env config -q
   ```
