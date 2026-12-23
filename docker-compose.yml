@@ -525,7 +525,7 @@ services:
     # TAUTULLI
     # ----------------------------------------
     tautulli:
-        image: tautulli/tautulli
+        image: tautulli/tautulli:latest
         container_name: tautulli
         restart: unless-stopped
         network_mode: "bridge"
