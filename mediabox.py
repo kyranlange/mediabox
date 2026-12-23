@@ -171,6 +171,22 @@ def _docker_quiet(args: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _find_unwritable_paths(paths: tuple[Path, ...]) -> list[Path]:
+    """Return existing directories (or nearest existing parents) lacking user rwx access."""
+    unwritable: list[Path] = []
+    seen: set[Path] = set()
+    for path in paths:
+        candidate = path
+        while not candidate.exists() and candidate != candidate.parent:
+            candidate = candidate.parent
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        if not candidate.is_dir() or not os.access(candidate, os.W_OK | os.X_OK):
+            unwritable.append(candidate)
+    return unwritable
+
+
 def _warn_container_permissions(puid: int, pgid: int, book_dir: str) -> None:
     """Warn if directories mounted by non-root user-mapped containers lack mediabox write access."""
     targets = (
@@ -328,7 +344,17 @@ def _configure_post_launch(
     except PermissionError as exc:
         print(
             f"Warning: could not update Deluge config ({exc}). "
-            f"Container-owned files under delugevpn/config may be owned by {puid}:{pgid}.",
+            f"Container-owned files under delugevpn/config may be owned by {puid}:{pgid}.\n"
+            "If upgrading from binhex/arch-delugevpn, check for a stale VPN IP in "
+            "delugevpn/config/core.conf:\n"
+            "  grep -E '\"(allow_remote|listen_interface)\"' delugevpn/config/core.conf\n"
+            f"To patch it as '{LOCAL_USERNAME}':\n"
+            "  docker stop deluge\n"
+            f"  sudo -u {LOCAL_USERNAME} python3 -c 'from pathlib import Path; "
+            "from lib import migrate; "
+            'print(migrate.patch_deluge_core_conf(Path("delugevpn/config/core.conf"), '
+            "is_upgrade=True))'\n"
+            "  docker start deluge",
             file=sys.stderr,
         )
     finally:
@@ -510,6 +536,19 @@ def main() -> int:
         time_zone = sys_lib.detect_timezone()
     except (RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    # Verify write access to repo root and backup dir BEFORE stopping containers.
+    unwritable = _find_unwritable_paths((Path("."), Path("historical/env_files")))
+    if unwritable:
+        listed = ", ".join(str(p) for p in unwritable)
+        chown_targets = " ".join(str(p) for p in unwritable)
+        print(
+            f"Error: cannot write to required directory: {listed}.\n"
+            "Fix ownership before re-running (containers were not stopped):\n"
+            f'  sudo chown -R "$USER":"$USER" {chown_targets}',
+            file=sys.stderr,
+        )
         return 1
 
     stack_stopped = False

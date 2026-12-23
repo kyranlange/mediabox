@@ -52,6 +52,40 @@ class TestMediaboxHelpers(unittest.TestCase):
         self.assertIn("git not found", output)
         self.assertIn("symlink rejected", output)
 
+    def test_configure_post_launch_prints_deluge_remediation_on_permission_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text("{}", encoding="utf-8")
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.10:8191"}),
+                encoding="utf-8",
+            )
+            err = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch("mediabox._docker_service_cmd"),
+                    mock.patch(
+                        "mediabox.migrate.patch_deluge_core_conf",
+                        side_effect=PermissionError("permission denied"),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.10", "mediabox", "secret", True, 112, 113
+                    )
+            finally:
+                os.chdir(orig)
+
+        self.assertEqual(rc, 0)
+        self.assertIn("sudo -u mediabox python3", err.getvalue())
+        self.assertIn("listen_interface", err.getvalue())
+
 
 class TestMediaboxMainOrchestration(unittest.TestCase):
     def setUp(self):
@@ -196,6 +230,44 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             mediabox.main()
 
         self.assertIn("docker compose up -d --remove-orphans", err.getvalue())
+
+    def test_upgrade_fails_before_stopping_containers_when_backup_dir_unwritable(self):
+        # Simulates legacy mediabox-owned historical/env_files/ blocking .env backup.
+        self._seed_existing_env()
+        backup_dir = self.root / "historical" / "env_files"
+        backup_dir.mkdir(parents=True)
+        os.chmod(backup_dir, 0o555)
+
+        docker_calls: list[list[str]] = []
+        err = io.StringIO()
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            docker_calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
+            ),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 1)
+        self.assertNotIn(["docker", "compose", "stop"], docker_calls)
+        self.assertIn("historical/env_files", err.getvalue())
+        self.assertIn("sudo chown", err.getvalue())
 
 
 class TestChangeVpnMain(unittest.TestCase):
