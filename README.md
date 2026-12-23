@@ -79,15 +79,13 @@ Once the prerequisites are all taken care of you can move forward with using med
     cd /opt/mediabox/
     ```
 
-4.  Configure Kometa in `plex-meta-manager/config.yml` (`mediabox.py` renders it from `plex-meta-manager/config.yml.template` with your LAN IP and optional hidden token prompts when `config.yml` is missing, and never overwrites it; `config.yml` is gitignored so live tokens never conflict with `git pull`), or use Kometa Quickstart at `http://<IP_ADDRESS>:7171`. See the [Kometa Quickstart guide](https://kometa.wiki/en/latest/kometa/scripts/quickstart/) for setup details.
+4.  Run `./mediabox.sh` (or `./mediabox.py`) as the non-root account that owns the checkout and has Docker access. Do not run it with `sudo`; `mediabox.py` exits if run as root. Containers run with the `mediabox` account's UID/GID.
 
-5.  Run `./mediabox.sh` (or `./mediabox.py`) as the non-root account that owns the checkout and has Docker access. Do not run it with `sudo`; `mediabox.py` exits if run as root. Containers run with the `mediabox` account's UID/GID.
-
-6.  To upgrade Mediabox, pull updates with `git pull` and then run `./mediabox.sh` (or `./mediabox.py`) again as the same non-root account.
+5.  Configure Kometa in `plex-meta-manager/config.yml` (`mediabox.py` creates it from `plex-meta-manager/config.yml.template` when missing, with your LAN IP and optional tokens, and never overwrites it), or use Kometa Quickstart at `http://<IP_ADDRESS>:7171`. See the [Kometa Quickstart guide](https://kometa.wiki/en/latest/kometa/scripts/quickstart/) for setup details.
 
 ### Setup prompts
 
-On first setup, the script prompts for:
+On first setup, `mediabox.py` prompts for:
 
 1.  Your Private Internet Access credentials
     *   **username**
@@ -102,13 +100,13 @@ On first setup, the script prompts for:
 
 3.  Paths for downloads, TV, miscellaneous files, movies, music, books, and podcasts. Press Enter to use directories created under the repository.
 
-4.  A PIA region that supports port forwarding (for Gluetun).
+4.  A username and password for the Deluge daemon.
 
-5.  A username and password for the Deluge daemon.
+5.  Optional Kometa API tokens (press Enter to skip and configure later via Kometa Quickstart).
 
-During upgrades, the script asks whether to keep the configured media paths, Plex release, PIA credentials, and PIA VPN region.
+6.  A PIA region that supports port forwarding (for Gluetun).
 
-Upon completion, the script launches the Mediabox containers.
+Upon completion, `mediabox.py` launches the Mediabox containers.
 
 Portainer CE is included. Set an administrator password on first login.
 
@@ -118,18 +116,16 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage widget API keys and passwords are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run and never rotates existing entries. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, restart Homepage with `docker compose restart homepage`.
+Homepage widget API keys and passwords are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run and never rotates existing entries. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, restart Homepage with `docker compose restart homepage`. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
 
-On upgrades, `mediabox.py` merges updates from `prep/*.yaml` into `homepage/*.yaml` via 3-way merge against saved baselines in `homepage/.base/`. On a first upgrade without a baseline, `mediabox.py` leaves the live `homepage/*.yaml` untouched, writes `homepage/<file>.new` for review (`diff -u homepage/<file> homepage/<file>.new`), and seeds `homepage/.base/<file>` so later upstream updates 3-way merge automatically. On a merge conflict, `mediabox.py` leaves the live file and baseline untouched and writes `homepage/<file>.new` for review. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
+### VPN (Gluetun)
 
-### Gluetun
+All `deluge` and `sabnzbd` traffic routes exclusively through the `gluetun` VPN container, so downloads stop rather than leaking if the VPN drops.
 
-Deluge and SABnzbd share Gluetun's network namespace (`network_mode: service:gluetun`), reusing `./delugevpn/config` and `./sabnzbdvpn/config` so existing setups upgrade in place.
-
-- **HTTP proxy**: available on `http://<IP_ADDRESS>:8118` with generated credentials in `gluetun/.env` (`HTTPPROXY_USER` and `HTTPPROXY_PASSWORD`).
-- **Port forwarding**: Gluetun requests a PIA forwarded port and exposes its authenticated HTTP control server only on `127.0.0.1:8000` inside the shared VPN namespace, restricted to read-only status/port-forward routes in `gluetun/auth/config.toml`; `deluge` syncs the port automatically using `gluetun/deluge.env`.
-- **Changing regions**: run `./change_vpn.sh` (or `./change_vpn.py`) to pick a new PIA region and recreate `gluetun`, `deluge`, and `sabnzbd` together.
-- **Updating or restarting Gluetun**: WUD watches `gluetun` for updates but skips auto-recreating it so `deluge` and `sabnzbd` are not orphaned on a dead network namespace. If `gluetun` is updated, crashes, or is restarted on its own, recreate all three together so the downloaders reattach cleanly:
+- **Port forwarding**: Gluetun requests a PIA forwarded port automatically and `deluge` syncs to it with no manual port setup.
+- **HTTP proxy**: An authenticated VPN HTTP proxy is available at `http://<IP_ADDRESS>:8118` (generated credentials are stored in `gluetun/.env`).
+- **Changing regions**: Run `./change_vpn.sh` (or `./change_vpn.py`) to pick another PIA port-forwarding region and recreate `gluetun`, `deluge`, and `sabnzbd` together.
+- **Updating or restarting Gluetun**: Because `deluge` and `sabnzbd` share Gluetun's network stack, WUD watches `gluetun` for updates but skips auto-recreating it. Whenever you update or restart `gluetun`, recreate all three together so the downloaders stay connected:
 
   ```bash
   docker compose pull gluetun && docker compose up -d --force-recreate gluetun deluge sabnzbd
@@ -143,7 +139,18 @@ WUD checks container images every six hours and automatically updates Compose-ma
 
 Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application data is stored in `kometa-quickstart/`; the existing Kometa configuration is mounted at `/kometa-config`. To work with the configuration used by the Kometa container, choose Quickstart's external/containerized config mode and set its config path to `/kometa-config`. Kometa continues to run in its separate container. Keep port 7171 on a trusted network; do not expose it directly to the internet.
 
-When upgrading an older checkout where `plex-meta-manager/config.yml` was previously tracked in Git, back up your live `plex-meta-manager/config.yml` before `git pull`, then restore it as an untracked file afterwards.
+## Upgrading
+
+1.  Pull the latest repository changes with `git pull` (`mediabox.py` does not self-update Git).
+2.  Run `./mediabox.sh` (or `./mediabox.py`) as the same non-root user.
+3.  Confirm or update your existing media paths, Plex release, PIA credentials, and VPN region when prompted. `mediabox.py` backs up `.env` to `historical/env_files/` (`chmod 600`), preserves extra `.env` keys (such as Speedtest-Tracker's `APP_KEY`), and keeps existing generated secrets intact.
+
+Notes for upgrades:
+
+- **Homepage configs**: `mediabox.py` 3-way merges `prep/*.yaml` updates into `homepage/*.yaml` against saved baselines in `homepage/.base/`. On a first upgrade without a baseline, `mediabox.py` leaves live `homepage/*.yaml` files untouched, writes `homepage/<file>.new` for review (`diff -u homepage/<file> homepage/<file>.new`), and seeds `homepage/.base/<file>` so future updates merge automatically. Merge conflicts likewise leave live files and `.base/` untouched and write `.new`.
+- **Upgrading from older checkouts**:
+  - If `plex-meta-manager/config.yml` was tracked in Git on your checkout, back it up before `git pull` and restore it as an untracked file afterwards.
+  - When upgrading from legacy `delugevpn`/`sabnzbdvpn` images, `mediabox.py` stops and removes retired containers while keeping `./delugevpn/config` and `./sabnzbdvpn/config` in place; remove any obsolete OpenVPN files `mediabox.py` reports once Gluetun is confirmed working.
 
 ## Development & CI
 
