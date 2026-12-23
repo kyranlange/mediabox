@@ -116,7 +116,7 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage widget API keys and passwords are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run and never rotates existing entries. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, restart Homepage with `docker compose restart homepage`. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
+Homepage widget API keys and passwords are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run and never rotates existing entries. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, recreate Homepage so Compose reloads the environment: `docker compose up -d --force-recreate homepage`. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
 
 ### VPN (Gluetun)
 

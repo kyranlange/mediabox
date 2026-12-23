@@ -33,7 +33,8 @@ HOMEPAGE_VAR_KEYS: tuple[str, ...] = (
 
 _ENV_HEADER = (
     "# Homepage widget secrets (loaded via env_file into the homepage container).\n"
-    "# Fill in API keys / passwords and restart homepage: docker compose restart homepage\n"
+    "# Fill in API keys / passwords and recreate homepage: "
+    "docker compose up -d --force-recreate homepage\n"
     "# Note: HOMEPAGE_VAR_DELUGE_PASSWORD is the Deluge Web UI password.\n"
 )
 
