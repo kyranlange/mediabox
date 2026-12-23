@@ -15,6 +15,11 @@ if [ ! -f .env ]; then
     exit 1
 fi
 
+if [ ! -f gluetun/.env ] || [ ! -f gluetun/deluge.env ] || [ ! -f gluetun/auth/config.toml ]; then
+    echo "Gluetun is not initialised yet. Run ./mediabox.sh first."
+    exit 1
+fi
+
 if ! docker compose version > /dev/null 2>&1; then
     echo "The Docker Compose plugin is required. Install it with your package manager and try again."
     exit 1

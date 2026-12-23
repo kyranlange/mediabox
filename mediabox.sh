@@ -93,8 +93,18 @@ if [ -e 1.env ]; then
         printf "\\n\\n"
         read -r -p "Do you need to change your PIA VPN Region? (y/n) " vpnanswer
     fi
-    # Now we need ".env" to exist again so we can stop just the Medaibox containers
+    # Now we need ".env" to exist again so we can stop just the Mediabox containers
     mv 1.env .env
+    # Validate/generate Gluetun credentials and resolve region before stopping
+    # the stack or renaming .env, so cancellation or errors leave state intact.
+    ensure_gluetun_env gluetun || exit 1
+    if [ -z "$vpnregion" ] || [ "$vpnanswer" == "y" ]; then
+        vpnregion="$(select_vpn_region)" || {
+            echo "A PIA VPN region is required to continue."
+            exit 1
+        }
+        vpnanswer="n"
+    fi
     # Stop the current Mediabox stack
     printf "\\n\\nStopping Current Mediabox containers.\\n\\n"
     docker compose stop
@@ -310,7 +320,10 @@ echo "The containers will now be pulled and launched"
 echo "This may take a while depending on your download speed"
 read -r -p "Press any key to continue... " -n1 -s
 printf "\\n\\n"
-docker compose up -d --remove-orphans
+if ! docker compose up -d --remove-orphans; then
+    echo "Failed to start Mediabox containers. Check 'docker compose logs gluetun' for VPN errors."
+    exit 1
+fi
 printf "\\n\\n"
 
 # Configure the access to the Deluge Daemon
@@ -328,7 +341,10 @@ printf "Configuring Deluge, Jackett, and Homepage \\n"
 printf "This may take a few minutes...\\n\\n"
 
 # Configure Deluge: Set Daemon access on, delete the core.conf~ file
-while [ ! -f delugevpn/config/core.conf ]; do sleep 1; done
+if ! wait_for_file delugevpn/config/core.conf 120; then
+    echo "Timed out waiting for delugevpn/config/core.conf. Check 'docker compose logs gluetun deluge'."
+    exit 1
+fi
 docker stop deluge > /dev/null 2>&1
 rm delugevpn/config/core.conf~ > /dev/null 2>&1
 perl -i -pe 's/"allow_remote": false,/"allow_remote": true,/g'  delugevpn/config/core.conf

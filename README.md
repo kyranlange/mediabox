@@ -124,9 +124,9 @@ Some Homepage widgets require API keys. Add them to `prep/services.yaml`; the se
 Deluge and SABnzbd share Gluetun's network namespace (`network_mode: service:gluetun`), reusing `./delugevpn/config` and `./sabnzbdvpn/config` so existing setups upgrade in place.
 
 - **HTTP proxy**: available on `http://<IP_ADDRESS>:8118` with generated credentials in `gluetun/.env` (`HTTPPROXY_USER` and `HTTPPROXY_PASSWORD`).
-- **Port forwarding**: Gluetun requests a PIA forwarded port and exposes its authenticated HTTP control server only on `127.0.0.1:8000` inside the shared VPN namespace; `deluge` syncs the port automatically using `gluetun/deluge.env`.
+- **Port forwarding**: Gluetun requests a PIA forwarded port and exposes its authenticated HTTP control server only on `127.0.0.1:8000` inside the shared VPN namespace, restricted to read-only status/port-forward routes in `gluetun/auth/config.toml`; `deluge` syncs the port automatically using `gluetun/deluge.env`.
 - **Changing regions**: run `./change_vpn.sh` to pick a new PIA region and recreate `gluetun`, `deluge`, and `sabnzbd` together.
-- **Updating Gluetun**: WUD watches `gluetun` for updates but skips auto-recreating it so `deluge` and `sabnzbd` are not orphaned on a dead network namespace. Update manually with:
+- **Updating or restarting Gluetun**: WUD watches `gluetun` for updates but skips auto-recreating it so `deluge` and `sabnzbd` are not orphaned on a dead network namespace. If `gluetun` is updated, crashes, or is restarted on its own, recreate all three together so the downloaders reattach cleanly:
 
   ```bash
   docker compose pull gluetun && docker compose up -d --force-recreate gluetun deluge sabnzbd

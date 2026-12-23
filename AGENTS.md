@@ -36,12 +36,13 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
   - Prefer `dockerproxy` (`locip:2375`, read-only) over mounting `/var/run/docker.sock`. Justify
     any direct Docker socket mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
-    `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, PIA/Deluge credentials, Homepage widget keys,
-    Kometa tokens). Generated secret files such as `wud/.env`, `gluetun/.env`, and
-    `gluetun/deluge.env` must be `chmod 600`.
+    `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`, PIA/Deluge
+    credentials, Homepage widget keys, Kometa tokens). Generated secret files (`wud/.env`,
+    `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be `chmod 600`.
   - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through `gluetun`
     (`network_mode: "service:gluetun"`, `PORT_FORWARD_ONLY=true`, `VPN_PORT_FORWARDING=on`), with
-    Gluetun's control server bound to `127.0.0.1:8000` and basic-auth enabled.
+    Gluetun's control server bound to `127.0.0.1:8000` and scoped to read-only routes in
+    `gluetun/auth/config.toml`.
 - **Keep `AGENTS.md` up to date** with what an agent would get wrong without it. **Do not describe
   how a feature works here.**
 
@@ -94,8 +95,9 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
   risk, naming the commits to review**:
   - **Always:** Docker socket mounts, Linux capabilities (`cap_add`), host networking or PID
     namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `lib/vpn.sh`), credential
-    handling (`.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`), destructive or
-    state-migrating changes in `mediabox.sh`/`change_vpn.sh`, or a new container image or tool.
+    handling (`.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
+    `gluetun/auth/config.toml`), destructive or state-migrating changes in
+    `mediabox.sh`/`change_vpn.sh`, or a new container image or tool.
   - **Worth one:** WUD auto-update changes, or a change spanning `docker-compose.yml`,
     `mediabox.sh`, and `prep/` across multiple services.
   - **Never:** documentation, wording, icons, `.gitignore` updates, or Kometa collection tweaks.
