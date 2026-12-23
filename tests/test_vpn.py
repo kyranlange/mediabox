@@ -194,6 +194,12 @@ class TestSelectVpnRegion(unittest.TestCase):
         self.assertIsNone(vpn.select_vpn_region(io.StringIO("C\n"), io.StringIO()))
         self.assertIsNone(vpn.select_vpn_region(io.StringIO(""), io.StringIO()))
 
+    def test_non_ascii_digits_do_not_raise(self):
+        # Unicode superscript '²' passes str.isdigit() but fails decimal int(..., 10).
+        out = io.StringIO()
+        self.assertIsNone(vpn.select_vpn_region(io.StringIO("²\nc\n"), out))
+        self.assertIn("'²' is not a valid option.", out.getvalue())
+
 
 class TestWaitForFile(unittest.TestCase):
     def test_wait_for_file_present_and_timeout(self):

@@ -74,6 +74,24 @@ def render_homepage_template(template_text: str, locip: str, thishost: str) -> s
     return template_text.replace("locip", locip).replace("thishost", thishost)
 
 
+def _ensure_regular_or_missing(path: Path) -> None:
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise RuntimeError(f"{path} exists and is not a regular file.")
+
+
+def _write_regular_file(path: Path, content: str) -> None:
+    """Write UTF-8 text to path without following symlinks (preserving process umask)."""
+    _ensure_regular_or_missing(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o666)
+    except OSError as exc:
+        raise RuntimeError(f"Refusing to write non-regular file {path}: {exc}") from exc
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+
 def sync_homepage_file(
     template_path: Path,
     target_path: Path,
@@ -88,28 +106,32 @@ def sync_homepage_file(
       - 'unchanged': target already matches or upstream template did not change.
       - 'merged': clean git merge-file 3-way merge applied; updated base_path.
       - 'conflict': merge conflict; left target_path untouched, wrote .new file.
-      - 'deferred': pre-existing target with no baseline; left untouched, wrote .new.
+      - 'deferred': pre-existing target with no baseline; left untouched, wrote
+        .new, and seeded base_path so subsequent upstream updates 3-way merge.
     """
-    rendered = render_homepage_template(template_path.read_text(encoding="utf-8"), locip, thishost)
     new_path = target_path.with_name(f"{target_path.name}.new")
+    for path in (target_path, base_path, new_path):
+        _ensure_regular_or_missing(path)
+
+    rendered = render_homepage_template(template_path.read_text(encoding="utf-8"), locip, thishost)
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
     if not target_path.exists():
-        target_path.write_text(rendered, encoding="utf-8")
-        base_path.parent.mkdir(parents=True, exist_ok=True)
-        base_path.write_text(rendered, encoding="utf-8")
+        _write_regular_file(target_path, rendered)
+        _write_regular_file(base_path, rendered)
         new_path.unlink(missing_ok=True)
         return "created"
 
     current = target_path.read_text(encoding="utf-8")
     if current == rendered:
-        base_path.parent.mkdir(parents=True, exist_ok=True)
-        base_path.write_text(rendered, encoding="utf-8")
+        _write_regular_file(base_path, rendered)
         new_path.unlink(missing_ok=True)
         return "unchanged"
 
     if not base_path.is_file():
-        new_path.write_text(rendered, encoding="utf-8")
+        # Seed homepage/.base/ on first upgrade so future upstream updates activate 3-way merge.
+        _write_regular_file(base_path, rendered)
+        _write_regular_file(new_path, rendered)
         return "deferred"
 
     base_text = base_path.read_text(encoding="utf-8")
@@ -134,10 +156,15 @@ def sync_homepage_file(
         )
 
     if proc.returncode == 0:
-        target_path.write_text(proc.stdout, encoding="utf-8")
-        base_path.write_text(rendered, encoding="utf-8")
+        _write_regular_file(target_path, proc.stdout)
+        _write_regular_file(base_path, rendered)
         new_path.unlink(missing_ok=True)
         return "merged"
 
-    new_path.write_text(rendered, encoding="utf-8")
-    return "conflict"
+    # git merge-file returns 1..127 for conflict count; <0 or >127 indicates an error.
+    if 1 <= proc.returncode <= 127:
+        _write_regular_file(new_path, rendered)
+        return "conflict"
+
+    detail = proc.stderr.strip() or f"exit status {proc.returncode}"
+    raise RuntimeError(f"git merge-file failed for {target_path}: {detail}")

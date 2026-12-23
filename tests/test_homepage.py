@@ -216,24 +216,108 @@ class TestRenderAndSyncHomepage(unittest.TestCase):
         )
         self.assertEqual(base.read_text(encoding="utf-8"), original_base)
 
-    def test_first_upgrade_without_base_defers_to_new_file(self):
+    def test_first_upgrade_without_base_defers_and_seeds_base_for_future_merge(self):
         tmpl = self.prep / "services.yaml"
         target = self.target_dir / "services.yaml"
         base = self.base_dir / "services.yaml"
 
-        existing_live = "- Downloading:\n    - Deluge:\n        key: secret-key\n"
-        target.write_text(existing_live, encoding="utf-8")
-        tmpl.write_text(
-            "- Downloading:\n    - Gluetun:\n        description: VPN\n", encoding="utf-8"
+        existing_live = (
+            "- Downloading:\n"
+            "    - Deluge:\n"
+            "        key: secret-key\n"
+            "\n"
+            "- Monitoring:\n"
+            "    - Glances:\n"
+            "        description: System\n"
         )
+        v1 = (
+            "- Downloading:\n"
+            "    - Deluge:\n"
+            "        key: '{{HOMEPAGE_VAR_DELUGE_PASSWORD}}'\n"
+            "\n"
+            "- Monitoring:\n"
+            "    - Glances:\n"
+            "        description: System\n"
+        )
+        target.write_text(existing_live, encoding="utf-8")
+        tmpl.write_text(v1, encoding="utf-8")
 
         status = homepage.sync_homepage_file(tmpl, target, base, "192.168.1.10", "nas01")
         self.assertEqual(status, "deferred")
         self.assertEqual(target.read_text(encoding="utf-8"), existing_live)
-        self.assertFalse(base.exists())
+        self.assertTrue(base.is_file())
+        self.assertEqual(base.read_text(encoding="utf-8"), v1)
         new_file = self.target_dir / "services.yaml.new"
         self.assertTrue(new_file.is_file())
-        self.assertIn("- Gluetun:", new_file.read_text(encoding="utf-8"))
+        self.assertEqual(new_file.read_text(encoding="utf-8"), v1)
+
+        # Next upstream addition merges cleanly via 3-way merge using the seeded base
+        v2 = (
+            "- Downloading:\n"
+            "    - Deluge:\n"
+            "        key: '{{HOMEPAGE_VAR_DELUGE_PASSWORD}}'\n"
+            "\n"
+            "- Monitoring:\n"
+            "    - Glances:\n"
+            "        description: System\n"
+            "\n"
+            "- Utilities:\n"
+            "    - WUD:\n"
+            "        href: http://locip:3000\n"
+        )
+        tmpl.write_text(v2, encoding="utf-8")
+        status2 = homepage.sync_homepage_file(tmpl, target, base, "192.168.1.10", "nas01")
+        self.assertEqual(status2, "merged")
+        merged = target.read_text(encoding="utf-8")
+        self.assertIn("key: secret-key", merged)
+        self.assertIn("href: http://192.168.1.10:3000", merged)
+
+    def test_merge_file_error_exit_raises_instead_of_conflict(self):
+        tmpl = self.prep / "services.yaml"
+        target = self.target_dir / "services.yaml"
+        base = self.base_dir / "services.yaml"
+
+        tmpl.write_text("title: v1\n", encoding="utf-8")
+        homepage.sync_homepage_file(tmpl, target, base, "192.168.1.10", "nas01")
+        # NUL bytes make git merge-file exit 255 ("Cannot merge binary files")
+        target.write_bytes(b"title: custom\x00binary\n")
+        tmpl.write_text("title: v2\n", encoding="utf-8")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            homepage.sync_homepage_file(tmpl, target, base, "192.168.1.10", "nas01")
+        self.assertIn("git merge-file", str(ctx.exception))
+
+    def test_rejects_symlinks_for_target_base_and_new_paths(self):
+        tmpl = self.prep / "services.yaml"
+        tmpl.write_text("title: v1\n", encoding="utf-8")
+
+        victim = self.root / "victim.txt"
+        victim.write_text("do-not-touch\n", encoding="utf-8")
+
+        # Symlink at target_path (fresh or with base)
+        target_link = self.target_dir / "services.yaml"
+        target_link.symlink_to(victim)
+        base = self.base_dir / "services.yaml"
+        with self.assertRaises(RuntimeError):
+            homepage.sync_homepage_file(tmpl, target_link, base, "192.168.1.10", "nas01")
+        self.assertEqual(victim.read_text(encoding="utf-8"), "do-not-touch\n")
+        target_link.unlink()
+
+        # Symlink at base_path
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        base.symlink_to(victim)
+        with self.assertRaises(RuntimeError):
+            homepage.sync_homepage_file(tmpl, target_link, base, "192.168.1.10", "nas01")
+        self.assertEqual(victim.read_text(encoding="utf-8"), "do-not-touch\n")
+        base.unlink()
+
+        # Symlink at .new path during deferred/conflict write
+        target_link.write_text("title: user\n", encoding="utf-8")
+        new_link = self.target_dir / "services.yaml.new"
+        new_link.symlink_to(victim)
+        with self.assertRaises(RuntimeError):
+            homepage.sync_homepage_file(tmpl, target_link, base, "192.168.1.10", "nas01")
+        self.assertEqual(victim.read_text(encoding="utf-8"), "do-not-touch\n")
 
     def test_existing_target_matching_rendered_initializes_base_and_cleans_new(self):
         tmpl = self.prep / "docker.yaml"

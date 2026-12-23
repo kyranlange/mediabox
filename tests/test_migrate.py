@@ -1,11 +1,14 @@
 """Unit tests for Phase 2 migration, post-launch config, and permission helpers."""
 
+import io
 import json
 import os
+import stat
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from lib import migrate
 
@@ -170,6 +173,29 @@ class TestDelugeMigration(unittest.TestCase):
                 ["localclient:abcdef:10", "admin2:other:10", "admin:secret:10"],
             )
 
+    def test_ensure_deluge_auth_entry_rejects_blank_colon_and_newlines(self):
+        # Deluge's auth file parser expects 2 or 3 ':'-separated fields per line.
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_file = Path(tmp) / "auth"
+            auth_file.write_text("localclient:abcdef:10\n", encoding="utf-8")
+
+            bad_cases = [
+                ("", "secret"),
+                ("   ", "secret"),
+                ("admin", ""),
+                ("admin:bad", "secret"),
+                ("admin", "pa:ss"),
+                ("admin\nbad", "secret"),
+                ("admin", "pa\nss"),
+                ("admin", "pa\rss"),
+            ]
+            for user, passwd in bad_cases:
+                with self.assertRaises(
+                    ValueError, msg=f"Expected rejection for ({user!r}, {passwd!r})"
+                ):
+                    migrate.ensure_deluge_auth_entry(auth_file, user, passwd)
+            self.assertEqual(auth_file.read_text(encoding="utf-8"), "localclient:abcdef:10\n")
+
     def test_find_stale_openvpn_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -318,6 +344,44 @@ class TestEnsureKometaConfig(unittest.TestCase):
             (kdir_bad / "config.yml.template").write_text("plex:\n", encoding="utf-8")
             with self.assertRaises(RuntimeError):
                 migrate.ensure_kometa_config(kdir_bad)
+
+    def test_sets_group_0640_and_falls_back_with_warning_on_chgrp_permission_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kdir = Path(tmp) / "plex-meta-manager"
+            kdir.mkdir()
+            (kdir / "config.yml.template").write_text("plex:\n  token: \n", encoding="utf-8")
+            warn_out = io.StringIO()
+
+            created = migrate.ensure_kometa_config(
+                kdir,
+                locip="192.168.1.50",
+                tokens={"plex": "secret-tok"},
+                gid=os.getgid(),
+                warning_stream=warn_out,
+            )
+            self.assertTrue(created)
+            live = kdir / "config.yml"
+            self.assertEqual(stat.S_IMODE(live.stat().st_mode), 0o640)
+            self.assertEqual(live.stat().st_gid, os.getgid())
+            self.assertEqual(warn_out.getvalue(), "")
+
+            # Fallback when operator is not yet in the mediabox group
+            kdir2 = Path(tmp) / "plex-meta-manager-fallback"
+            kdir2.mkdir()
+            (kdir2 / "config.yml.template").write_text("plex:\n  token: \n", encoding="utf-8")
+            warn_out2 = io.StringIO()
+            with mock.patch("lib.migrate.os.chown", side_effect=PermissionError("not in group")):
+                created2 = migrate.ensure_kometa_config(
+                    kdir2,
+                    locip="192.168.1.50",
+                    tokens={"plex": "secret-tok"},
+                    gid=99999,
+                    warning_stream=warn_out2,
+                )
+            self.assertTrue(created2)
+            live2 = kdir2 / "config.yml"
+            self.assertEqual(stat.S_IMODE(live2.stat().st_mode), 0o644)
+            self.assertIn("usermod -aG mediabox", warn_out2.getvalue())
 
 
 if __name__ == "__main__":

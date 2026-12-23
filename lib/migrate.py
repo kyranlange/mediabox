@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import shutil
 import stat
 import subprocess
+import sys
+import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 LEGACY_CONTAINERS: tuple[str, ...] = (
     "muximux",
@@ -133,7 +136,24 @@ def patch_deluge_core_conf(path: Path, is_upgrade: bool) -> dict[str, bool]:
 
 
 def ensure_deluge_auth_entry(auth_path: Path, username: str, password: str) -> bool:
-    """Add username:password:10 to Deluge's auth file only if username is absent."""
+    """Add username:password:10 to Deluge's auth file only if username is absent.
+
+    Rejects empty values, colons, and newlines because Deluge's auth parser only
+    accepts 2 or 3 colon-separated fields per line.
+    """
+    if not username or not username.strip():
+        raise ValueError("Deluge daemon username cannot be empty.")
+    if not password:
+        raise ValueError("Deluge daemon password cannot be empty.")
+    if any(ch in username for ch in (":", "\n", "\r")):
+        raise ValueError(
+            "Deluge daemon username cannot contain ':', newlines, or carriage returns."
+        )
+    if any(ch in password for ch in (":", "\n", "\r")):
+        raise ValueError(
+            "Deluge daemon password cannot contain ':', newlines, or carriage returns."
+        )
+
     existing = auth_path.read_text(encoding="utf-8") if auth_path.is_file() else ""
     for line in existing.splitlines():
         stripped = line.strip()
@@ -236,13 +256,16 @@ def ensure_kometa_config(
     kometa_dir: Path = Path("plex-meta-manager"),
     locip: str | None = None,
     tokens: dict[str, str] | None = None,
+    gid: int | None = None,
+    warning_stream: TextIO | None = None,
 ) -> bool:
     """Render config.yml.template to config.yml only when config.yml does not exist.
 
-    Substitutes locip literally and optionally injects YAML-quoted tokens for
-    plex, tmdb, tautulli, radarr, and sonarr. Never overwrites an existing
-    plex-meta-manager/config.yml so live API tokens and Kometa Quickstart edits
-    stay intact. Returns True if created.
+    Substitutes locip literally, optionally injects YAML-quoted tokens for plex,
+    tmdb, tautulli, radarr, and sonarr, and sets group ownership to gid with mode
+    0640 when gid is given (falling back to 0644 with a warning if the operator
+    is not in the mediabox group). Never overwrites an existing live config.yml.
+    Returns True if created.
     """
     template = kometa_dir / "config.yml.template"
     live = kometa_dir / "config.yml"
@@ -262,5 +285,33 @@ def ensure_kometa_config(
     if tokens:
         content = _apply_kometa_tokens(content, tokens)
 
-    live.write_text(content, encoding="utf-8")
+    # Create atomically starting at 0600 so tokens are never briefly world-readable.
+    fd, tmp_name = tempfile.mkstemp(prefix=".config.yml.tmp.", dir=kometa_dir)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(content)
+        if gid is not None:
+            try:
+                os.chown(tmp_path, -1, gid)
+                os.chmod(tmp_path, 0o640)
+            except PermissionError:
+                os.chmod(tmp_path, 0o644)
+                warn = sys.stderr if warning_stream is None else warning_stream
+                warn.write(
+                    f"Warning: could not set group ownership on {live}; left mode 0644 so Kometa "
+                    "can read it. Add your user to the 'mediabox' group "
+                    '(sudo usermod -aG mediabox "$USER") and tighten permissions with:\n'
+                    f"  sudo chgrp mediabox '{live}' && sudo chmod 640 '{live}'\n"
+                )
+        else:
+            os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, live)
+    except Exception:
+        if fd != -1:
+            os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+
     return True

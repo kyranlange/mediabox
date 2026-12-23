@@ -146,8 +146,7 @@ def _write_mediabox_env(
         lines.append("### Preserved custom environment variables")
         lines.extend(extra_lines)
 
-    # WUD bind-mounts ./.env:/opt/mediabox/.env:ro, so preserve existing .env
-    # permissions on upgrade rather than forcing a mode WUD may not read.
+    # WUD runs as root inside its container, so mode 0600 stays readable via ./.env:ro.
     env_lib.write_env_lines(env_path, lines)
 
 
@@ -157,7 +156,9 @@ def _archive_legacy_backups() -> None:
     for pattern in ("20*.env", "historical/20*.env"):
         for candidate in Path(".").glob(pattern):
             if candidate.is_file():
-                shutil.move(str(candidate), str(dest / candidate.name))
+                archived = dest / candidate.name
+                shutil.move(str(candidate), str(archived))
+                os.chmod(archived, 0o600)
 
 
 def _docker_quiet(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -194,6 +195,35 @@ def _docker_service_cmd(action: str, container: str) -> None:
             f"Warning: 'docker {action} {container}' exited with status {proc.returncode}.",
             file=sys.stderr,
         )
+
+
+def _prompt_deluge_credentials() -> tuple[str, str]:
+    """Prompt for non-empty Deluge daemon credentials free of ':' and newlines."""
+    print("You need to set a username and password for programs to access\nthe Deluge daemon.")
+    while True:
+        daemonun = input("What would you like to use as the access username?: ").strip()
+        if not daemonun:
+            print("Deluge daemon username cannot be empty.", file=sys.stderr)
+            continue
+        if any(ch in daemonun for ch in (":", "\n", "\r")):
+            print("Deluge daemon username cannot contain ':' or newlines.", file=sys.stderr)
+            continue
+        break
+
+    while True:
+        daemonpass = getpass.getpass(
+            "What would you like to use as the access password? (Will not be echoed): "
+        )
+        print()
+        if not daemonpass:
+            print("Deluge daemon password cannot be empty.", file=sys.stderr)
+            continue
+        if any(ch in daemonpass for ch in (":", "\n", "\r")):
+            print("Deluge daemon password cannot contain ':' or newlines.", file=sys.stderr)
+            continue
+        break
+
+    return daemonun, daemonpass
 
 
 def _prompt_kometa_tokens() -> dict[str, str]:
@@ -240,6 +270,12 @@ def _sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> N
                 file=sys.stderr,
             )
             continue
+        except (OSError, RuntimeError) as exc:
+            print(
+                f"Warning: could not sync {target_path} ({exc}).",
+                file=sys.stderr,
+            )
+            continue
 
         if status == "merged":
             print(f"Merged upstream updates into {target_path}.")
@@ -279,18 +315,22 @@ def _configure_post_launch(
     _docker_service_cmd("stop", "deluge")
     try:
         Path("delugevpn/config/core.conf~").unlink(missing_ok=True)
-        deluge_res = migrate.patch_deluge_core_conf(core_conf, is_upgrade=is_upgrade)
-        if deluge_res["cleared_listen_interface"]:
-            print("Cleared stale VPN IP from delugevpn/config/core.conf listen_interface.")
-        migrate.ensure_deluge_auth_entry(Path("delugevpn/config/auth"), daemonun, daemonpass)
+        try:
+            deluge_res = migrate.patch_deluge_core_conf(core_conf, is_upgrade=is_upgrade)
+            if deluge_res["cleared_listen_interface"]:
+                print("Cleared stale VPN IP from delugevpn/config/core.conf listen_interface.")
+        except ValueError as exc:
+            print(f"Warning: could not parse delugevpn/config/core.conf ({exc}).", file=sys.stderr)
+        try:
+            migrate.ensure_deluge_auth_entry(Path("delugevpn/config/auth"), daemonun, daemonpass)
+        except ValueError as exc:
+            print(f"Warning: could not update delugevpn/config/auth ({exc}).", file=sys.stderr)
     except PermissionError as exc:
         print(
             f"Warning: could not update Deluge config ({exc}). "
             f"Container-owned files under delugevpn/config may be owned by {puid}:{pgid}.",
             file=sys.stderr,
         )
-    except ValueError as exc:
-        print(f"Warning: could not parse delugevpn/config/core.conf ({exc}).", file=sys.stderr)
     finally:
         _docker_service_cmd("start", "deluge")
 
@@ -434,13 +474,8 @@ def main() -> int:
     if change_dirs:
         dirs = _prompt_media_directories()
 
-    if not daemonun:
-        print("You need to set a username and password for programs to access\nthe Deluge daemon.")
-        daemonun = input("What would you like to use as the access username?: ").strip()
-        daemonpass = getpass.getpass(
-            "What would you like to use as the access password? (Will not be echoed): "
-        )
-        print()
+    if not daemonun or not daemonpass:
+        daemonun, daemonpass = _prompt_deluge_credentials()
 
     kometa_tokens: dict[str, str] = {}
     if not Path("plex-meta-manager/config.yml").exists():
@@ -477,91 +512,104 @@ def main() -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    if is_upgrade:
-        print("\nStopping current Mediabox containers...\n")
-        stop_proc = subprocess.run(["docker", "compose", "stop"], check=False)
-        if stop_proc.returncode != 0:
+    stack_stopped = False
+    try:
+        if is_upgrade:
+            print("\nStopping current Mediabox containers...\n")
+            stack_stopped = True
+            stop_proc = subprocess.run(["docker", "compose", "stop"], check=False)
+            if stop_proc.returncode != 0:
+                print(
+                    "Warning: 'docker compose stop' exited with a non-zero status; "
+                    "continuing with upgrade.",
+                    file=sys.stderr,
+                )
+            backup_dir = Path("historical/env_files")
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y-%m-%d_%H:%M:%S")
+            backup_file = backup_dir / f"{stamp}.env"
+            shutil.copy2(env_path, backup_file)
+            os.chmod(backup_file, 0o600)
+
+        dirs = _resolve_media_directories(dirs)
+        for rel_dir in SERVICE_DIRS:
+            _safe_mkdir(Path(rel_dir))
+
+        print("Creating the .env file with the values we have gathered\n")
+        managed_values = [
+            ("LOCALUSER", LOCAL_USERNAME),
+            ("HOSTNAME", thishost),
+            ("IP_ADDRESS", locip),
+            ("PUID", str(puid)),
+            ("PGID", str(pgid)),
+            ("DOCKERGRP", "" if docker_grp is None else str(docker_grp)),
+            ("RENDERGRP", "" if render_grp is None else str(render_grp)),
+            ("VIDEOGRP", "" if video_grp is None else str(video_grp)),
+            ("PWD", str(REPO_ROOT)),
+            ("DLDIR", dirs["DLDIR"]),
+            ("TVDIR", dirs["TVDIR"]),
+            ("MISCDIR", dirs["MISCDIR"]),
+            ("MOVIEDIR", dirs["MOVIEDIR"]),
+            ("MUSICDIR", dirs["MUSICDIR"]),
+            ("BOOKDIR", dirs["BOOKDIR"]),
+            ("PODCASTDIR", dirs["PODCASTDIR"]),
+            ("PIAUNAME", piauname),
+            ("PIAPASS", piapass),
+            ("CIDR_ADDRESS", lannet),
+            ("TZ", time_zone),
+            ("PMSTAG", pmstag),
+            ("PMSTOKEN", pmstoken),
+            ("VPN_REGION", vpnregion),
+            ("CPDAEMONUN", daemonun),
+            ("CPDAEMONPASS", daemonpass),
+        ]
+        _write_mediabox_env(env_path, managed_values, extra_env_lines)
+        print(".env file creation complete\n")
+
+        _archive_legacy_backups()
+        _warn_container_permissions(puid, pgid, dirs["BOOKDIR"])
+        _sync_homepage_configs(locip, thishost, puid, pgid)
+        try:
+            if migrate.ensure_kometa_config(
+                Path("plex-meta-manager"), locip=locip, tokens=kometa_tokens, gid=pgid
+            ):
+                print(
+                    "Created plex-meta-manager/config.yml from config.yml.template; "
+                    "configure remaining tokens or OAuth via Kometa Quickstart."
+                )
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(f"Warning: could not initialise Kometa config ({exc}).", file=sys.stderr)
+
+        # Gracefully stop and remove retired containers (no SIGKILL) and archive muximux/.
+        retired, retire_errors = migrate.retire_legacy_containers()
+        if retired:
+            print(f"Stopped and removed legacy containers: {', '.join(retired)}")
+        for err in retire_errors:
+            print(f"Warning: {err}", file=sys.stderr)
+        archived_muximux = migrate.archive_legacy_dir(Path("muximux"), Path("historical/muximux"))
+        if archived_muximux is not None:
+            print(f"Archived legacy muximux directory to {archived_muximux}")
+
+        print("The containers will now be pulled and launched")
+        print("This may take a while depending on your download speed")
+        input("Press Enter to continue... ")
+        print()
+
+        up_proc = subprocess.run(["docker", "compose", "up", "-d", "--remove-orphans"], check=False)
+        if up_proc.returncode != 0:
             print(
-                "Warning: 'docker compose stop' exited with a non-zero status; "
-                "continuing with upgrade.",
+                "Failed to start Mediabox containers. Check 'docker compose logs gluetun' for VPN errors.",
                 file=sys.stderr,
             )
-        backup_dir = Path("historical/env_files")
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y-%m-%d_%H:%M:%S")
-        shutil.copy2(env_path, backup_dir / f"{stamp}.env")
-
-    dirs = _resolve_media_directories(dirs)
-    for rel_dir in SERVICE_DIRS:
-        Path(rel_dir).mkdir(parents=True, exist_ok=True)
-
-    print("Creating the .env file with the values we have gathered\n")
-    managed_values = [
-        ("LOCALUSER", LOCAL_USERNAME),
-        ("HOSTNAME", thishost),
-        ("IP_ADDRESS", locip),
-        ("PUID", str(puid)),
-        ("PGID", str(pgid)),
-        ("DOCKERGRP", "" if docker_grp is None else str(docker_grp)),
-        ("RENDERGRP", "" if render_grp is None else str(render_grp)),
-        ("VIDEOGRP", "" if video_grp is None else str(video_grp)),
-        ("PWD", str(REPO_ROOT)),
-        ("DLDIR", dirs["DLDIR"]),
-        ("TVDIR", dirs["TVDIR"]),
-        ("MISCDIR", dirs["MISCDIR"]),
-        ("MOVIEDIR", dirs["MOVIEDIR"]),
-        ("MUSICDIR", dirs["MUSICDIR"]),
-        ("BOOKDIR", dirs["BOOKDIR"]),
-        ("PODCASTDIR", dirs["PODCASTDIR"]),
-        ("PIAUNAME", piauname),
-        ("PIAPASS", piapass),
-        ("CIDR_ADDRESS", lannet),
-        ("TZ", time_zone),
-        ("PMSTAG", pmstag),
-        ("PMSTOKEN", pmstoken),
-        ("VPN_REGION", vpnregion),
-        ("CPDAEMONUN", daemonun),
-        ("CPDAEMONPASS", daemonpass),
-    ]
-    _write_mediabox_env(env_path, managed_values, extra_env_lines)
-    print(".env file creation complete\n")
-
-    _archive_legacy_backups()
-    _warn_container_permissions(puid, pgid, dirs["BOOKDIR"])
-    _sync_homepage_configs(locip, thishost, puid, pgid)
-    try:
-        if migrate.ensure_kometa_config(
-            Path("plex-meta-manager"), locip=locip, tokens=kometa_tokens
-        ):
+            return 1
+        stack_stopped = False
+    finally:
+        if stack_stopped:
             print(
-                "Created plex-meta-manager/config.yml from config.yml.template; "
-                "configure remaining tokens or OAuth via Kometa Quickstart."
+                "\nNotice: Mediabox containers are currently stopped. "
+                "Run 'docker compose up -d --remove-orphans' to start them.",
+                file=sys.stderr,
             )
-    except (RuntimeError, ValueError, PermissionError) as exc:
-        print(f"Warning: could not initialise Kometa config ({exc}).", file=sys.stderr)
-
-    # Gracefully stop and remove retired containers (no SIGKILL) and archive muximux/.
-    retired, retire_errors = migrate.retire_legacy_containers()
-    if retired:
-        print(f"Stopped and removed legacy containers: {', '.join(retired)}")
-    for err in retire_errors:
-        print(f"Warning: {err}", file=sys.stderr)
-    archived_muximux = migrate.archive_legacy_dir(Path("muximux"), Path("historical/muximux"))
-    if archived_muximux is not None:
-        print(f"Archived legacy muximux directory to {archived_muximux}")
-
-    print("The containers will now be pulled and launched")
-    print("This may take a while depending on your download speed")
-    input("Press Enter to continue... ")
-    print()
-
-    up_proc = subprocess.run(["docker", "compose", "up", "-d", "--remove-orphans"], check=False)
-    if up_proc.returncode != 0:
-        print(
-            "Failed to start Mediabox containers. Check 'docker compose logs gluetun' for VPN errors.",
-            file=sys.stderr,
-        )
-        return 1
     print()
 
     rc = _configure_post_launch(locip, daemonun, daemonpass, is_upgrade, puid, pgid)

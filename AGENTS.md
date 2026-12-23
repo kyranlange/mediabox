@@ -12,7 +12,8 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   reached or restate what the script or YAML says. The story behind a change belongs in the commit
   message. **Documentation nobody finishes reading documents nothing.**
 - **Docs and comments describe the system as it is in this commit**, never planned or in-progress
-  work ("is moving to").
+  work ("is moving to"). Exception: `implementation-plan.md` is tracked intentionally as the
+  maintainer's running implementation plan and backlog.
 - **Name who acts and what a phrase refers to.** Write `mediabox.py` overwrites
   `homepage/services.yaml`, not "the file is overwritten"; name the script or service, not "it",
   wherever more than one thing could be meant.
@@ -37,9 +38,12 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
     any direct Docker socket mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
     `homepage/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`,
-    PIA/Deluge credentials, Homepage widget keys, Kometa tokens). Generated secret files
-    (`homepage/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
-    `gluetun/auth/config.toml`) must be `chmod 600`.
+    PIA/Deluge credentials, Homepage widget keys, Kometa tokens). Generated secret files (`.env`,
+    `historical/env_files/*.env`, `homepage/.env`, `wud/.env`, `gluetun/.env`,
+    `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be `chmod 600` (`wud` runs as root
+    inside its container, so `./.env:ro` stays readable). `plex-meta-manager/config.yml` is
+    created group `mediabox` `chmod 640` (falling back to `0644` with a warning if the operator is
+    not in group `mediabox`).
   - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through `gluetun`
     (`network_mode: "service:gluetun"`, `PORT_FORWARD_ONLY=true`, `VPN_PORT_FORWARDING=on`), with
     Gluetun's control server bound to `127.0.0.1:8000` and scoped to read-only routes in
@@ -56,9 +60,11 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   `README.md`.
 - **Edit `prep/*.yaml` for upstream templates; keep widget secrets in `homepage/.env`**:
   `mediabox.py` renders `prep/*.yaml` (`locip` and `thishost` placeholders) and 3-way merges
-  changes into `homepage/*.yaml` against `homepage/.base/` via `git merge-file` (falling back to
-  `homepage/*.yaml.new` without overwriting live files on first upgrade or conflicts). Keep
-  `"{{HOMEPAGE_VAR_*}}"` placeholders intact in `prep/services.yaml`; never commit real keys.
+  changes into `homepage/*.yaml` against `homepage/.base/` via `git merge-file` (on first upgrade
+  without a baseline it leaves live files untouched, writes `homepage/*.yaml.new`, and seeds
+  `homepage/.base/` for future merges; on conflicts it leaves live files and `.base/` untouched
+  and writes `.new`). Keep `"{{HOMEPAGE_VAR_*}}"` placeholders intact in `prep/services.yaml`;
+  never commit real keys.
 - **Use `docker compose` (v2 plugin)**, never legacy `docker-compose`.
 - **Check cross-service side-effects before editing**: `jellyfin` is intentionally commented out
   in `docker-compose.yml`; `gluetun` is excluded from WUD auto-recreate

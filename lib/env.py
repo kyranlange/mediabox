@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import secrets
-import stat
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -100,7 +99,7 @@ def format_env_line(key: str, value: str) -> str:
     if not needs_quotes:
         return f"{key}={value}"
 
-    if "'" not in value:
+    if "'" not in value and "\\" not in value:
         return f"{key}='{value}'"
 
     escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
@@ -108,11 +107,7 @@ def format_env_line(key: str, value: str) -> str:
 
 
 def write_env_lines(env_path: Path, lines: list[str]) -> None:
-    """Replace env_path atomically while preserving existing file permissions."""
-    existing_mode: int | None = None
-    if env_path.exists():
-        existing_mode = stat.S_IMODE(env_path.stat().st_mode)
-
+    """Replace env_path atomically with mode 0600."""
     fd, tmp_name = tempfile.mkstemp(prefix=".env.tmp.", dir=env_path.parent)
     tmp_path = Path(tmp_name)
     try:
@@ -120,8 +115,7 @@ def write_env_lines(env_path: Path, lines: list[str]) -> None:
             fd = -1
             if lines:
                 handle.write("\n".join(lines) + "\n")
-        if existing_mode is not None:
-            os.chmod(tmp_path, existing_mode)
+        os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, env_path)
     except Exception:
         if fd != -1:

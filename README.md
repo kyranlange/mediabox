@@ -62,14 +62,14 @@ Once the prerequisites are all taken care of you can move forward with using med
 
 1.  Create the `mediabox` system account used as the container UID/GID: `$ sudo adduser --no-create-home --shell /bin/false --group --system mediabox`
 
-2.  Add the `mediabox` account and the account you will use to run the setup script to the Docker group:
+2.  Add the `mediabox` account to the Docker group, and add the account you will use to run the setup script to both the `docker` and `mediabox` groups (membership in `mediabox` lets `mediabox.py` create `plex-meta-manager/config.yml` as group `mediabox` with mode `0640`):
 
     ```bash
     sudo usermod -aG docker mediabox
-    sudo usermod -aG docker "$USER"
+    sudo usermod -aG docker,mediabox "$USER"
     ```
 
-    Log out and back in so the new group membership takes effect. Membership in the Docker group grants root-equivalent access to the host.
+    Log out and back in so the new group memberships take effect. Membership in the Docker group grants root-equivalent access to the host.
 
 3.  Clone the repository and move it to `/opt`:
 
@@ -120,7 +120,7 @@ Once it is up and running, some configuration is required
 
 Homepage widget API keys and passwords are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run and never rotates existing entries. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, restart Homepage with `docker compose restart homepage`.
 
-On upgrades, `mediabox.py` merges updates from `prep/*.yaml` into `homepage/*.yaml` via 3-way merge against saved baselines in `homepage/.base/`. On a first upgrade without a baseline or any merge conflict, `mediabox.py` leaves the live `homepage/*.yaml` untouched and writes `homepage/<file>.new` for review (`diff -u homepage/<file> homepage/<file>.new`). See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
+On upgrades, `mediabox.py` merges updates from `prep/*.yaml` into `homepage/*.yaml` via 3-way merge against saved baselines in `homepage/.base/`. On a first upgrade without a baseline, `mediabox.py` leaves the live `homepage/*.yaml` untouched, writes `homepage/<file>.new` for review (`diff -u homepage/<file> homepage/<file>.new`), and seeds `homepage/.base/<file>` so later upstream updates 3-way merge automatically. On a merge conflict, `mediabox.py` leaves the live file and baseline untouched and writes `homepage/<file>.new` for review. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
 
 ### Gluetun
 

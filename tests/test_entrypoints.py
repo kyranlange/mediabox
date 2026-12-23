@@ -1,0 +1,263 @@
+"""Unit tests for mediabox.py and change_vpn.py entrypoint orchestration."""
+
+import io
+import json
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import change_vpn
+import mediabox
+
+
+class TestMediaboxHelpers(unittest.TestCase):
+    def test_prompt_deluge_credentials_rejects_blank_and_colon(self):
+        inputs = iter(["", "bad:user", "mediabox"])
+        passwords = iter(["", "pa:ss", "goodpass"])
+        err = io.StringIO()
+
+        with (
+            mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
+            mock.patch("mediabox.getpass.getpass", side_effect=lambda _prompt="": next(passwords)),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err),
+        ):
+            user, passwd = mediabox._prompt_deluge_credentials()
+
+        self.assertEqual((user, passwd), ("mediabox", "goodpass"))
+        self.assertIn("cannot be empty", err.getvalue())
+        self.assertIn("':'", err.getvalue())
+
+    def test_sync_homepage_configs_catches_oserror_and_runtime_error(self):
+        err = io.StringIO()
+        with (
+            mock.patch(
+                "mediabox.homepage_lib.sync_homepage_file",
+                side_effect=[
+                    FileNotFoundError("git not found"),
+                    RuntimeError("symlink rejected"),
+                    "unchanged",
+                    "unchanged",
+                ],
+            ),
+            mock.patch("sys.stderr", err),
+        ):
+            mediabox._sync_homepage_configs("192.168.1.10", "nas01", 1000, 1000)
+
+        output = err.getvalue()
+        self.assertIn("git not found", output)
+        self.assertIn("symlink rejected", output)
+
+
+class TestMediaboxMainOrchestration(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.orig_cwd = Path.cwd()
+        (self.root / "prep").mkdir()
+        for name in ("services.yaml", "settings.yaml", "docker.yaml", "bookmarks.yaml"):
+            (self.root / "prep" / name).write_text("title: thishost locip\n", encoding="utf-8")
+        (self.root / "plex-meta-manager").mkdir()
+        (self.root / "plex-meta-manager" / "config.yml.template").write_text(
+            "plex:\n  url: http://locip:32400\n  token: \n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        os.chdir(self.orig_cwd)
+        for dirpath, _dirnames, filenames in os.walk(self.root):
+            os.chmod(dirpath, 0o700)
+            for name in filenames:
+                p = Path(dirpath) / name
+                if not p.is_symlink():
+                    os.chmod(p, 0o600)
+        self.tmp.cleanup()
+
+    def _seed_existing_env(self) -> Path:
+        env_path = self.root / ".env"
+        env_path.write_text(
+            "DLDIR=/tmp/dl\n"
+            "TVDIR=/tmp/tv\n"
+            "MISCDIR=/tmp/misc\n"
+            "MOVIEDIR=/tmp/movies\n"
+            "MUSICDIR=/tmp/music\n"
+            "BOOKDIR=/tmp/books\n"
+            "PODCASTDIR=/tmp/podcasts\n"
+            "PIAUNAME=p1234567\n"
+            "PIAPASS=secretpass\n"
+            "PMSTAG=public\n"
+            "PMSTOKEN=\n"
+            "VPN_REGION=AU Sydney\n"
+            "CPDAEMONUN=mediabox\n"
+            "CPDAEMONPASS=daemonpass\n"
+            "APP_KEY=base64:keepme==\n",
+            encoding="utf-8",
+        )
+        os.chmod(env_path, 0o644)
+        return env_path
+
+    def test_upgrade_orders_stop_backup_env_retire_up_and_secures_env_and_backup(self):
+        env_path = self._seed_existing_env()
+        # Seed pre-existing post-launch config files so wait_for_file returns immediately
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps(
+                {"allow_remote": False, "listen_interface": "10.0.0.5", "move_completed": False}
+            ),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": None}),
+            encoding="utf-8",
+        )
+
+        docker_calls: list[list[str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            docker_calls.append(args)
+            if args[:3] == ["docker", "ps", "-a"]:
+                return subprocess.CompletedProcess(args, 0, stdout="delugevpn\n", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
+            ),
+            mock.patch("builtins.input", return_value=""),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 0)
+        # Verify stop happens before retire and up happens after retire
+        stop_idx = docker_calls.index(["docker", "compose", "stop"])
+        retire_stop_idx = docker_calls.index(["docker", "stop", "delugevpn"])
+        up_idx = docker_calls.index(["docker", "compose", "up", "-d", "--remove-orphans"])
+        self.assertLess(stop_idx, retire_stop_idx)
+        self.assertLess(retire_stop_idx, up_idx)
+
+        # Verify .env and its backup are both 0600 (c4)
+        self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
+        backups = list((self.root / "historical" / "env_files").glob("*.env"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
+
+        # Verify Kometa config was created with 0640 group ownership (f4)
+        kometa_cfg = self.root / "plex-meta-manager" / "config.yml"
+        self.assertTrue(kometa_cfg.is_file())
+        self.assertEqual(stat.S_IMODE(kometa_cfg.stat().st_mode), 0o640)
+
+    def test_abort_after_stop_prints_recovery_command(self):
+        self._seed_existing_env()
+        err = io.StringIO()
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            if args[:3] == ["docker", "ps", "-a"]:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
+            ),
+            mock.patch("builtins.input", side_effect=KeyboardInterrupt),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            mediabox.main()
+
+        self.assertIn("docker compose up -d --remove-orphans", err.getvalue())
+
+
+class TestChangeVpnMain(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.orig_cwd = Path.cwd()
+
+    def tearDown(self):
+        os.chdir(self.orig_cwd)
+        self.tmp.cleanup()
+
+    def test_rejects_root_and_missing_prerequisites(self):
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=0),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(change_vpn.main(), 1)
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(change_vpn.main(), 1)
+
+    def test_updates_env_removes_vpn_remote_and_recreates_vpn_services(self):
+        env_path = self.root / ".env"
+        env_path.write_text(
+            "VPN_REGION=AU Sydney\nVPN_REMOTE=old.privacy.network\n", encoding="utf-8"
+        )
+        os.chmod(env_path, 0o644)
+        for rel in ("gluetun/.env", "gluetun/deluge.env", "gluetun/auth/config.toml"):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("ok\n", encoding="utf-8")
+
+        calls: list[list[str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+            mock.patch("change_vpn.vpn_lib.select_vpn_region", return_value="Switzerland"),
+        ):
+            rc = change_vpn.main()
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            calls[-1],
+            ["docker", "compose", "up", "-d", "--force-recreate", "gluetun", "deluge", "sabnzbd"],
+        )
+        content = env_path.read_text(encoding="utf-8")
+        self.assertIn("VPN_REGION=Switzerland", content)
+        self.assertNotIn("VPN_REMOTE=", content)
+        self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()

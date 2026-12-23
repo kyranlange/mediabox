@@ -66,6 +66,9 @@ class TestEnvHelpers(unittest.TestCase):
             env_lib.format_env_line("PIAPASS", 'it\'s $100 "ok"\\x'),
             'PIAPASS="it\'s \\$100 \\"ok\\"\\\\x"',
         )
+        # Trailing/embedded backslashes use double quotes to avoid single-quote escape traps
+        self.assertEqual(env_lib.format_env_line("BACKSLASH", "abc\\"), 'BACKSLASH="abc\\\\"')
+        self.assertEqual(env_lib.format_env_line("DBL_BS", "abc\\\\"), 'DBL_BS="abc\\\\\\\\"')
         with self.assertRaises(ValueError):
             env_lib.format_env_line("BAD", "line1\nline2")
 
@@ -78,10 +81,23 @@ class TestEnvHelpers(unittest.TestCase):
             " leading and trailing ",
             'quote"and\\slash`tick',
             'it\'s $100 "quoted"\\path #hash',
+            "abc\\",
+            "abc\\\\",
+            "a'b\\",
+            "a'\\$b",
         ]
         for idx, sample in enumerate(samples):
             rt_file.write_text(env_lib.format_env_line(f"K_{idx}", sample) + "\n", encoding="utf-8")
             self.assertEqual(env_lib.read_env_var(rt_file, f"K_{idx}"), sample)
+
+    def test_write_env_lines_enforces_0600_even_on_existing_0644_file(self):
+        # WUD runs as root inside its container, so ./.env:ro stays readable at mode 0600.
+        env_file = self.root / "loose.env"
+        env_file.write_text("PIAPASS=secret\n", encoding="utf-8")
+        os.chmod(env_file, 0o644)
+
+        env_lib.set_env_var(env_file, "VPN_REGION", "AU Sydney")
+        self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
 
     def test_set_and_remove_env_var(self):
         env_file = self.root / "case.env"

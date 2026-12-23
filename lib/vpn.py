@@ -155,7 +155,7 @@ def select_vpn_region(
                 continue
             return custom_region
 
-        if choice.isdigit():
+        if choice.isascii() and choice.isdigit():
             # int(..., 10) ensures leading zeros (08, 09, 010) parse as decimal.
             num = int(choice, 10)
             if 1 <= num <= count:
