@@ -15,6 +15,7 @@ from pathlib import Path
 from lib import env as env_lib
 from lib import homepage as homepage_lib
 from lib import migrate
+from lib import plex as plex_lib
 from lib import system as sys_lib
 from lib import vpn as vpn_lib
 
@@ -315,6 +316,8 @@ def _configure_post_launch(
     is_upgrade: bool,
     puid: int,
     pgid: int,
+    plex_url: str = "",
+    plex_is_https: bool = False,
 ) -> int:
     print("Configuring Deluge and Jackett")
     print("This may take a few minutes...\n")
@@ -384,6 +387,53 @@ def _configure_post_launch(
         )
     finally:
         _docker_service_cmd("start", "jackett")
+
+    if not plex_is_https:
+        plex_url, plex_is_https = plex_lib.discover_plex_url(
+            locip, prefs_path=plex_lib.PLEX_PREFS_RELPATH
+        )
+
+    if plex_is_https:
+        if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):
+            print(f"Updated homepage/.env HOMEPAGE_VAR_PLEX_URL to {plex_url}.")
+            recreate = subprocess.run(
+                ["docker", "compose", "up", "-d", "--force-recreate", "homepage"],
+                check=False,
+            )
+            if recreate.returncode != 0:
+                print(
+                    "Warning: could not recreate homepage to load HOMEPAGE_VAR_PLEX_URL; "
+                    "run 'docker compose up -d --force-recreate homepage'.",
+                    file=sys.stderr,
+                )
+
+        tautulli_conf = Path("tautulli/config.ini")
+        if vpn_lib.wait_for_file(tautulli_conf, timeout=30.0):
+            _docker_service_cmd("stop", "tautulli")
+            try:
+                if plex_lib.patch_tautulli_plex_ssl(tautulli_conf, plex_url):
+                    print(f"Configured Tautulli to connect to Plex over TLS ({plex_url}).")
+            except PermissionError as exc:
+                print(
+                    f"Warning: could not update Tautulli Plex SSL config ({exc}). "
+                    f"Container-owned files under tautulli/ may be owned by {puid}:{pgid}.\n"
+                    "Enable Use SSL in Tautulli (Settings -> Plex Media Server -> Use SSL -> "
+                    "Verify Server -> Save), or patch tautulli/config.ini as "
+                    f"'{LOCAL_USERNAME}':\n"
+                    "  docker stop tautulli\n"
+                    f"  sudo -u {LOCAL_USERNAME} python3 -c 'from pathlib import Path; "
+                    "from lib import plex; "
+                    f'print(plex.patch_tautulli_plex_ssl(Path("tautulli/config.ini"), "{plex_url}"))\'\n'
+                    "  docker start tautulli",
+                    file=sys.stderr,
+                )
+            except (RuntimeError, ValueError) as exc:
+                print(
+                    f"Warning: could not update tautulli/config.ini ({exc}).",
+                    file=sys.stderr,
+                )
+            finally:
+                _docker_service_cmd("start", "tautulli")
 
     stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
     if stale_ovpn:
@@ -551,6 +601,11 @@ def main() -> int:
         )
         return 1
 
+    # Probe Plex's *.plex.direct TLS certificate while Plex is still running on upgrades.
+    plex_url, plex_is_https = plex_lib.discover_plex_url(
+        locip, prefs_path=plex_lib.PLEX_PREFS_RELPATH
+    )
+
     stack_stopped = False
     try:
         if is_upgrade:
@@ -607,10 +662,16 @@ def main() -> int:
 
         _archive_legacy_backups()
         _warn_container_permissions(puid, pgid, dirs["BOOKDIR"])
+        if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):
+            print(f"Set homepage/.env HOMEPAGE_VAR_PLEX_URL to {plex_url}.")
         _sync_homepage_configs(locip, thishost, puid, pgid)
         try:
             if migrate.ensure_kometa_config(
-                Path("plex-meta-manager"), locip=locip, tokens=kometa_tokens, gid=pgid
+                Path("plex-meta-manager"),
+                locip=locip,
+                tokens=kometa_tokens,
+                gid=pgid,
+                plex_url=plex_url,
             ):
                 print(
                     "Created plex-meta-manager/config.yml from config.yml.template; "
@@ -651,7 +712,16 @@ def main() -> int:
             )
     print()
 
-    rc = _configure_post_launch(locip, daemonun, daemonpass, is_upgrade, puid, pgid)
+    rc = _configure_post_launch(
+        locip,
+        daemonun,
+        daemonpass,
+        is_upgrade,
+        puid,
+        pgid,
+        plex_url=plex_url,
+        plex_is_https=plex_is_https,
+    )
     if rc != 0:
         return rc
 

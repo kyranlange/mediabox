@@ -70,6 +70,10 @@ class TestMediaboxHelpers(unittest.TestCase):
                     mock.patch.object(mediabox, "REPO_ROOT", root),
                     mock.patch("mediabox._docker_service_cmd"),
                     mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=("http://192.168.1.10:32400", False),
+                    ),
+                    mock.patch(
                         "mediabox.migrate.patch_deluge_core_conf",
                         side_effect=PermissionError("permission denied"),
                     ),
@@ -85,6 +89,76 @@ class TestMediaboxHelpers(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("sudo -u mediabox python3", err.getvalue())
         self.assertIn("listen_interface", err.getvalue())
+
+    def test_configure_post_launch_patches_tautulli_and_recreates_homepage_for_plex_tls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}),
+                encoding="utf-8",
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.10:8191"}),
+                encoding="utf-8",
+            )
+            (root / "tautulli").mkdir()
+            tautulli_cfg = root / "tautulli" / "config.ini"
+            tautulli_cfg.write_text(
+                '[PMS]\npms_ip = "192.168.1.10"\npms_port = 32400\npms_ssl = 0\n'
+                'pms_url = "http://192.168.1.10:32400"\n',
+                encoding="utf-8",
+            )
+            (root / "homepage").mkdir()
+            hp_env = root / "homepage" / ".env"
+            hp_env.write_text("HOMEPAGE_VAR_PLEX_URL=http://192.168.1.10:32400\n", encoding="utf-8")
+
+            plex_direct = "https://192-168-1-10.0123456789abcdef0123456789abcdef.plex.direct:32400"
+            compose_calls: list[list[str]] = []
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                compose_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch("mediabox._docker_service_cmd"),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=(plex_direct, True),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.10",
+                        "mediabox",
+                        "secret",
+                        True,
+                        112,
+                        113,
+                        plex_url="http://192.168.1.10:32400",
+                        plex_is_https=False,
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            self.assertIn(
+                f"HOMEPAGE_VAR_PLEX_URL={plex_direct}", hp_env.read_text(encoding="utf-8")
+            )
+            self.assertIn(
+                ["docker", "compose", "up", "-d", "--force-recreate", "homepage"],
+                compose_calls,
+            )
+            tautulli_text = tautulli_cfg.read_text(encoding="utf-8")
+            self.assertIn("pms_ssl = 1", tautulli_text)
+            self.assertIn(f'pms_url = "{plex_direct}"', tautulli_text)
 
 
 class TestMediaboxMainOrchestration(unittest.TestCase):
@@ -172,6 +246,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
             ),
             mock.patch("builtins.input", return_value=""),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
             mock.patch("mediabox.subprocess.run", side_effect=fake_run),
             mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
             mock.patch("sys.stdout", io.StringIO()),
@@ -221,6 +299,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
             ),
             mock.patch("builtins.input", side_effect=KeyboardInterrupt),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
             mock.patch("mediabox.subprocess.run", side_effect=fake_run),
             mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
             mock.patch("sys.stdout", io.StringIO()),
@@ -257,6 +339,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
             mock.patch(
                 "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
+            ),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
             ),
             mock.patch("mediabox.subprocess.run", side_effect=fake_run),
             mock.patch("sys.stdout", io.StringIO()),

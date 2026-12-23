@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -26,10 +27,13 @@ HOMEPAGE_VAR_KEYS: tuple[str, ...] = (
     "HOMEPAGE_VAR_SONARR_API_KEY",
     "HOMEPAGE_VAR_PORTAINER_API_KEY",
     "HOMEPAGE_VAR_TAUTULLI_API_KEY",
+    "HOMEPAGE_VAR_PLEX_URL",
     "HOMEPAGE_VAR_PLEX_TOKEN",
     "HOMEPAGE_VAR_JELLYFIN_API_KEY",
     "HOMEPAGE_VAR_AUDIOBOOKSHELF_API_KEY",
 )
+
+_PLEX_DIRECT_URL_RE = re.compile(r"^https://\d+-\d+-\d+-\d+\.[0-9a-f]{16,64}\.plex\.direct:\d+$")
 
 _ENV_HEADER = (
     "# Homepage widget secrets (loaded via env_file into the homepage container).\n"
@@ -68,6 +72,28 @@ def ensure_homepage_env(homepage_dir: Path = Path("homepage")) -> bool:
 
     os.chmod(env_file, 0o600)
     return False
+
+
+def _is_managed_plex_url(current: str, locip: str) -> bool:
+    return (
+        current == ""
+        or current == f"http://{locip}:32400"
+        or _PLEX_DIRECT_URL_RE.fullmatch(current) is not None
+    )
+
+
+def set_homepage_plex_url(homepage_dir: Path, plex_url: str, locip: str) -> bool:
+    """Update HOMEPAGE_VAR_PLEX_URL when empty or auto-managed, preserving custom URLs."""
+    env_file = homepage_dir / ".env"
+    if not env_file.is_file():
+        ensure_homepage_env(homepage_dir)
+
+    current = (env_lib.read_env_var(env_file, "HOMEPAGE_VAR_PLEX_URL") or "").strip()
+    if current == plex_url or not _is_managed_plex_url(current, locip):
+        return False
+
+    env_lib.set_env_var(env_file, "HOMEPAGE_VAR_PLEX_URL", plex_url)
+    return True
 
 
 def render_homepage_template(template_text: str, locip: str, thishost: str) -> str:

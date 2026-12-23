@@ -38,6 +38,40 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn("HOMEPAGE_VAR_DELUGE_PASSWORD", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_SONARR_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_PLEX_TOKEN", homepage.HOMEPAGE_VAR_KEYS)
+        self.assertIn("HOMEPAGE_VAR_PLEX_URL", homepage.HOMEPAGE_VAR_KEYS)
+
+    def test_set_homepage_plex_url_updates_defaults_but_preserves_custom_url(self):
+        hdir = self.root / "homepage"
+        homepage.ensure_homepage_env(hdir)
+        env_file = hdir / ".env"
+
+        # Empty value gets populated with default HTTP URL
+        self.assertTrue(
+            homepage.set_homepage_plex_url(hdir, "http://192.168.1.50:32400", "192.168.1.50")
+        )
+        self.assertIn(
+            "HOMEPAGE_VAR_PLEX_URL=http://192.168.1.50:32400", env_file.read_text(encoding="utf-8")
+        )
+
+        # Default HTTP URL upgrades cleanly to detected plex.direct HTTPS URL
+        plex_direct = "https://192-168-1-50.0123456789abcdef0123456789abcdef.plex.direct:32400"
+        self.assertTrue(homepage.set_homepage_plex_url(hdir, plex_direct, "192.168.1.50"))
+        self.assertIn(f"HOMEPAGE_VAR_PLEX_URL={plex_direct}", env_file.read_text(encoding="utf-8"))
+        self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+
+        # Same URL is a no-op
+        self.assertFalse(homepage.set_homepage_plex_url(hdir, plex_direct, "192.168.1.50"))
+
+        # Custom reverse-proxy URL set by the user is preserved untouched
+        text = env_file.read_text(encoding="utf-8").replace(
+            f"HOMEPAGE_VAR_PLEX_URL={plex_direct}",
+            "HOMEPAGE_VAR_PLEX_URL=https://plex.example.com",
+        )
+        env_file.write_text(text, encoding="utf-8")
+        self.assertFalse(homepage.set_homepage_plex_url(hdir, plex_direct, "192.168.1.50"))
+        self.assertIn(
+            "HOMEPAGE_VAR_PLEX_URL=https://plex.example.com", env_file.read_text(encoding="utf-8")
+        )
 
     def test_preserves_existing_values_appends_missing_keys_and_restores_mode(self):
         hdir = self.root / "homepage"

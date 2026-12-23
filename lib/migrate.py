@@ -258,6 +258,7 @@ def ensure_kometa_config(
     tokens: dict[str, str] | None = None,
     gid: int | None = None,
     warning_stream: TextIO | None = None,
+    plex_url: str | None = None,
 ) -> bool:
     """Render config.yml.template to config.yml only when config.yml does not exist.
 
@@ -280,6 +281,8 @@ def ensure_kometa_config(
         raise RuntimeError(f"Missing Kometa config template: {template}")
 
     content = template.read_text(encoding="utf-8")
+    if plex_url:
+        content = content.replace("http://locip:32400", plex_url)
     if locip:
         content = content.replace("locip", locip)
     if tokens:

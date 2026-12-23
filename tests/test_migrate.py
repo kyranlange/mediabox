@@ -299,6 +299,7 @@ class TestEnsureKometaConfig(unittest.TestCase):
             created = migrate.ensure_kometa_config(
                 kdir,
                 locip="192.168.1.50",
+                plex_url="https://192-168-1-50.0123456789abcdef0123456789abcdef.plex.direct:32400",
                 tokens={
                     "plex": "plex-tok:123",
                     "tmdb": "tmdb-key",
@@ -308,7 +309,10 @@ class TestEnsureKometaConfig(unittest.TestCase):
             )
             self.assertTrue(created)
             rendered = live.read_text(encoding="utf-8")
-            self.assertIn("url: http://192.168.1.50:32400", rendered)
+            self.assertIn(
+                "url: https://192-168-1-50.0123456789abcdef0123456789abcdef.plex.direct:32400",
+                rendered,
+            )
             self.assertIn("url: http://192.168.1.50:8181", rendered)
             self.assertIn("url: http://192.168.1.50:7878", rendered)
             self.assertIn("url: http://192.168.1.50:8989", rendered)

@@ -167,15 +167,15 @@
 
 - Watching:
     - Plex:
-        href: http://locip:32400/web
-        ping: http://locip:32400/web
+        href: "{{HOMEPAGE_VAR_PLEX_URL}}/web"
+        ping: "{{HOMEPAGE_VAR_PLEX_URL}}/web"
         description: Media Server
         icon: "plex.png"
         server: my-docker
         container: plex
         widget:
             type: plex
-            url: http://locip:32400
+            url: "{{HOMEPAGE_VAR_PLEX_URL}}"
             key: "{{HOMEPAGE_VAR_PLEX_TOKEN}}"
     - Jellyfin:
         href: http://locip:8096/web

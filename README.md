@@ -116,7 +116,7 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage widget API keys and passwords are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run and never rotates existing entries. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, recreate Homepage so Compose reloads the environment: `docker compose up -d --force-recreate homepage`. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
+Homepage widget API keys, passwords, and `HOMEPAGE_VAR_PLEX_URL` are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run and never rotates existing entries. When Plex has a `*.plex.direct` certificate, `mediabox.py` sets `HOMEPAGE_VAR_PLEX_URL` to `https://<ip-dashes>.<cert_hash>.plex.direct:32400` and configures Tautulli for Plex SSL (preserving any custom URL you set); if your router/DNS blocks DNS rebinding, allow `plex.direct` so containers can resolve the LAN address. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, recreate Homepage so Compose reloads the environment: `docker compose up -d --force-recreate homepage`. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
 
 ### VPN (Gluetun)
 
