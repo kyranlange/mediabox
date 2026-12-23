@@ -55,5 +55,7 @@ kometa-quickstart
 wud
 docker-compose.yml.back
 reviews/
+__pycache__/
+*.py[cod]
 
 *.env

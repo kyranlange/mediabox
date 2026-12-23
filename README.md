@@ -31,25 +31,26 @@ Components include:
 
 ## Prerequisites
 
-*   [Ubuntu Server](https://ubuntu.com/download/server) on a release supported by Docker Engine
+*   [Ubuntu Server 24.04+](https://ubuntu.com/download/server) (includes Python 3.12+)
 *   [VPN account from Private Internet Access](https://www.privateinternetaccess.com/) (see the [Gluetun wiki](https://github.com/qdm12/gluetun-wiki) if you want to use a different VPN provider)
 *   [Git](https://git-scm.com/)
+*   [Python 3](https://www.python.org/) (standard library only; included with Ubuntu Server 24.04+)
 *   [Docker Engine](https://docs.docker.com/engine/install/ubuntu/)
 *   [Docker Compose plugin](https://docs.docker.com/compose/install/linux/)
 
 ### **PLEASE NOTE**
 
-`mediabox.sh` uses the modern `docker compose` command and requires the Docker Compose plugin. The script does not install or update Docker components; update Docker Engine and Compose through the system package manager.
+`mediabox.py` uses the modern `docker compose` command and requires the Docker Compose plugin. The script does not install or update Docker components; update Docker Engine and Compose through the system package manager.
 
 ### Installation
 
 Follow Docker's official instructions to install [Docker Engine on Ubuntu](https://docs.docker.com/engine/install/ubuntu/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/). If Docker is already installed, follow Docker's instructions for resolving conflicting packages instead of removing packages blindly.
 
-Install Git, curl, and OpenSSL, then verify the Compose plugin:
+Install Git, curl, and Python 3 (if not already present), then verify the Compose plugin:
 
 ```bash
 sudo apt update
-sudo apt install curl git openssl
+sudo apt install curl git python3
 docker compose version
 ```
 
@@ -80,9 +81,9 @@ Once the prerequisites are all taken care of you can move forward with using med
 
 4.  Configure Kometa in `plex-meta-manager/config.yml`, or use Kometa Quickstart at `http://<IP_ADDRESS>:7171`. See the [Kometa Quickstart guide](https://kometa.wiki/en/latest/kometa/scripts/quickstart/) for setup details.
 
-5.  Run `mediabox.sh` as the non-root account that owns the checkout and has Docker access. Do not run it with `sudo`; the script exits if run as root. The script uses the `mediabox` account's UID/GID for containers.
+5.  Run `./mediabox.sh` (or `./mediabox.py`) as the non-root account that owns the checkout and has Docker access. Do not run it with `sudo`; `mediabox.py` exits if run as root. Containers run with the `mediabox` account's UID/GID.
 
-6.  To upgrade Mediabox, run `./mediabox.sh` again as the same non-root account.
+6.  To upgrade Mediabox, pull updates with `git pull` and then run `./mediabox.sh` (or `./mediabox.py`) again as the same non-root account.
 
 ### Setup prompts
 
@@ -125,7 +126,7 @@ Deluge and SABnzbd share Gluetun's network namespace (`network_mode: service:glu
 
 - **HTTP proxy**: available on `http://<IP_ADDRESS>:8118` with generated credentials in `gluetun/.env` (`HTTPPROXY_USER` and `HTTPPROXY_PASSWORD`).
 - **Port forwarding**: Gluetun requests a PIA forwarded port and exposes its authenticated HTTP control server only on `127.0.0.1:8000` inside the shared VPN namespace, restricted to read-only status/port-forward routes in `gluetun/auth/config.toml`; `deluge` syncs the port automatically using `gluetun/deluge.env`.
-- **Changing regions**: run `./change_vpn.sh` to pick a new PIA region and recreate `gluetun`, `deluge`, and `sabnzbd` together.
+- **Changing regions**: run `./change_vpn.sh` (or `./change_vpn.py`) to pick a new PIA region and recreate `gluetun`, `deluge`, and `sabnzbd` together.
 - **Updating or restarting Gluetun**: WUD watches `gluetun` for updates but skips auto-recreating it so `deluge` and `sabnzbd` are not orphaned on a dead network namespace. If `gluetun` is updated, crashes, or is restarted on its own, recreate all three together so the downloaders reattach cleanly:
 
   ```bash

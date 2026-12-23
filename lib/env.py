@@ -1,0 +1,209 @@
+"""Compose .env parsing, safe serialization, preservation, and WUD secret setup."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import stat
+import tempfile
+from pathlib import Path
+from typing import Iterable
+
+from lib.system import write_secret_file
+
+MANAGED_ENV_KEYS: tuple[str, ...] = (
+    "LOCALUSER",
+    "HOSTNAME",
+    "IP_ADDRESS",
+    "PUID",
+    "PGID",
+    "DOCKERGRP",
+    "RENDERGRP",
+    "VIDEOGRP",
+    "PWD",
+    "DLDIR",
+    "TVDIR",
+    "MISCDIR",
+    "MOVIEDIR",
+    "MUSICDIR",
+    "BOOKDIR",
+    "PODCASTDIR",
+    "PIAUNAME",
+    "PIAPASS",
+    "CIDR_ADDRESS",
+    "TZ",
+    "PMSTAG",
+    "PMSTOKEN",
+    "VPN_REGION",
+    "CPDAEMONUN",
+    "CPDAEMONPASS",
+)
+
+DEPRECATED_ENV_KEYS: tuple[str, ...] = ("VPN_REMOTE",)
+
+_CHARS_REQUIRING_QUOTES = set("#$'\"\\`")
+
+
+def _unescape_double_quoted(raw: str) -> str:
+    """Decode \\\\, \\\", and \\$ escape sequences inside a double-quoted value."""
+    out: list[str] = []
+    idx = 0
+    length = len(raw)
+    while idx < length:
+        ch = raw[idx]
+        if ch == "\\" and idx + 1 < length and raw[idx + 1] in ("\\", '"', "$"):
+            out.append(raw[idx + 1])
+            idx += 2
+        else:
+            out.append(ch)
+            idx += 1
+    return "".join(out)
+
+
+def _decode_env_value(raw: str) -> str:
+    if len(raw) >= 2 and raw[0] == "'" and raw[-1] == "'":
+        return raw[1:-1]
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        return _unescape_double_quoted(raw[1:-1])
+    return raw
+
+
+def read_env_var(env_path: Path, key: str) -> str | None:
+    """Read an exact KEY=... entry from a Compose .env file, or None if absent."""
+    if not env_path.is_file():
+        return None
+    prefix = f"{key}="
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        if line.startswith(prefix):
+            return _decode_env_value(line[len(prefix) :])
+    return None
+
+
+def format_env_line(key: str, value: str) -> str:
+    """Format KEY=VALUE safely for Docker Compose dotenv parsing.
+
+    Simple values stay unquoted for readability and backwards compatibility.
+    Values with $, #, quotes, backslashes, backticks, or leading/trailing
+    whitespace are single-quoted (literal in Compose dotenv), or double-quoted
+    with \\, \", and $ escaped when the value itself contains a single quote.
+    """
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"Environment value for {key} cannot contain newlines.")
+    if value == "":
+        return f"{key}="
+
+    needs_quotes = (
+        value[0].isspace()
+        or value[-1].isspace()
+        or any(ch in _CHARS_REQUIRING_QUOTES for ch in value)
+    )
+    if not needs_quotes:
+        return f"{key}={value}"
+
+    if "'" not in value:
+        return f"{key}='{value}'"
+
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'{key}="{escaped}"'
+
+
+def write_env_lines(env_path: Path, lines: list[str]) -> None:
+    """Replace env_path atomically while preserving existing file permissions."""
+    existing_mode: int | None = None
+    if env_path.exists():
+        existing_mode = stat.S_IMODE(env_path.stat().st_mode)
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".env.tmp.", dir=env_path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            if lines:
+                handle.write("\n".join(lines) + "\n")
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, env_path)
+    except Exception:
+        if fd != -1:
+            os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def set_env_var(env_path: Path, key: str, value: str) -> None:
+    """Replace KEY=... in place or append it atomically without duplicating."""
+    formatted = format_env_line(key, value)
+    prefix = f"{key}="
+    existing_lines = (
+        env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+    )
+    new_lines: list[str] = []
+    found = False
+    for line in existing_lines:
+        if line.startswith(prefix):
+            if not found:
+                new_lines.append(formatted)
+                found = True
+        else:
+            new_lines.append(line)
+    if not found:
+        new_lines.append(formatted)
+    write_env_lines(env_path, new_lines)
+
+
+def remove_env_var(env_path: Path, key: str) -> None:
+    """Remove all KEY=... lines from env_path atomically."""
+    if not env_path.is_file():
+        return
+    prefix = f"{key}="
+    existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+    new_lines = [line for line in existing_lines if not line.startswith(prefix)]
+    write_env_lines(env_path, new_lines)
+
+
+def collect_extra_env_lines(
+    env_path: Path,
+    managed_keys: Iterable[str] = MANAGED_ENV_KEYS,
+    deprecated_keys: Iterable[str] = DEPRECATED_ENV_KEYS,
+) -> list[str]:
+    """Return verbatim KEY=VALUE lines not managed or deprecated by Mediabox.
+
+    Preserves manual or service-specific entries such as Speedtest-Tracker's
+    APP_KEY, LOG_LEVEL, LOG_HTML, and CAPTCHA_SOLVER across upgrades.
+    """
+    if not env_path.is_file():
+        return []
+    excluded = set(managed_keys) | set(deprecated_keys)
+    extras: list[str] = []
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        if key and key not in excluded:
+            extras.append(line)
+    return extras
+
+
+def ensure_wud_env(wud_dir: Path = Path("wud")) -> None:
+    """Create wud/store and a chmod-600 wud/.env if missing, preserving existing creds."""
+    env_file = wud_dir / ".env"
+    store_dir = wud_dir / "store"
+
+    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
+        raise RuntimeError(f"{env_file} exists and is not a regular file.")
+
+    store_dir.mkdir(parents=True, exist_ok=True)
+
+    if env_file.is_file():
+        os.chmod(env_file, 0o600)
+        return
+
+    admin_password = secrets.token_hex(32)
+    session_secret = secrets.token_hex(32)
+    content = (
+        "WUD_AUTH_ADMIN_USER=admin\n"
+        f"WUD_AUTH_ADMIN_PASSWORD={admin_password}\n"
+        f"WUD_AUTH_SESSION_SECRET={session_secret}\n"
+    )
+    write_secret_file(env_file, content, mode=0o600)

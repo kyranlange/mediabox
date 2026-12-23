@@ -1,8 +1,8 @@
 # Mediabox - Agent Handbook
 
 Rules an agent would otherwise get wrong. The project overview, prerequisites, and service list are
-in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `change_vpn.sh`,
-`lib/vpn.sh`, `prep/`, and `plex-meta-manager/`.
+in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `change_vpn.py`
+(with thin `mediabox.sh`/`change_vpn.sh` shims), `lib/`, `prep/`, and `plex-meta-manager/`.
 
 ## Project Instructions
 
@@ -13,15 +13,15 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
   message. **Documentation nobody finishes reading documents nothing.**
 - **Docs and comments describe the system as it is in this commit**, never planned or in-progress
   work ("is moving to").
-- **Name who acts and what a phrase refers to.** Write `mediabox.sh` overwrites
+- **Name who acts and what a phrase refers to.** Write `mediabox.py` overwrites
   `homepage/services.yaml`, not "the file is overwritten"; name the script or service, not "it",
   wherever more than one thing could be meant.
-- Comment non-obvious shell blocks and Compose or YAML settings, noting dependencies, assumptions,
+- Comment non-obvious script blocks and Compose or YAML settings, noting dependencies, assumptions,
   and side-effects (for example, why a service needs a Linux capability or `network_mode: host`).
 - **Do not install any executables** (binaries, CLIs, packages, or other runnable tools), and never
   download them to do so. Give the user copy-pasteable installation instructions; prefer running
-  tooling inside a container. `mediabox.sh` must never install or update Docker Engine or Docker
-  Compose.
+  tooling inside a container. `mediabox.py` must never install or update Docker Engine or Docker
+  Compose. Keep setup scripts stdlib-only Python 3 (Python 3.12+ on Ubuntu 24.04+).
 - **Before proposing a new container image, dependency, or tool**, check its licence, maintenance
   status, and usage terms, and survey alternatives.
 - **One source of truth, in a standard notation.** Flag any custom format before building on it.
@@ -30,8 +30,8 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
 - **Security from the start**, considered before any change is written:
   - Bind published ports to `${IP_ADDRESS}` (not `0.0.0.0`) and treat dashboards (Homepage,
     Portainer, WUD, Kometa Quickstart, Glances, Netdata) as LAN-only on a trusted network.
-  - Run setup scripts as a non-root user (`mediabox.sh` and `change_vpn.sh` exit when
-    `EUID -eq 0`) and run containers as the `mediabox` system account (`PUID`/`PGID` or
+  - Run setup scripts as a non-root user (`mediabox.py` and `change_vpn.py` exit when
+    `os.geteuid() == 0`) and run containers as the `mediabox` system account (`PUID`/`PGID` or
     `user: "${PUID}:${PGID}"`).
   - Prefer `dockerproxy` (`locip:2375`, read-only) over mounting `/var/run/docker.sock`. Justify
     any direct Docker socket mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
@@ -49,17 +49,14 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
 ### Stack Conventions
 
 - **Adding or removing a service touches five places**: `docker-compose.yml` (keep services in
-  alphabetical order, check for host port collisions, and bind to `${IP_ADDRESS}`), `mediabox.sh`
+  alphabetical order, check for host port collisions, and bind to `${IP_ADDRESS}`), `mediabox.py`
   (create persistent directories and any `chmod 600` env files), `.gitignore` (ignore runtime data
   directories and backups), `prep/services.yaml` (plus any local icon in `prep/icons/`), and
   `README.md`.
-- **Edit `prep/*.yaml`, never `homepage/*.yaml`**: `mediabox.sh` overwrites `homepage/*.yaml` from
-  `prep/*.yaml` on every run and replaces `locip`, `daemonpass`, and `thishost` with `perl`. Keep
-  those placeholders intact and leave widget `key:` fields empty in `prep/services.yaml`.
+- **Edit `prep/*.yaml`, never `homepage/*.yaml`**: `mediabox.py` overwrites `homepage/*.yaml` from
+  `prep/*.yaml` on every run and replaces `locip`, `daemonpass`, and `thishost`. Keep those
+  placeholders intact and leave widget `key:` fields empty in `prep/services.yaml`.
 - **Use `docker compose` (v2 plugin)**, never legacy `docker-compose`.
-- **Do not run `./mediabox.sh` casually in a dev checkout**: when `.env` exists, `mediabox.sh`
-  runs `git stash` and `git pull` before continuing, and re-executes itself if `mediabox.sh`
-  changed.
 - **Check cross-service side-effects before editing**: `jellyfin` is intentionally commented out
   in `docker-compose.yml`; `gluetun` is excluded from WUD auto-recreate
   (`wud.trigger.exclude=dockercompose.local`) so `deluge` and `sabnzbd` are not orphaned on a dead
@@ -67,19 +64,19 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
   `./sabnzbdvpn/config` host paths for zero-migration upgrades; `wud` mounts `./docker-compose.yml`
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
   is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`); `*arr` services
-  and `jackett` mount `${DLDIR}/complete` while `mediabox.sh` creates `completed` and `incomplete`.
+  and `jackett` mount `${DLDIR}/complete` while `mediabox.py` creates `completed` and `incomplete`.
 
 ### Workflow
 
 1. **Validate every change before finishing** — never claim a script or config works without
-   checking it: run `bash -n` on edited shell scripts (plus containerised `shellcheck` where Docker
-   is available), parse all edited YAML files, and run `docker compose config -q` when Docker is
-   available.
-2. **Tests first for testable logic.** Run `bash tests/test_vpn_scripts.sh` after editing VPN
-   helper logic; when adding tests or non-trivial script logic, write the failing test first, run
-   it, show the failure, and **stop for the user's approval before writing production code** (also
-   for a bug reported in work just done, and again when a second place needs a change mid-task).
-   Break every new test on purpose to confirm it catches regressions.
+   checking it: compile edited Python scripts (`python3 -m py_compile`), run unit tests
+   (`python3 -m unittest discover -s tests -v`), parse all edited YAML files, and run
+   `docker compose config -q` when Docker is available.
+2. **Tests first for testable logic.** Run `python3 -m unittest discover -s tests -v` after editing
+   helper logic in `lib/`; when adding tests or non-trivial script logic, write the failing test
+   first, run it, show the failure, and **stop for the user's approval before writing production
+   code** (also for a bug reported in work just done, and again when a second place needs a change
+   mid-task). Break every new test on purpose to confirm it catches regressions.
 3. **Verify UI changes visually** (for example, Homepage cards or service web UIs when running the
    stack): screenshot before claiming a UI works, and check layout, links, and scrolling in Firefox
    too, the user's main browser.
@@ -94,12 +91,12 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
   agent the user starts; never run a review yourself.** A review is costly, so **advise one by
   risk, naming the commits to review**:
   - **Always:** Docker socket mounts, Linux capabilities (`cap_add`), host networking or PID
-    namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `lib/vpn.sh`), credential
+    namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `lib/vpn.py`), credential
     handling (`.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
     `gluetun/auth/config.toml`), destructive or state-migrating changes in
-    `mediabox.sh`/`change_vpn.sh`, or a new container image or tool.
+    `mediabox.py`/`change_vpn.py`, or a new container image or tool.
   - **Worth one:** WUD auto-update changes, or a change spanning `docker-compose.yml`,
-    `mediabox.sh`, and `prep/` across multiple services.
+    `mediabox.py`, and `prep/` across multiple services.
   - **Never:** documentation, wording, icons, `.gitignore` updates, or Kometa collection tweaks.
   - **One per branch**, once its risky work is done, unless a change is security-critical.
 - **The report is written to `reviews/` (gitignored)**, as `ADVERSARIAL_REVIEW.md` instructs. Fix
@@ -107,7 +104,7 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
 
 ### Asking the user
 
-- **Search before asking**: check `README.md`, `AGENTS.md`, `docker-compose.yml`, `mediabox.sh`,
+- **Search before asking**: check `README.md`, `AGENTS.md`, `docker-compose.yml`, `mediabox.py`,
   and `git log` for existing conventions and prior decisions before asking.
 - **Frame design questions clearly**: define unfamiliar terms by what they are for with a concrete
   example (never just an abbreviation's expansion), separate what upstream images or Docker Compose
@@ -127,20 +124,17 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `ch
 
 ## Setup
 
-Target runtime is Ubuntu Server with Docker Engine, Docker Compose v2 plugin (`docker compose`),
-`git`, `curl`, `openssl`, `perl`, and the non-root `mediabox` system account in the `docker` group
-(see `README.md`).
+Target runtime is Ubuntu Server 24.04+ with Python 3.12+ (stdlib only), Docker Engine, Docker
+Compose v2 plugin (`docker compose`), `git`, `curl`, and the non-root `mediabox` system account in
+the `docker` group (see `README.md`).
 
 Validation commands safe to run in a checkout without starting the stack:
 
-- Shell syntax and unit tests:
+- Python and shim syntax and unit tests:
   ```bash
-  bash -n mediabox.sh change_vpn.sh lib/vpn.sh tests/test_vpn_scripts.sh
-  bash tests/test_vpn_scripts.sh
-  ```
-- ShellCheck (containerised, no local install; works with Docker or Podman):
-  ```bash
-  docker run --rm -v "$PWD:/mnt:ro" docker.io/koalaman/shellcheck:stable -x /mnt/mediabox.sh /mnt/change_vpn.sh /mnt/lib/vpn.sh /mnt/tests/test_vpn_scripts.sh
+  bash -n mediabox.sh change_vpn.sh
+  python3 -m py_compile mediabox.py change_vpn.py lib/*.py tests/*.py
+  python3 -m unittest discover -s tests -v
   ```
 - YAML syntax:
   ```bash
