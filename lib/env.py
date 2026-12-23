@@ -6,8 +6,8 @@ import os
 import secrets
 import stat
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from lib.system import write_secret_file
 
@@ -134,9 +134,7 @@ def set_env_var(env_path: Path, key: str, value: str) -> None:
     """Replace KEY=... in place or append it atomically without duplicating."""
     formatted = format_env_line(key, value)
     prefix = f"{key}="
-    existing_lines = (
-        env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
-    )
+    existing_lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
     new_lines: list[str] = []
     found = False
     for line in existing_lines:

@@ -124,8 +124,7 @@ Follow these precautions on the existing server **before** running the updated `
 
 Future project workstreams and known tech debt to prioritise after active work:
 
-- [ ] **Set up Dagger CI (latest version, https://dagger.io/)**: Add a containerised Dagger CI pipeline running Python unit tests, test coverage, linters/formatters, static analysis (e.g. `ruff`, `mypy`/`pyright`, YAML & `docker compose config` validation), plus GitHub Actions (or local `dagger call`) integration. Check Dagger licence, maintenance status, and usage terms before introducing dependencies.
-- [ ] **Reconcile download directory naming (`complete` vs `completed`)**: `*arr` services and `jackett` mount `${DLDIR}/complete` in `docker-compose.yml`, while `mediabox.sh` creates `completed` and `incomplete`. Decide whether to standardise with a non-destructive migration or document explicitly.
+- [ ] **Reconcile download directory naming (`complete` vs `completed`)**: `*arr` services and `jackett` mount `${DLDIR}/complete` in `docker-compose.yml`, while `mediabox.py` creates `completed` and `incomplete`. Decide whether to standardise with a non-destructive migration or document explicitly.
 - [ ] **Audit unused `.env` / Compose fields**: `PMSTAG` is prompted and written to `.env` but `plex` in `docker-compose.yml` hardcodes `plexinc/pms-docker:latest`; `PWD` is written to `.env` as a legacy Minio carryover; `speedtest` hardcodes `DISPLAY_TIMEZONE="Australia/Adelaide"` instead of `${TZ}`.
 - [ ] **Audit direct Docker socket mounts**: Review `glances` (`/var/run/docker.sock:ro`), `netdata` (`/var/run/docker.sock:rw`), `portainer`, and `wud` against `dockerproxy` where feasible.
 
@@ -134,3 +133,5 @@ Future project workstreams and known tech debt to prioritise after active work:
 ## Completed
 
 - [x] Replace archived binhex VPN images with Gluetun, Deluge, and SABnzbd (`37dc700`, `7b1e98a` on `main`).
+- [x] Phase 1: Rewrite Mediabox setup scripts in stdlib-only Python 3 with thin `.sh` shims and hardened upgrades (`c0a4e9b` on `harden-mediabox-upgrade`).
+- [x] Set up Dagger v1.0.0 CI (`dagger check` + `.github/workflows/ci.yml`) running unit tests with `lib/` coverage, Ruff lint/format, Mypy, ShellCheck, YAML, and `docker compose config -q`.

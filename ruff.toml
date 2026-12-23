@@ -1,0 +1,7 @@
+target-version = "py312"
+line-length = 100
+exclude = [".dagger"]
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E501"]

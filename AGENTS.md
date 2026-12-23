@@ -130,7 +130,12 @@ the `docker` group (see `README.md`).
 
 Validation commands safe to run in a checkout without starting the stack:
 
-- Python and shim syntax and unit tests:
+- Full containerised CI suite via Dagger v1.0.0 (tests + coverage, Ruff lint/format, Mypy,
+  ShellCheck, YAML, and `docker compose config -q`):
+  ```bash
+  dagger check
+  ```
+- Python and shim syntax and unit tests (without Dagger):
   ```bash
   bash -n mediabox.sh change_vpn.sh
   python3 -m py_compile mediabox.py change_vpn.py lib/*.py tests/*.py

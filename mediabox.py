@@ -276,7 +276,9 @@ def main() -> int:
         print(f"  BOOK Directory:       {dirs['BOOKDIR']}")
         print(f"  AUDIO BOOK Directory: {dirs['BOOKDIR']}/Audio Books")
         print(f"  PODCAST Directory:    {dirs['PODCASTDIR']}\n")
-        change_dirs = not sys_lib.prompt_yes_no("Are these directories still correct?", default=True)
+        change_dirs = not sys_lib.prompt_yes_no(
+            "Are these directories still correct?", default=True
+        )
 
         if not change_dirs and not dirs["PODCASTDIR"]:
             dirs["PODCASTDIR"] = _prompt_text(
@@ -318,10 +320,7 @@ def main() -> int:
         dirs = _prompt_media_directories()
 
     if not daemonun:
-        print(
-            "You need to set a username and password for programs to access\n"
-            "the Deluge daemon."
-        )
+        print("You need to set a username and password for programs to access\nthe Deluge daemon.")
         daemonun = input("What would you like to use as the access username?: ").strip()
         daemonpass = getpass.getpass(
             "What would you like to use as the access password? (Will not be echoed): "
@@ -442,4 +441,4 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (KeyboardInterrupt, EOFError):
         print("\nAborted.", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None

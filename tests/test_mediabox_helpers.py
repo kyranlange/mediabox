@@ -1,10 +1,14 @@
 """Unit tests for Phase 1 Python helpers in lib/env.py and lib/system.py."""
 
+import io
+import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from lib import env as env_lib
 from lib import system as sys_lib
@@ -27,20 +31,15 @@ class TestEnvHelpers(unittest.TestCase):
     def test_read_env_var(self):
         env_file = self.root / "read.env"
         env_file.write_text(
-            "\n".join(
-                [
-                    "# DLDIR=/wrong/comment",
-                    "MY_DLDIR=/wrong/prefix",
-                    "DLDIR_EXTRA=/wrong/suffix",
-                    "DLDIR=/mnt/downloads",
-                    "APP_KEY=base64:AbCdEf123456==",
-                    "PIAPASS='p@ss$w0rd #1'",
-                    'DQVAL="it\'s \\$100 \\"ok\\"\\\\end"',
-                    "EMPTYVAL=",
-                    "VPN_REGION=AU Sydney",
-                ]
-            )
-            + "\n",
+            "# DLDIR=/wrong/comment\n"
+            "MY_DLDIR=/wrong/prefix\n"
+            "DLDIR_EXTRA=/wrong/suffix\n"
+            "DLDIR=/mnt/downloads\n"
+            "APP_KEY=base64:AbCdEf123456==\n"
+            "PIAPASS='p@ss$w0rd #1'\n"
+            'DQVAL="it\'s \\$100 \\"ok\\"\\\\end"\n'
+            "EMPTYVAL=\n"
+            "VPN_REGION=AU Sydney\n",
             encoding="utf-8",
         )
 
@@ -54,8 +53,12 @@ class TestEnvHelpers(unittest.TestCase):
         self.assertIsNone(env_lib.read_env_var(self.root / "missing.env", "DLDIR"))
 
     def test_format_env_line_and_roundtrip(self):
-        self.assertEqual(env_lib.format_env_line("IP_ADDRESS", "192.168.1.10"), "IP_ADDRESS=192.168.1.10")
-        self.assertEqual(env_lib.format_env_line("APP_KEY", "base64:AbCdEf=="), "APP_KEY=base64:AbCdEf==")
+        self.assertEqual(
+            env_lib.format_env_line("IP_ADDRESS", "192.168.1.10"), "IP_ADDRESS=192.168.1.10"
+        )
+        self.assertEqual(
+            env_lib.format_env_line("APP_KEY", "base64:AbCdEf=="), "APP_KEY=base64:AbCdEf=="
+        )
         self.assertEqual(env_lib.format_env_line("VPN_REGION", "AU Sydney"), "VPN_REGION=AU Sydney")
         self.assertEqual(env_lib.format_env_line("EMPTY", ""), "EMPTY=")
         self.assertEqual(env_lib.format_env_line("PIAPASS", "pa$s #1"), "PIAPASS='pa$s #1'")
@@ -120,20 +123,15 @@ class TestEnvHelpers(unittest.TestCase):
     def test_collect_extra_env_lines(self):
         env_file = self.root / "extra.env"
         env_file.write_text(
-            "\n".join(
-                [
-                    "# Comment line",
-                    "LOCALUSER=mediabox",
-                    "IP_ADDRESS=192.168.1.10",
-                    "VPN_REMOTE=sydney.privacy.network",
-                    "APP_KEY=base64:KeepMe123==",
-                    "LOG_LEVEL=debug",
-                    "CUSTOM_SETTING=foo=bar",
-                    "",
-                    "PIAUNAME=p12345",
-                ]
-            )
-            + "\n",
+            "# Comment line\n"
+            "LOCALUSER=mediabox\n"
+            "IP_ADDRESS=192.168.1.10\n"
+            "VPN_REMOTE=sydney.privacy.network\n"
+            "APP_KEY=base64:KeepMe123==\n"
+            "LOG_LEVEL=debug\n"
+            "CUSTOM_SETTING=foo=bar\n"
+            "\n"
+            "PIAUNAME=p12345\n",
             encoding="utf-8",
         )
 
@@ -192,6 +190,8 @@ class TestSystemHelpers(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 sys_lib.calc_cidr_network(ip, prefix)
+        with self.assertRaises(TypeError):
+            sys_lib.calc_cidr_network("192.168.1.1", True)
 
     def test_detect_timezone(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -270,6 +270,74 @@ class TestSystemHelpers(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 sys_lib.write_secret_file(link, "KEY=bad\n")
             self.assertEqual(target.read_text(encoding="utf-8"), "orig\n")
+
+    def test_detect_primary_ipv4_and_cidr(self):
+        route_json = json.dumps([{"dev": "ens18", "prefsrc": "172.16.5.10"}])
+        addr_json = json.dumps(
+            [
+                {
+                    "ifname": "ens18",
+                    "addr_info": [{"family": "inet", "local": "172.16.5.10", "prefixlen": 16}],
+                }
+            ]
+        )
+        with mock.patch(
+            "lib.system.subprocess.run",
+            side_effect=[
+                subprocess.CompletedProcess(["ip"], 0, stdout=route_json, stderr=""),
+                subprocess.CompletedProcess(["ip"], 0, stdout=addr_json, stderr=""),
+            ],
+        ):
+            self.assertEqual(
+                sys_lib.detect_primary_ipv4_and_cidr(),
+                ("172.16.5.10", "172.16.0.0/16"),
+            )
+
+        # Fallback when default route fails: skips docker0/br-* and picks LAN NIC
+        fallback_addr_json = json.dumps(
+            [
+                {
+                    "ifname": "docker0",
+                    "addr_info": [{"family": "inet", "local": "172.17.0.1", "prefixlen": 16}],
+                },
+                {
+                    "ifname": "eth0",
+                    "addr_info": [{"family": "inet", "local": "192.168.10.200", "prefixlen": 25}],
+                },
+            ]
+        )
+        with mock.patch(
+            "lib.system.subprocess.run",
+            side_effect=[
+                subprocess.CompletedProcess(["ip"], 2, stdout="", stderr="unreachable"),
+                subprocess.CompletedProcess(["ip"], 0, stdout=fallback_addr_json, stderr=""),
+            ],
+        ):
+            self.assertEqual(
+                sys_lib.detect_primary_ipv4_and_cidr(),
+                ("192.168.10.200", "192.168.10.128/25"),
+            )
+
+        with (
+            mock.patch(
+                "lib.system.subprocess.run",
+                side_effect=[
+                    subprocess.CompletedProcess(["ip"], 2, stdout="", stderr=""),
+                    subprocess.CompletedProcess(["ip"], 0, stdout="[]", stderr=""),
+                ],
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            sys_lib.detect_primary_ipv4_and_cidr()
+
+    def test_prompt_yes_no_and_group_lookup(self):
+        out = io.StringIO()
+        self.assertTrue(sys_lib.prompt_yes_no("Keep?", True, io.StringIO("\n"), out))
+        self.assertFalse(sys_lib.prompt_yes_no("Change?", False, io.StringIO("bad\nn\n"), out))
+        self.assertIn("Please answer y or n.", out.getvalue())
+        with self.assertRaises(EOFError):
+            sys_lib.prompt_yes_no("Change?", False, io.StringIO(""), out)
+        self.assertIsNone(sys_lib.get_group_gid("mediabox-nonexistent-group-xyz"))
 
 
 if __name__ == "__main__":

@@ -76,8 +76,7 @@ def ensure_gluetun_env(gluetun_dir: Path = Path("gluetun")) -> None:
 
     env_content = f"HTTPPROXY_USER=mediabox\nHTTPPROXY_PASSWORD={proxy_pass}\n"
     deluge_content = (
-        "GLUETUN_CONTROL_SERVER_USERNAME=gluetun\n"
-        f"GLUETUN_CONTROL_SERVER_PASSWORD={ctrl_pass}\n"
+        f"GLUETUN_CONTROL_SERVER_USERNAME=gluetun\nGLUETUN_CONTROL_SERVER_PASSWORD={ctrl_pass}\n"
     )
     toml_content = (
         "[[roles]]\n"

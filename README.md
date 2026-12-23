@@ -141,6 +141,14 @@ WUD checks container images every six hours and automatically updates Compose-ma
 
 Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application data is stored in `kometa-quickstart/`; the existing Kometa configuration is mounted at `/kometa-config`. To work with the configuration used by the Kometa container, choose Quickstart's external/containerized config mode and set its config path to `/kometa-config`. Kometa continues to run in its separate container. Keep port 7171 on a trusted network; do not expose it directly to the internet.
 
+## Development & CI
+
+Repository checks (Python unit tests + `lib/` coverage, Ruff lint/format, Mypy type checking, ShellCheck on the shell shims, YAML syntax, and `docker compose config -q`) run via [Dagger](https://dagger.io/) v1.0.0 both locally and in GitHub Actions (`.github/workflows/ci.yml`):
+
+```bash
+dagger check
+```
+
 ## Thanks
 
 **Thanks go out to:**

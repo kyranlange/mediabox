@@ -43,7 +43,7 @@ def write_secret_file(path: Path, content: str, mode: int = 0o600) -> None:
 def calc_cidr_network(ip: str, prefix_len: str | int) -> str:
     """Return the masked IPv4 network CIDR (e.g. '172.16.0.0/16')."""
     if isinstance(prefix_len, bool):
-        raise ValueError("Invalid prefix length.")
+        raise TypeError("Invalid prefix length.")
     try:
         prefix = int(str(prefix_len).strip())
     except ValueError as exc:

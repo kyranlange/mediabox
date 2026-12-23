@@ -17,7 +17,7 @@ class TestGluetunEnv(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def tearDown(self):
-        for dirpath, dirnames, filenames in os.walk(self.root):
+        for dirpath, _dirnames, filenames in os.walk(self.root):
             os.chmod(dirpath, 0o700)
             for name in filenames:
                 p = Path(dirpath) / name

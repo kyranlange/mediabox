@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  dagger-check:
+    name: Dagger CI Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Dagger checks
+        uses: dagger/dagger-for-github@v8.4.0
+        with:
+          version: "v1.0.0"
+          check: "**"
+          enable-github-summary: "true"
