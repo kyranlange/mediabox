@@ -144,6 +144,9 @@ services:
             - SERVER_REGIONS=${VPN_REGION}
             - PORT_FORWARD_ONLY=true
             - VPN_PORT_FORWARDING=on
+            # Refresh ./gluetun/servers.json every 15 days (Gluetun's recommended
+            # minimum) so PIA server-name/cert rotations do not break port forwarding.
+            - UPDATER_PERIOD=360h
             - FIREWALL_OUTBOUND_SUBNETS=${CIDR_ADDRESS}
             - FIREWALL_INPUT_PORTS=8112,8118,58846,8080,8090
             # Control server stays loopback-only inside the shared VPN namespace,
