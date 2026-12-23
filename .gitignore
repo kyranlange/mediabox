@@ -53,5 +53,6 @@ audiobookshelf
 kometa-quickstart
 wud
 docker-compose.yml.back
+reviews/
 
 *.env

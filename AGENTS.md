@@ -1,0 +1,146 @@
+# Mediabox - Agent Handbook
+
+Rules an agent would otherwise get wrong. The project overview, prerequisites, and service list are
+in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.sh`, `change_vpn.sh`,
+`prep/`, and `plex-meta-manager/`.
+
+## Project Instructions
+
+- Keep responses concise. Minimise tokens and cost.
+- **Err on the side of clear brevity in everything written down** — comments, `AGENTS.md`,
+  `README.md`, commit bodies. State the point once and stop. Do not narrate how a conclusion was
+  reached or restate what the script or YAML says. The story behind a change belongs in the commit
+  message. **Documentation nobody finishes reading documents nothing.**
+- **Docs and comments describe the system as it is in this commit**, never planned or in-progress
+  work ("is moving to").
+- **Name who acts and what a phrase refers to.** Write `mediabox.sh` overwrites
+  `homepage/services.yaml`, not "the file is overwritten"; name the script or service, not "it",
+  wherever more than one thing could be meant.
+- Comment non-obvious shell blocks and Compose or YAML settings, noting dependencies, assumptions,
+  and side-effects (for example, why a service needs a Linux capability or `network_mode: host`).
+- **Do not install any executables** (binaries, CLIs, packages, or other runnable tools), and never
+  download them to do so. Give the user copy-pasteable installation instructions; prefer running
+  tooling inside a container. `mediabox.sh` must never install or update Docker Engine or Docker
+  Compose.
+- **Before proposing a new container image, dependency, or tool**, check its licence, maintenance
+  status, and usage terms, and survey alternatives.
+- **One source of truth, in a standard notation.** Flag any custom format before building on it.
+- Be cloud-native: prefer containers and standard Docker Compose patterns over host-level packages
+  or custom scripts.
+- **Security from the start**, considered before any change is written:
+  - Bind published ports to `${IP_ADDRESS}` (not `0.0.0.0`) and treat dashboards (Homepage,
+    Portainer, WUD, Kometa Quickstart, Glances, Netdata) as LAN-only on a trusted network.
+  - Run setup scripts as a non-root user (`mediabox.sh` and `change_vpn.sh` exit when
+    `EUID -eq 0`) and run containers as the `mediabox` system account (`PUID`/`PGID` or
+    `user: "${PUID}:${PGID}"`).
+  - Prefer `dockerproxy` (`locip:2375`, read-only) over mounting `/var/run/docker.sock`. Justify
+    any direct Docker socket mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
+  - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
+    `wud/.env`, PIA/Deluge credentials, Homepage widget keys, Kometa tokens). Generated secret files
+    such as `wud/.env` must be `chmod 600`.
+  - Keep torrent and Usenet clients (`delugevpn`, `sabnzbdvpn`) routed through PIA VPN
+    (`VPN_ENABLED=yes`, `STRICT_PORT_FORWARD=yes`).
+- **Keep `AGENTS.md` up to date** with what an agent would get wrong without it. **Do not describe
+  how a feature works here.**
+
+### Stack Conventions
+
+- **Adding or removing a service touches five places**: `docker-compose.yml` (check for host port
+  collisions and bind to `${IP_ADDRESS}`), `mediabox.sh` (create persistent directories and any
+  `chmod 600` env files), `.gitignore` (ignore runtime data directories and backups),
+  `prep/services.yaml` (plus any local icon in `prep/icons/`), and `README.md`.
+- **Edit `prep/*.yaml`, never `homepage/*.yaml`**: `mediabox.sh` overwrites `homepage/*.yaml` from
+  `prep/*.yaml` on every run and replaces `locip`, `daemonpass`, and `thishost` with `perl`. Keep
+  those placeholders intact and leave widget `key:` fields empty in `prep/services.yaml`.
+- **Use `docker compose` (v2 plugin)**, never legacy `docker-compose`.
+- **Do not run `./mediabox.sh` casually in a dev checkout**: when `.env` exists, `mediabox.sh`
+  runs `git stash` and `git pull` before continuing, and re-executes itself if `mediabox.sh`
+  changed.
+- **Check cross-service side-effects before editing**: `jellyfin` is intentionally commented out
+  in `docker-compose.yml`; `wud` mounts `./docker-compose.yml` at
+  `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
+  is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`); `*arr` services
+  and `jackett` mount `${DLDIR}/complete` while `mediabox.sh` creates `completed` and `incomplete`.
+
+### Workflow
+
+1. **Validate every change before finishing** — never claim a script or config works without
+   checking it: run `bash -n` on edited shell scripts (plus containerised `shellcheck` where Docker
+   is available), parse all edited YAML files, and run `docker compose config -q` when Docker is
+   available.
+2. **Tests first for testable logic.** Mediabox currently has no automated test suite; when adding
+   tests or non-trivial script logic, write the failing test first, run it, show the failure, and
+   **stop for the user's approval before writing production code** (also for a bug reported in work
+   just done, and again when a second place needs a change mid-task). Break every new test on
+   purpose to confirm it catches regressions.
+3. **Verify UI changes visually** (for example, Homepage cards or service web UIs when running the
+   stack): screenshot before claiming a UI works, and check layout, links, and scrolling in Firefox
+   too, the user's main browser.
+4. **One concern per commit.** `git commit -- <paths>` commits those paths only.
+5. **End every change summary with "Try it in the app"**: start-up or validation commands, where
+   to go, what to do, and what to expect. Where nothing is visible in a browser, say so and give
+   the validation commands to run. Claim only what was verified.
+
+### Adversarial review
+
+- **[`ADVERSARIAL_REVIEW.md`](ADVERSARIAL_REVIEW.md) is how a change is reviewed, by an external
+  agent the user starts; never run a review yourself.** A review is costly, so **advise one by
+  risk, naming the commits to review**:
+  - **Always:** Docker socket mounts, Linux capabilities (`cap_add`), host networking or PID
+    namespaces, VPN/network config (`delugevpn`, `sabnzbdvpn`, `ovpn/`), credential handling
+    (`.env`, `wud/.env`), destructive or state-migrating changes in `mediabox.sh`/`change_vpn.sh`,
+    or a new container image or tool.
+  - **Worth one:** WUD auto-update changes, or a change spanning `docker-compose.yml`,
+    `mediabox.sh`, and `prep/` across multiple services.
+  - **Never:** documentation, wording, icons, `.gitignore` updates, or Kometa collection tweaks.
+  - **One per branch**, once its risky work is done, unless a change is security-critical.
+- **The report is written to `reviews/` (gitignored)**, as `ADVERSARIAL_REVIEW.md` instructs. Fix
+  its findings by the workflow above, then delete it.
+
+### Asking the user
+
+- **Search before asking**: check `README.md`, `AGENTS.md`, `docker-compose.yml`, `mediabox.sh`,
+  and `git log` for existing conventions and prior decisions before asking.
+- **Frame design questions clearly**: define unfamiliar terms by what they are for with a concrete
+  example (never just an abbreviation's expansion), separate what upstream images or Docker Compose
+  decide from what is open to choose, and give each option's security, maintenance, and operational
+  consequences. **Read all notes on an answer.**
+
+### Commits
+
+- **An imperative subject naming the user-visible or stack change and its purpose** — never
+  `Update code` or `Fix issue`, and no conventional-commit prefixes. A meaningful change gets **one
+  body paragraph of about 5 lines**: the problem, the reason for the approach, and any
+  compatibility or security impact. Do not restate the diff or list every file. Wrap it at 80
+  columns, and name services and behaviour in Mediabox's terms.
+- **Never commit without the user's review.** Show the full draft message and the staged summary,
+  naming each file the subject does not explain, and ask "Shall I commit this?". **Only an explicit
+  "yes", "go ahead" or "do it" in reply approves**; an answer asking for changes means ask again.
+
+## Setup
+
+Target runtime is Ubuntu Server with Docker Engine, Docker Compose v2 plugin (`docker compose`),
+`git`, `curl`, `openssl`, `perl`, and the non-root `mediabox` system account in the `docker` group
+(see `README.md`).
+
+Validation commands safe to run in a checkout without starting the stack:
+
+- Shell syntax:
+  ```bash
+  bash -n mediabox.sh change_vpn.sh
+  ```
+- ShellCheck (containerised, no local install):
+  ```bash
+  docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:stable /mnt/mediabox.sh /mnt/change_vpn.sh
+  ```
+- YAML syntax:
+  ```bash
+  python3 -c 'import glob, yaml
+  for p in ["docker-compose.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml")]:
+      yaml.safe_load(open(p))'
+  ```
+- Compose config validation (use a temporary env file outside the repo and remove any temporary
+  `wud/.env` placeholder afterwards if absent):
+  ```bash
+  docker compose --env-file /tmp/mediabox.env config -q
+  ```
