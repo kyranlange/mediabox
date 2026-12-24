@@ -69,6 +69,7 @@ class TestMediaboxHelpers(unittest.TestCase):
             try:
                 with (
                     mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
                     mock.patch("mediabox._docker_service_cmd"),
                     mock.patch(
                         "mediabox.plex_lib.discover_plex_url",
@@ -127,6 +128,7 @@ class TestMediaboxHelpers(unittest.TestCase):
             try:
                 with (
                     mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
                     mock.patch("mediabox._docker_service_cmd"),
                     mock.patch("mediabox.subprocess.run", side_effect=fake_run),
                     mock.patch(
@@ -160,6 +162,92 @@ class TestMediaboxHelpers(unittest.TestCase):
             tautulli_text = tautulli_cfg.read_text(encoding="utf-8")
             self.assertIn("pms_ssl = 1", tautulli_text)
             self.assertIn(f'pms_url = "{plex_direct}"', tautulli_text)
+
+    def test_configure_post_launch_discovers_api_keys_updates_homepage_and_kometa_without_leaking(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}),
+                encoding="utf-8",
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.10:8191"}),
+                encoding="utf-8",
+            )
+            (root / "radarr").mkdir()
+            (root / "radarr" / "config.xml").write_text(
+                "<Config><ApiKey>radarr_secret_xyz</ApiKey></Config>", encoding="utf-8"
+            )
+            (root / "sabnzbdvpn" / "config").mkdir(parents=True)
+            (root / "sabnzbdvpn" / "config" / "sabnzbd.ini").write_text(
+                "[misc]\napi_key = sab_secret_xyz\n", encoding="utf-8"
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            (root / "plex-meta-manager").mkdir()
+            kometa_cfg = root / "plex-meta-manager" / "config.yml"
+            kometa_cfg.write_text(
+                "radarr:\n  url: http://192.168.1.10:7878\n  token: \n",
+                encoding="utf-8",
+            )
+
+            compose_calls: list[list[str]] = []
+            service_calls: list[tuple[str, str]] = []
+            out = io.StringIO()
+            err = io.StringIO()
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                compose_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch(
+                        "mediabox._docker_service_cmd",
+                        side_effect=lambda action, container: service_calls.append(
+                            (action, container)
+                        ),
+                    ),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=("http://192.168.1.10:32400", False),
+                    ),
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", err),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.10", "mediabox", "secret", False, 112, 113
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            hp_text = (root / "homepage" / ".env").read_text(encoding="utf-8")
+            self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY=radarr_secret_xyz", hp_text)
+            self.assertIn("HOMEPAGE_VAR_SABNZBD_API_KEY=sab_secret_xyz", hp_text)
+            self.assertIn('  token: "radarr_secret_xyz"', kometa_cfg.read_text(encoding="utf-8"))
+            # Recreates homepage once and restarts kometa
+            self.assertEqual(
+                compose_calls.count(
+                    ["docker", "compose", "up", "-d", "--force-recreate", "homepage"]
+                ),
+                1,
+            )
+            self.assertIn(("restart", "kometa"), service_calls)
+            # Never prints secret key values to stdout or stderr
+            combined = out.getvalue() + err.getvalue()
+            self.assertNotIn("radarr_secret_xyz", combined)
+            self.assertNotIn("sab_secret_xyz", combined)
+            self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY", out.getvalue())
 
 
 class TestMediaboxMainOrchestration(unittest.TestCase):
@@ -237,6 +325,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
 
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
             mock.patch("mediabox.os.geteuid", return_value=1000),
             mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
             mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
@@ -306,6 +395,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
 
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
             mock.patch("mediabox.os.geteuid", return_value=1000),
             mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
             mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),

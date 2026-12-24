@@ -81,7 +81,7 @@ Once the prerequisites are all taken care of you can move forward with using med
 
 4.  Run `./mediabox.sh` (or `./mediabox.py`) as the non-root account that owns the checkout and has Docker access. Do not run it with `sudo`; `mediabox.py` exits if run as root. Containers run with the `mediabox` account's UID/GID.
 
-5.  Configure Kometa in `plex-meta-manager/config.yml` (`mediabox.py` creates it from `plex-meta-manager/config.yml.template` when missing, with your LAN IP and optional tokens, and never overwrites it), or use Kometa Quickstart at `http://<IP_ADDRESS>:7171`. See the [Kometa Quickstart guide](https://kometa.wiki/en/latest/kometa/scripts/quickstart/) for setup details.
+5.  Configure Kometa in `plex-meta-manager/config.yml` (`mediabox.py` creates it from `plex-meta-manager/config.yml.template` when missing, auto-fills blank Radarr, Sonarr, Tautulli, and claimed Plex tokens after startup without overwriting existing values), or use Kometa Quickstart at `http://<IP_ADDRESS>:7171`. See the [Kometa Quickstart guide](https://kometa.wiki/en/latest/kometa/scripts/quickstart/) for setup details.
 
 ### Setup prompts
 
@@ -111,7 +111,7 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage widget API keys, passwords, and `HOMEPAGE_VAR_PLEX_URL` are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run and never rotates existing entries. When Plex has a `*.plex.direct` certificate, `mediabox.py` sets `HOMEPAGE_VAR_PLEX_URL` to `https://<ip-dashes>.<cert_hash>.plex.direct:32400` and configures Tautulli for Plex SSL (preserving any custom URL you set); if your router/DNS blocks DNS rebinding, allow `plex.direct` so containers can resolve the LAN address. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, recreate Homepage so Compose reloads the environment: `docker compose up -d --force-recreate homepage`. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
+Homepage widget API keys, passwords, and `HOMEPAGE_VAR_PLEX_URL` are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run, auto-populates empty keys for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, and claimed Plex after startup (falling back to `docker exec --user` as `mediabox` for `0600` configs), and never overwrites existing entries. When Plex has a `*.plex.direct` certificate, `mediabox.py` sets `HOMEPAGE_VAR_PLEX_URL` to `https://<ip-dashes>.<cert_hash>.plex.direct:32400` and configures Tautulli for Plex SSL (preserving any custom URL you set); if your router/DNS blocks DNS rebinding, allow `plex.direct` so containers can resolve the LAN address. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, recreate Homepage so Compose reloads the environment: `docker compose up -d --force-recreate homepage`. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
 
 ### VPN (Gluetun)
 

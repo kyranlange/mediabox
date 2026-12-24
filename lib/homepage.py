@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from lib import env as env_lib
@@ -95,6 +96,58 @@ def set_homepage_plex_url(homepage_dir: Path, plex_url: str, locip: str) -> bool
 
     env_lib.set_env_var(env_file, "HOMEPAGE_VAR_PLEX_URL", plex_url)
     return True
+
+
+def find_empty_homepage_vars(homepage_dir: Path, var_names: Iterable[str]) -> set[str]:
+    """Return the subset of var_names that are missing or blank in homepage/.env."""
+    env_file = homepage_dir / ".env"
+    names = list(var_names)
+    if not env_file.is_file():
+        return set(names)
+    return {name for name in names if not (env_lib.read_env_var(env_file, name) or "").strip()}
+
+
+def fill_homepage_env_keys(homepage_dir: Path, values: dict[str, str]) -> list[str]:
+    """Fill only empty/missing HOMEPAGE_VAR_* entries in chmod-600 homepage/.env.
+
+    Never overwrites an existing non-empty key. Returns the list of variable
+    names that were newly populated.
+    """
+    if not values:
+        return []
+    env_file = homepage_dir / ".env"
+    if not env_file.is_file():
+        ensure_homepage_env(homepage_dir)
+
+    lines = env_file.read_text(encoding="utf-8").splitlines()
+    updated: list[str] = []
+
+    for var_name, raw_value in values.items():
+        val = raw_value.strip()
+        if not val:
+            continue
+        current = (env_lib.read_env_var(env_file, var_name) or "").strip()
+        if current:
+            continue
+        formatted = env_lib.format_env_line(var_name, val)
+        prefix = f"{var_name}="
+        replaced = False
+        new_lines: list[str] = []
+        for line in lines:
+            if line.startswith(prefix):
+                if not replaced:
+                    new_lines.append(formatted)
+                    replaced = True
+            else:
+                new_lines.append(line)
+        if not replaced:
+            new_lines.append(formatted)
+        lines = new_lines
+        updated.append(var_name)
+
+    if updated:
+        env_lib.write_env_lines(env_file, lines)
+    return updated
 
 
 def render_homepage_template(template_text: str, locip: str, thishost: str) -> str:

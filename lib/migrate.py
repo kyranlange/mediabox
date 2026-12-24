@@ -215,6 +215,101 @@ _KOMETA_TOKEN_FIELDS: dict[str, str] = {
     "sonarr": "token",
 }
 
+_YAML_BLANK_SCALARS: frozenset[str] = frozenset({"", '""', "''", "null", "Null", "NULL", "~"})
+
+
+def _is_blank_yaml_value(raw: str) -> bool:
+    stripped = raw.strip()
+    return stripped in _YAML_BLANK_SCALARS or stripped.startswith("#")
+
+
+def find_empty_kometa_sections(config_path: Path) -> set[str]:
+    """Return Kometa sections whose token/apikey field is currently blank."""
+    if config_path.is_symlink() or not config_path.is_file():
+        return set()
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+
+    empty: set[str] = set()
+    current_section: str | None = None
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        if indent == 0 and ":" in stripped:
+            current_section = stripped.split(":", 1)[0].strip()
+            continue
+        if current_section in _KOMETA_TOKEN_FIELDS:
+            field = _KOMETA_TOKEN_FIELDS[current_section]
+            if stripped.startswith(f"{field}:") and _is_blank_yaml_value(
+                stripped[len(field) + 1 :]
+            ):
+                empty.add(current_section)
+    return empty
+
+
+def fill_kometa_missing_tokens(config_path: Path, tokens: dict[str, str]) -> list[str]:
+    """Backfill only blank token/apikey fields in an existing Kometa config.yml.
+
+    Preserves comments, formatting, existing non-empty tokens, and the file's
+    existing owner/group/mode (writing in place without following symlinks).
+    Returns the list of section names that were updated.
+    """
+    if config_path.is_symlink() or (config_path.exists() and not config_path.is_file()):
+        raise RuntimeError(f"{config_path} exists and is not a regular file.")
+    if not config_path.is_file() or not tokens:
+        return []
+
+    original = config_path.read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
+    current_section: str | None = None
+    updated_sections: list[str] = []
+    out: list[str] = []
+
+    for line in lines:
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            out.append(line)
+            continue
+
+        indent = len(line) - len(stripped)
+        if indent == 0 and ":" in stripped:
+            current_section = stripped.split(":", 1)[0].strip()
+            out.append(line)
+            continue
+
+        if current_section in _KOMETA_TOKEN_FIELDS:
+            field = _KOMETA_TOKEN_FIELDS[current_section]
+            token_val = tokens.get(current_section, "").strip()
+            if (
+                token_val
+                and stripped.startswith(f"{field}:")
+                and _is_blank_yaml_value(stripped[len(field) + 1 :])
+            ):
+                if "\n" in token_val or "\r" in token_val:
+                    raise ValueError(
+                        f"Kometa token for '{current_section}' cannot contain newlines."
+                    )
+                newline = "\n" if line.endswith("\n") else ""
+                out.append(f"{' ' * indent}{field}: {json.dumps(token_val)}{newline}")
+                if current_section not in updated_sections:
+                    updated_sections.append(current_section)
+                continue
+
+        out.append(line)
+
+    if not updated_sections:
+        return []
+
+    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(config_path, flags)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write("".join(out))
+    return updated_sections
+
 
 def _apply_kometa_tokens(text: str, tokens: dict[str, str]) -> str:
     """Inject optional YAML-quoted tokens into matching Kometa config sections."""

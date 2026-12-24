@@ -122,6 +122,47 @@ class TestEnsureHomepageEnv(unittest.TestCase):
             1,
         )
 
+    def test_fill_homepage_env_keys_fills_only_empty_and_preserves_existing(self):
+        hdir = self.root / "homepage"
+        homepage.ensure_homepage_env(hdir)
+        env_file = hdir / ".env"
+        # Pre-populate one key so we can verify it is never overwritten
+        text = env_file.read_text(encoding="utf-8").replace(
+            "HOMEPAGE_VAR_SONARR_API_KEY=",
+            "HOMEPAGE_VAR_SONARR_API_KEY=existing-sonarr-key",
+        )
+        env_file.write_text(text, encoding="utf-8")
+
+        updated = homepage.fill_homepage_env_keys(
+            hdir,
+            {
+                "HOMEPAGE_VAR_RADARR_API_KEY": "new-radarr-key",
+                "HOMEPAGE_VAR_SONARR_API_KEY": "should-not-overwrite",
+                "HOMEPAGE_VAR_SABNZBD_API_KEY": "sab$key #1",
+            },
+        )
+        self.assertEqual(
+            updated,
+            ["HOMEPAGE_VAR_RADARR_API_KEY", "HOMEPAGE_VAR_SABNZBD_API_KEY"],
+        )
+        self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+        result_text = env_file.read_text(encoding="utf-8")
+        self.assertIn("HOMEPAGE_VAR_SONARR_API_KEY=existing-sonarr-key", result_text)
+        self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY=new-radarr-key", result_text)
+        self.assertIn("HOMEPAGE_VAR_SABNZBD_API_KEY='sab$key #1'", result_text)
+
+        # Second call with same keys is a no-op
+        self.assertEqual(
+            homepage.fill_homepage_env_keys(
+                hdir,
+                {
+                    "HOMEPAGE_VAR_RADARR_API_KEY": "other-radarr-key",
+                    "HOMEPAGE_VAR_SABNZBD_API_KEY": "other-sab-key",
+                },
+            ),
+            [],
+        )
+
     def test_rejects_non_regular_target(self):
         hdir_dir = self.root / "bad_dir"
         (hdir_dir / ".env").mkdir(parents=True)

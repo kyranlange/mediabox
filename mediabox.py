@@ -12,15 +12,16 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from lib import discovery, migrate
 from lib import env as env_lib
 from lib import homepage as homepage_lib
-from lib import migrate
 from lib import plex as plex_lib
 from lib import system as sys_lib
 from lib import vpn as vpn_lib
 
 REPO_ROOT = Path(__file__).resolve().parent
 LOCAL_USERNAME = "mediabox"
+API_DISCOVERY_WAIT_TIMEOUT = 20.0
 
 ENV_HEADER = """\
 ###  ------------------------------------------------
@@ -388,6 +389,8 @@ def _configure_post_launch(
     finally:
         _docker_service_cmd("start", "jackett")
 
+    homepage_env_changed = False
+
     if not plex_is_https:
         plex_url, plex_is_https = plex_lib.discover_plex_url(
             locip, prefs_path=plex_lib.PLEX_PREFS_RELPATH
@@ -396,16 +399,7 @@ def _configure_post_launch(
     if plex_is_https:
         if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):
             print(f"Updated homepage/.env HOMEPAGE_VAR_PLEX_URL to {plex_url}.")
-            recreate = subprocess.run(
-                ["docker", "compose", "up", "-d", "--force-recreate", "homepage"],
-                check=False,
-            )
-            if recreate.returncode != 0:
-                print(
-                    "Warning: could not recreate homepage to load HOMEPAGE_VAR_PLEX_URL; "
-                    "run 'docker compose up -d --force-recreate homepage'.",
-                    file=sys.stderr,
-                )
+            homepage_env_changed = True
 
         tautulli_conf = Path("tautulli/config.ini")
         if vpn_lib.wait_for_file(tautulli_conf, timeout=30.0):
@@ -434,6 +428,85 @@ def _configure_post_launch(
                 )
             finally:
                 _docker_service_cmd("start", "tautulli")
+
+    # Auto-discover local service API keys for any empty homepage/.env or Kometa fields.
+    empty_hp_vars = homepage_lib.find_empty_homepage_vars(
+        Path("homepage"), (src.homepage_var for src in discovery.SERVICE_KEY_SOURCES)
+    )
+    kometa_cfg = Path("plex-meta-manager/config.yml")
+    empty_kometa_sections = migrate.find_empty_kometa_sections(kometa_cfg)
+    needed_services = {
+        src.service
+        for src in discovery.SERVICE_KEY_SOURCES
+        if src.homepage_var in empty_hp_vars
+        or (src.kometa_section is not None and src.kometa_section in empty_kometa_sections)
+    }
+    if needed_services:
+        disc = discovery.discover_service_api_keys(
+            REPO_ROOT,
+            puid=puid,
+            pgid=pgid,
+            needed_services=needed_services,
+            wait_timeout=API_DISCOVERY_WAIT_TIMEOUT,
+        )
+        for warning in disc.warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
+
+        hp_updates = {
+            src.homepage_var: disc.keys[src.service]
+            for src in discovery.SERVICE_KEY_SOURCES
+            if src.service in disc.keys
+        }
+        if hp_updates:
+            try:
+                updated_hp = homepage_lib.fill_homepage_env_keys(Path("homepage"), hp_updates)
+                if updated_hp:
+                    print(f"Auto-populated homepage/.env keys: {', '.join(updated_hp)}")
+                    homepage_env_changed = True
+            except (PermissionError, OSError, RuntimeError) as exc:
+                print(
+                    f"Warning: could not update homepage/.env with discovered keys ({exc}).",
+                    file=sys.stderr,
+                )
+
+        kometa_updates = {
+            src.kometa_section: disc.keys[src.service]
+            for src in discovery.SERVICE_KEY_SOURCES
+            if src.kometa_section is not None and src.service in disc.keys
+        }
+        if kometa_updates:
+            try:
+                updated_kometa = migrate.fill_kometa_missing_tokens(kometa_cfg, kometa_updates)
+                if updated_kometa:
+                    print(
+                        "Auto-populated Kometa tokens in plex-meta-manager/config.yml: "
+                        f"{', '.join(updated_kometa)}"
+                    )
+                    _docker_service_cmd("restart", "kometa")
+            except PermissionError as exc:
+                print(
+                    f"Warning: could not update {kometa_cfg} with discovered tokens ({exc}). "
+                    f"Ensure {kometa_cfg} is writable by your user or configure tokens via "
+                    "Kometa Quickstart.",
+                    file=sys.stderr,
+                )
+            except (OSError, RuntimeError, ValueError) as exc:
+                print(
+                    f"Warning: could not update {kometa_cfg} ({exc}).",
+                    file=sys.stderr,
+                )
+
+    if homepage_env_changed:
+        recreate = subprocess.run(
+            ["docker", "compose", "up", "-d", "--force-recreate", "homepage"],
+            check=False,
+        )
+        if recreate.returncode != 0:
+            print(
+                "Warning: could not recreate homepage to load updated homepage/.env; "
+                "run 'docker compose up -d --force-recreate homepage'.",
+                file=sys.stderr,
+            )
 
     stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
     if stale_ovpn:

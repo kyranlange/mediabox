@@ -388,5 +388,69 @@ class TestEnsureKometaConfig(unittest.TestCase):
             self.assertIn("usermod -aG mediabox", warn_out2.getvalue())
 
 
+class TestFillKometaMissingTokens(unittest.TestCase):
+    def test_fills_only_blank_sections_and_preserves_existing_tokens_and_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Path(tmp) / "config.yml"
+            live.write_text(
+                "# Header comment\n"
+                "plex:\n"
+                "  url: http://192.168.1.50:32400\n"
+                "  token: existing-plex-token\n"
+                "tautulli:\n"
+                "  url: http://192.168.1.50:8181\n"
+                "  apikey:   # fill me\n"
+                "radarr:\n"
+                "  url: http://192.168.1.50:7878\n"
+                "  token: \n"
+                "sonarr:\n"
+                "  url: http://192.168.1.50:8989\n"
+                '  token: ""\n',
+                encoding="utf-8",
+            )
+            os.chmod(live, 0o640)
+
+            updated = migrate.fill_kometa_missing_tokens(
+                live,
+                {
+                    "plex": "should-not-overwrite",
+                    "tautulli": "tautulli-auto-key",
+                    "radarr": "radarr-auto-key",
+                    "sonarr": "sonarr-auto-key",
+                    "lidarr": "ignored-not-in-kometa",
+                },
+            )
+            self.assertEqual(updated, ["tautulli", "radarr", "sonarr"])
+            self.assertEqual(stat.S_IMODE(live.stat().st_mode), 0o640)
+
+            text = live.read_text(encoding="utf-8")
+            self.assertIn("# Header comment\n", text)
+            self.assertIn("  token: existing-plex-token\n", text)
+            self.assertIn('  apikey: "tautulli-auto-key"\n', text)
+            self.assertIn('  token: "radarr-auto-key"\n', text)
+            self.assertIn('  token: "sonarr-auto-key"\n', text)
+
+            # Re-running is a no-op
+            self.assertEqual(
+                migrate.fill_kometa_missing_tokens(live, {"radarr": "other", "sonarr": "other"}),
+                [],
+            )
+
+    def test_missing_file_returns_empty_and_symlink_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                migrate.fill_kometa_missing_tokens(root / "missing.yml", {"radarr": "k"}),
+                [],
+            )
+            real = root / "real.yml"
+            real.write_text("radarr:\n  token: \n", encoding="utf-8")
+            link = root / "config.yml"
+            link.symlink_to(real)
+            with self.assertRaises(RuntimeError):
+                migrate.fill_kometa_missing_tokens(link, {"radarr": "k"})
+            self.assertEqual(real.read_text(encoding="utf-8"), "radarr:\n  token: \n")
+
+
 if __name__ == "__main__":
     unittest.main()
