@@ -133,7 +133,7 @@ All `deluge` and `sabnzbd` traffic routes exclusively through the `gluetun` VPN 
 
 ### WUD
 
-WUD checks container images every six hours and automatically updates Compose-managed containers. It backs up changes to `docker-compose.yml.back` and removes unused old images after successful updates. Open the dashboard at `http://<IP_ADDRESS>:3000`; the initial username is `admin`, and the generated password is stored in `wud/.env`. Keep the dashboard on a trusted network.
+WUD checks container images every six hours and automatically updates Compose-managed containers. It backs up changes to `docker-compose.yml.back` and removes unused old images after successful updates. Open the dashboard at `http://<IP_ADDRESS>:3000`; the initial username is `admin`, and the generated password is stored in `wud/.env`. For the Homepage status widget, create a read-only Personal API Token under **My Profile → Personal API Tokens** and save it as `HOMEPAGE_VAR_WUD_API_KEY` in `homepage/.env`. Keep the dashboard on a trusted network.
 
 ### Kometa Quickstart
 

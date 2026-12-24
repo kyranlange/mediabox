@@ -1,6 +1,7 @@
 """Unit tests for Phase 3 Homepage env management and 3-way template merging."""
 
 import os
+import re
 import stat
 import tempfile
 import unittest
@@ -37,8 +38,27 @@ class TestEnsureHomepageEnv(unittest.TestCase):
             self.assertIn(f"{key}=", text)
         self.assertIn("HOMEPAGE_VAR_DELUGE_PASSWORD", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_SONARR_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
+        self.assertIn("HOMEPAGE_VAR_WUD_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_PLEX_TOKEN", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_PLEX_URL", homepage.HOMEPAGE_VAR_KEYS)
+
+    def test_prep_services_placeholders_match_homepage_var_keys(self):
+        services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
+        text = services_yaml.read_text(encoding="utf-8")
+        referenced = set(re.findall(r"\{\{(HOMEPAGE_VAR_[A-Z0-9_]+)\}\}", text))
+        self.assertEqual(referenced, set(homepage.HOMEPAGE_VAR_KEYS))
+
+    def test_wud_service_card_uses_valid_icon_and_api_key_widget(self):
+        services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
+        text = services_yaml.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^    - WUD:\n(.*?)(?=^    - |\Z)", text)
+        self.assertIsNotNone(match, "WUD service card missing from prep/services.yaml")
+        assert match is not None
+        wud_block = match.group(1)
+        self.assertIn('icon: "whats-up-docker.png"', wud_block)
+        self.assertIn("type: whatsupdocker", wud_block)
+        self.assertIn("url: http://locip:3000", wud_block)
+        self.assertIn('key: "{{HOMEPAGE_VAR_WUD_API_KEY}}"', wud_block)
 
     def test_set_homepage_plex_url_updates_defaults_but_preserves_custom_url(self):
         hdir = self.root / "homepage"

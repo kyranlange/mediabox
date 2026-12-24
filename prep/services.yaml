@@ -111,12 +111,16 @@
 
 - Monitoring:
     - WUD:
-        icon: "wud.png"
+        icon: "whats-up-docker.png"
         href: http://locip:3000
         ping: http://locip:3000
         description: Docker Image Updates
         server: my-docker
         container: wud
+        widget:
+            type: whatsupdocker
+            url: http://locip:3000
+            key: "{{HOMEPAGE_VAR_WUD_API_KEY}}"
     - Glances:
         icon: "glances.png"
         href: "http://locip:61208"
