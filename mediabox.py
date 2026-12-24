@@ -477,22 +477,22 @@ def main() -> int:
     env_path = Path(".env")
     is_upgrade = env_path.is_file()
 
-    # Read existing values and preserve any manual/extra variables (e.g. APP_KEY).
+    # Read existing values and preserve any manual/extra variables (e.g. LOG_LEVEL).
     extra_env_lines = env_lib.collect_extra_env_lines(env_path) if is_upgrade else []
     daemonun = env_lib.read_env_var(env_path, "CPDAEMONUN") or ""
     daemonpass = env_lib.read_env_var(env_path, "CPDAEMONPASS") or ""
     piauname = env_lib.read_env_var(env_path, "PIAUNAME") or ""
     piapass = env_lib.read_env_var(env_path, "PIAPASS") or ""
-    pmstag = env_lib.read_env_var(env_path, "PMSTAG") or ""
     pmstoken = env_lib.read_env_var(env_path, "PMSTOKEN") or ""
     vpnregion = env_lib.read_env_var(env_path, "VPN_REGION") or ""
+    # Preserve any existing Speedtest-Tracker APP_KEY verbatim so its DB stays decryptable.
+    app_key = env_lib.read_env_var(env_path, "APP_KEY") or ""
     dirs = {
         key: env_lib.read_env_var(env_path, key) or ""
         for key in ("DLDIR", "TVDIR", "MISCDIR", "MOVIEDIR", "MUSICDIR", "BOOKDIR", "PODCASTDIR")
     }
 
     change_dirs = not is_upgrade
-    change_pms = not is_upgrade
     change_pia = not is_upgrade
     change_vpn = not is_upgrade
 
@@ -517,10 +517,6 @@ def main() -> int:
                 "(full path, or press Enter for ./content/podcasts): "
             )
 
-        print(f"\nYour PLEX Release Type is: {pmstag or '(unset)'}")
-        change_pms = sys_lib.prompt_yes_no(
-            "Do you need to change your PLEX Release Type?", default=False
-        )
         change_pia = sys_lib.prompt_yes_no(
             "Do you need to change your PIA Credentials?", default=False
         )
@@ -537,15 +533,13 @@ def main() -> int:
         piapass = getpass.getpass("What is your PIA Password? (Will not be echoed): ")
         print()
 
-    if change_pms or not pmstag:
-        pmstag = _prompt_text(
-            "Which PLEX release do you want to run? By default 'public' will be used. "
-            "(latest, public, plexpass): ",
-            default="public",
-        )
+    if not is_upgrade:
         pmstoken = _prompt_text(
-            "If you have PLEXPASS what is your Claim Token from https://www.plex.tv/claim/ (Optional): "
+            "Enter your Plex Claim Token from https://www.plex.tv/claim/ (Optional): "
         )
+
+    if not app_key:
+        app_key = env_lib.generate_app_key()
 
     if change_dirs:
         dirs = _prompt_media_directories()
@@ -631,7 +625,6 @@ def main() -> int:
 
         print("Creating the .env file with the values we have gathered\n")
         managed_values = [
-            ("LOCALUSER", LOCAL_USERNAME),
             ("HOSTNAME", thishost),
             ("IP_ADDRESS", locip),
             ("PUID", str(puid)),
@@ -639,7 +632,6 @@ def main() -> int:
             ("DOCKERGRP", "" if docker_grp is None else str(docker_grp)),
             ("RENDERGRP", "" if render_grp is None else str(render_grp)),
             ("VIDEOGRP", "" if video_grp is None else str(video_grp)),
-            ("PWD", str(REPO_ROOT)),
             ("DLDIR", dirs["DLDIR"]),
             ("TVDIR", dirs["TVDIR"]),
             ("MISCDIR", dirs["MISCDIR"]),
@@ -651,11 +643,11 @@ def main() -> int:
             ("PIAPASS", piapass),
             ("CIDR_ADDRESS", lannet),
             ("TZ", time_zone),
-            ("PMSTAG", pmstag),
             ("PMSTOKEN", pmstoken),
             ("VPN_REGION", vpnregion),
             ("CPDAEMONUN", daemonun),
             ("CPDAEMONPASS", daemonpass),
+            ("APP_KEY", app_key),
         ]
         _write_mediabox_env(env_path, managed_values, extra_env_lines)
         print(".env file creation complete\n")

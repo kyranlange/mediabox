@@ -1,5 +1,6 @@
 """Unit tests for mediabox.py and change_vpn.py entrypoint orchestration."""
 
+import base64
 import io
 import json
 import os
@@ -188,6 +189,8 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
     def _seed_existing_env(self) -> Path:
         env_path = self.root / ".env"
         env_path.write_text(
+            "LOCALUSER=mediabox\n"
+            "PWD=/opt/mediabox\n"
             "DLDIR=/tmp/dl\n"
             "TVDIR=/tmp/tv\n"
             "MISCDIR=/tmp/misc\n"
@@ -242,9 +245,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch(
-                "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
-            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
             mock.patch("builtins.input", return_value=""),
             mock.patch(
                 "mediabox.plex_lib.discover_plex_url",
@@ -265,6 +266,12 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertLess(stop_idx, retire_stop_idx)
         self.assertLess(retire_stop_idx, up_idx)
 
+        # Verify .env preserves APP_KEY verbatim and drops deprecated legacy keys
+        env_text = env_path.read_text(encoding="utf-8")
+        self.assertIn("APP_KEY=base64:keepme==\n", env_text)
+        for dropped in ("LOCALUSER=", "PWD=", "PMSTAG="):
+            self.assertNotIn(dropped, env_text)
+
         # Verify .env and its backup are both 0600 (c4)
         self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
         backups = list((self.root / "historical" / "env_files").glob("*.env"))
@@ -275,6 +282,65 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         kometa_cfg = self.root / "plex-meta-manager" / "config.yml"
         self.assertTrue(kometa_cfg.is_file())
         self.assertEqual(stat.S_IMODE(kometa_cfg.stat().st_mode), 0o640)
+
+    def test_fresh_install_generates_app_key_and_omits_deprecated_keys(self):
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": False, "listen_interface": "", "move_completed": False}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": None}),
+            encoding="utf-8",
+        )
+
+        # Inputs: PIA username, Plex claim token, 7 empty media dirs, Deluge user, Enter to launch
+        inputs = iter(["p1234567", "claim-abc123", "", "", "", "", "", "", "", "mediabox", ""])
+        passwords = iter(["piapass", "delugepass"])
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            if args[:3] == ["docker", "ps", "-a"]:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[False]),
+            mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
+            mock.patch("mediabox.getpass.getpass", side_effect=lambda _prompt="": next(passwords)),
+            mock.patch("mediabox.vpn_lib.select_vpn_region", return_value="AU Sydney"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 0)
+        env_path = self.root / ".env"
+        env_text = env_path.read_text(encoding="utf-8")
+        for dropped in ("LOCALUSER=", "PWD=", "PMSTAG="):
+            self.assertNotIn(dropped, env_text)
+        self.assertIn("PMSTOKEN=claim-abc123\n", env_text)
+
+        app_key = mediabox.env_lib.read_env_var(env_path, "APP_KEY")
+        self.assertIsNotNone(app_key)
+        assert app_key is not None
+        self.assertTrue(app_key.startswith("base64:"))
+        self.assertEqual(len(base64.b64decode(app_key.removeprefix("base64:"), validate=True)), 32)
 
     def test_abort_after_stop_prints_recovery_command(self):
         self._seed_existing_env()
@@ -295,9 +361,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch(
-                "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
-            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
             mock.patch("builtins.input", side_effect=KeyboardInterrupt),
             mock.patch(
                 "mediabox.plex_lib.discover_plex_url",
@@ -337,9 +401,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch(
-                "mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False, False]
-            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
             mock.patch(
                 "mediabox.plex_lib.discover_plex_url",
                 return_value=("http://192.168.1.50:32400", False),

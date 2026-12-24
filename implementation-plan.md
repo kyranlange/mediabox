@@ -122,7 +122,7 @@ Future project workstreams and known tech debt to prioritise after active work:
 
 - [ ] **Auto-discover local service API keys post-launch**: Read generated API keys/tokens from local service configs (`radarr/config.xml`, `sonarr/config.xml`, `lidarr/config.xml`, `sabnzbdvpn/config/sabnzbd.ini`, `tautulli/config.ini`, `plex/.../Preferences.xml`) after startup to pre-fill `homepage/.env` (`HOMEPAGE_VAR_*`) and optionally `plex-meta-manager/config.yml`, handling container `mediabox`-owned permission constraints cleanly.
 - [ ] **Reconcile download directory naming (`complete` vs `completed`)**: `*arr` services and `jackett` mount `${DLDIR}/complete` in `docker-compose.yml`, while `mediabox.py` creates `completed` and `incomplete`. Decide whether to standardise with a non-destructive migration or document explicitly.
-- [ ] **Audit unused `.env` / Compose fields**: `PMSTAG` is prompted and written to `.env` but `plex` in `docker-compose.yml` hardcodes `plexinc/pms-docker:latest`; `PWD` is written to `.env` as a legacy Minio carryover; `speedtest` hardcodes `DISPLAY_TIMEZONE="Australia/Adelaide"` instead of `${TZ}`.
+- [x] **Audit unused `.env` / Compose fields**: Dropped `PMSTAG` (keeping `plexinc/pms-docker:latest`), `PWD`, and `LOCALUSER` via `DEPRECATED_ENV_KEYS`; generated Speedtest-Tracker's `APP_KEY` when missing (preserving existing values); switched `DISPLAY_TIMEZONE` to `${TZ}` and fixed YAML quoting on `SPEEDTEST_SCHEDULE`; removed ignored `ports:` under Plex's `network_mode: "host"`.
 - [ ] **Audit direct Docker socket mounts**: Review `glances` (`/var/run/docker.sock:ro`), `netdata` (`/var/run/docker.sock:rw`), `portainer`, and `wud` against `dockerproxy` where feasible.
 
 ---

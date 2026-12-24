@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import secrets
 import tempfile
@@ -11,7 +12,6 @@ from pathlib import Path
 from lib.system import write_secret_file
 
 MANAGED_ENV_KEYS: tuple[str, ...] = (
-    "LOCALUSER",
     "HOSTNAME",
     "IP_ADDRESS",
     "PUID",
@@ -19,7 +19,6 @@ MANAGED_ENV_KEYS: tuple[str, ...] = (
     "DOCKERGRP",
     "RENDERGRP",
     "VIDEOGRP",
-    "PWD",
     "DLDIR",
     "TVDIR",
     "MISCDIR",
@@ -31,14 +30,14 @@ MANAGED_ENV_KEYS: tuple[str, ...] = (
     "PIAPASS",
     "CIDR_ADDRESS",
     "TZ",
-    "PMSTAG",
     "PMSTOKEN",
     "VPN_REGION",
     "CPDAEMONUN",
     "CPDAEMONPASS",
+    "APP_KEY",
 )
 
-DEPRECATED_ENV_KEYS: tuple[str, ...] = ("VPN_REMOTE",)
+DEPRECATED_ENV_KEYS: tuple[str, ...] = ("VPN_REMOTE", "LOCALUSER", "PWD", "PMSTAG")
 
 _CHARS_REQUIRING_QUOTES = set("#$'\"\\`")
 
@@ -153,6 +152,11 @@ def remove_env_var(env_path: Path, key: str) -> None:
     write_env_lines(env_path, new_lines)
 
 
+def generate_app_key() -> str:
+    """Return a Laravel-format APP_KEY (base64-encoded 32 random bytes) for Speedtest-Tracker."""
+    return "base64:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+
+
 def collect_extra_env_lines(
     env_path: Path,
     managed_keys: Iterable[str] = MANAGED_ENV_KEYS,
@@ -160,8 +164,8 @@ def collect_extra_env_lines(
 ) -> list[str]:
     """Return verbatim KEY=VALUE lines not managed or deprecated by Mediabox.
 
-    Preserves manual or service-specific entries such as Speedtest-Tracker's
-    APP_KEY, LOG_LEVEL, LOG_HTML, and CAPTCHA_SOLVER across upgrades.
+    Preserves manual or service-specific entries such as FlareSolverr's
+    LOG_LEVEL, LOG_HTML, and CAPTCHA_SOLVER across upgrades.
     """
     if not env_path.is_file():
         return []

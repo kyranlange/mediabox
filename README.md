@@ -91,12 +91,7 @@ On first setup, `mediabox.py` prompts for:
     *   **username**
     *   **password**
 
-2.  The version of Plex you want to run
-    *   **latest**
-    *   **public**
-    *   **plexpass**
-
-    Note: If you choose plexpass as your version you may optionally specify CLAIM_TOKEN - you can get your claim token by logging in at [plex.tv/claim](https://www.plex.tv/claim)
+2.  An optional Plex Claim Token from [plex.tv/claim](https://www.plex.tv/claim) to claim a new server on first boot.
 
 3.  Paths for downloads, TV, miscellaneous files, movies, music, books, and podcasts. Press Enter to use directories created under the repository.
 
@@ -143,7 +138,7 @@ Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application da
 
 1.  Pull the latest repository changes with `git pull` (`mediabox.py` does not self-update Git).
 2.  Run `./mediabox.sh` (or `./mediabox.py`) as the same non-root user.
-3.  Confirm or update your existing media paths, Plex release, PIA credentials, and VPN region when prompted. `mediabox.py` backs up `.env` to `historical/env_files/` (`chmod 600`), preserves extra `.env` keys (such as Speedtest-Tracker's `APP_KEY`), and keeps existing generated secrets intact.
+3.  Confirm or update your existing media paths, PIA credentials, and VPN region when prompted. `mediabox.py` backs up `.env` to `historical/env_files/` (`chmod 600`), preserves `APP_KEY` and any extra `.env` keys (such as FlareSolverr's `LOG_LEVEL`), and keeps existing generated secrets intact.
 
 Notes for upgrades:
 

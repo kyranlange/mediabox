@@ -1,5 +1,6 @@
 """Unit tests for Phase 1 Python helpers in lib/env.py and lib/system.py."""
 
+import base64
 import io
 import json
 import os
@@ -141,6 +142,8 @@ class TestEnvHelpers(unittest.TestCase):
         env_file.write_text(
             "# Comment line\n"
             "LOCALUSER=mediabox\n"
+            "PWD=/opt/mediabox\n"
+            "PMSTAG=public\n"
             "IP_ADDRESS=192.168.1.10\n"
             "VPN_REMOTE=sydney.privacy.network\n"
             "APP_KEY=base64:KeepMe123==\n"
@@ -155,11 +158,19 @@ class TestEnvHelpers(unittest.TestCase):
         self.assertEqual(
             extras,
             [
-                "APP_KEY=base64:KeepMe123==",
                 "LOG_LEVEL=debug",
                 "CUSTOM_SETTING=foo=bar",
             ],
         )
+
+    def test_generate_app_key_format_and_uniqueness(self):
+        first = env_lib.generate_app_key()
+        second = env_lib.generate_app_key()
+        self.assertNotEqual(first, second)
+        for key in (first, second):
+            self.assertTrue(key.startswith("base64:"))
+            raw = base64.b64decode(key.removeprefix("base64:"), validate=True)
+            self.assertEqual(len(raw), 32)
 
     def test_ensure_wud_env(self):
         wdir = self.root / "wud"
