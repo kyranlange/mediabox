@@ -46,6 +46,7 @@ plex-meta-manager/config.cache
 plex-meta-manager/*_missing.yml
 plex-meta-manager/*_report.yml
 speedtest
+speedtest-vpn
 homer
 glances
 gluetun

@@ -151,12 +151,22 @@
         icon: "speedtest-tracker"
         href: "http://locip:8765"
         ping: "http://locip:8765"
-        description: Internet Performance Tracking
+        description: Direct Internet Performance Tracking
         server: my-docker
         container: speedtest-tracker
         widget:
             type: speedtest
             url: http://locip:8765
+    - Speedtest (VPN):
+        icon: "speedtest-tracker"
+        href: "http://locip:8766"
+        ping: "http://locip:8766"
+        description: Gluetun VPN Performance Tracking
+        server: my-docker
+        container: speedtest-tracker-vpn
+        widget:
+            type: speedtest
+            url: http://locip:8766
     - Tautulli:
         icon: "tautulli.png"
         href: "http://locip:8181"

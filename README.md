@@ -26,7 +26,7 @@ Components include:
 *   [Radarr movie library manager](https://radarr.video/)
 *   [SABnzbd Usenet download tool (routed via Gluetun VPN)](https://github.com/sabnzbd/sabnzbd)
 *   [Sonarr TV library manager](https://sonarr.tv/)
-*   [Speedtest - Tracker](https://github.com/henrywhitaker3/Speedtest-Tracker)
+*   [Speedtest Tracker](https://github.com/alexjustesen/speedtest-tracker) (direct and Gluetun VPN history)
 *   [Tautulli Plex Media Server monitor](https://github.com/tautulli/tautulli)
 
 ## Prerequisites
@@ -117,6 +117,7 @@ Homepage widget API keys, passwords, and `HOMEPAGE_VAR_PLEX_URL` are stored in `
 
 All `deluge` and `sabnzbd` traffic routes exclusively through the `gluetun` VPN container, so downloads stop rather than leaking if the VPN drops.
 
+- **Speed comparison**: the direct and Gluetun-routed Speedtest Tracker dashboards are available at `http://<IP_ADDRESS>:8765` and `http://<IP_ADDRESS>:8766`. Direct tests run hourly at :00 and VPN tests hourly at :30. Tests consume bandwidth; this measures general network throughput, not the speed of a particular Usenet server.
 - **Port forwarding**: Gluetun requests a PIA forwarded port automatically and `deluge` syncs to it with no manual port setup.
 - **HTTP proxy**: An authenticated VPN HTTP proxy is available at `http://<IP_ADDRESS>:8118` (generated credentials are stored in `gluetun/.env`).
 - **Changing regions**: Run `./change_vpn.sh` (or `./change_vpn.py`) to pick another PIA port-forwarding region and recreate `gluetun`, `deluge`, and `sabnzbd` together.

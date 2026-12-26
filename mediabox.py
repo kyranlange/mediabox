@@ -56,6 +56,7 @@ SERVICE_DIRS: tuple[str, ...] = (
     "radarr",
     "sonarr",
     "speedtest",
+    "speedtest-vpn",
     "tautulli",
     "wud/store",
 )
