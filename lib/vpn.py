@@ -25,9 +25,8 @@ from lib.system import write_secret_file
 
 PIA_SERVER_LIST_URL = "https://serverlist.piaservers.net/vpninfo/servers/v6"
 PIA_TOKEN_URL = "https://www.privateinternetaccess.com/api/client/v2/token"
-PIA_CA_URL = (
-    "https://raw.githubusercontent.com/pia-foss/manual-connections/master/ca.rsa.4096.crt"
-)
+# Public PIA API root CA from pia-foss/manual-connections (MIT-licensed), pinned below.
+PIA_CA_PATH = Path(__file__).resolve().parent / "ca.rsa.4096.crt"
 PIA_CA_SHA256 = "1fd25658456eab3041fba77ccd398ab8124edcc1b8b2fc1d55fdf6b1bbfc9d70"
 PIA_WIREGUARD_ENV_KEYS = (
     "SERVER_NAMES",
@@ -137,6 +136,13 @@ def ensure_gluetun_env(gluetun_dir: Path = Path("gluetun")) -> None:
         raise
 
 
+def is_valid_wireguard_region(region: str) -> bool:
+    """Return whether region is a single dotenv-safe PIA region name for WireGuard."""
+    return (
+        bool(region) and "," not in region and not any(ch in _UNSAFE_REGION_CHARS for ch in region)
+    )
+
+
 def pia_wireguard_config_matches(gluetun_dir: Path, region: str) -> bool:
     """Return whether gluetun/.env contains a complete PIA WireGuard config for region."""
     env_file = gluetun_dir / ".env"
@@ -181,9 +187,7 @@ def _select_pia_wireguard_server(
         raise RuntimeError("PIA returned an invalid VPN server list.")
 
     matching_regions = [
-        item
-        for item in regions
-        if isinstance(item, dict) and item.get("name") == region
+        item for item in regions if isinstance(item, dict) and item.get("name") == region
     ]
     if len(matching_regions) != 1:
         raise RuntimeError(f"PIA does not have a unique server-list entry for {region!r}.")
@@ -276,9 +280,7 @@ def _get_pia_token(username: str, password: str) -> str:
         body = bytearray()
         for field, value in (("username", username), ("password", password)):
             body.extend(f"--{boundary}\r\n".encode("ascii"))
-            body.extend(
-                f'Content-Disposition: form-data; name="{field}"\r\n\r\n'.encode("ascii")
-            )
+            body.extend(f'Content-Disposition: form-data; name="{field}"\r\n\r\n'.encode("ascii"))
             body.extend(value.encode("utf-8"))
             body.extend(b"\r\n")
         body.extend(f"--{boundary}--\r\n".encode("ascii"))
@@ -287,6 +289,8 @@ def _get_pia_token(username: str, password: str) -> str:
             data=bytes(body),
             headers={
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
+                # Override Python-urllib's default User-Agent to match PIA's curl-based
+                # manual-connections scripts and avoid WAF 403 rejections.
                 "User-Agent": "curl/8.5.0",
             },
             method="POST",
@@ -295,10 +299,12 @@ def _get_pia_token(username: str, password: str) -> str:
             with urllib.request.urlopen(request, timeout=20) as response:
                 result = json.loads(response.read())
         except urllib.error.HTTPError as exc:
-            if attempt == 0 and exc.code in retryable_statuses:
+            status = exc.code
+            exc.close()
+            if attempt == 0 and status in retryable_statuses:
                 time.sleep(1)
                 continue
-            raise RuntimeError(f"PIA authentication failed (HTTP {exc.code}).") from None
+            raise RuntimeError(f"PIA authentication failed (HTTP {status}).") from None
         except (OSError, ValueError):
             raise RuntimeError("Could not authenticate with PIA's API.") from None
 
@@ -311,14 +317,13 @@ def _get_pia_token(username: str, password: str) -> str:
     return token
 
 
-def _fetch_pia_ca_certificate() -> str:
-    """Fetch PIA's API trust anchor and verify its pinned SHA-256 fingerprint."""
+def _load_pia_ca_certificate(ca_path: Path = PIA_CA_PATH) -> str:
+    """Load the bundled PIA API trust anchor and verify its pinned SHA-256 fingerprint."""
     try:
-        with urllib.request.urlopen(PIA_CA_URL, timeout=20) as response:
-            pem = response.read().decode("ascii")
+        pem = ca_path.read_text(encoding="ascii")
         der = ssl.PEM_cert_to_DER_cert(pem)
     except (OSError, UnicodeDecodeError, ValueError):
-        raise RuntimeError("Could not retrieve PIA's WireGuard API certificate.") from None
+        raise RuntimeError("Could not read PIA's WireGuard API certificate.") from None
     if hashlib.sha256(der).hexdigest() != PIA_CA_SHA256:
         raise RuntimeError("PIA's WireGuard API certificate fingerprint changed.")
     return pem
@@ -349,7 +354,7 @@ def _register_pia_wireguard_key(
     public_key: str,
 ) -> dict[str, object]:
     """Register the public key with the selected PIA endpoint over verified TLS."""
-    context = ssl.create_default_context(cadata=_fetch_pia_ca_certificate())
+    context = ssl.create_default_context(cadata=_load_pia_ca_certificate())
     connection = _PinnedPiaHTTPSConnection(server["cn"], server["ip"], context)
     query = urllib.parse.urlencode({"pt": token, "pubkey": public_key})
     try:
@@ -417,7 +422,7 @@ def configure_pia_wireguard(
     """Register and securely persist a PIA WireGuard endpoint for one port-forward region."""
     if not pia_username or not pia_password:
         raise RuntimeError("PIA username and password are required to configure WireGuard.")
-    if not region or "," in region or any(ch in _UNSAFE_REGION_CHARS for ch in region):
+    if not is_valid_wireguard_region(region):
         raise ValueError("Select one safe PIA region at a time for WireGuard.")
     env_file = gluetun_dir / ".env"
     if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
@@ -440,9 +445,7 @@ def configure_pia_wireguard(
     if isinstance(server_port, bool) or not isinstance(server_port, (int, str)):
         raise RuntimeError("PIA returned invalid WireGuard settings.")
     try:
-        peer_interface = ipaddress.ip_interface(
-            peer_ip if "/" in peer_ip else f"{peer_ip}/32"
-        )
+        peer_interface = ipaddress.ip_interface(peer_ip if "/" in peer_ip else f"{peer_ip}/32")
         decoded_server_key = base64.b64decode(server_key, validate=True)
         port = int(server_port)
     except (ValueError, TypeError):

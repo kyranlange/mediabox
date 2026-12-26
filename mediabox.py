@@ -604,9 +604,14 @@ def main() -> int:
         )
         if vpnregion:
             print(f"\nYour PIA VPN Region is: {vpnregion}")
-            change_vpn = sys_lib.prompt_yes_no(
-                "Do you need to change your PIA VPN Region?", default=False
-            )
+            if not vpn_lib.is_valid_wireguard_region(vpnregion):
+                print("PIA WireGuard requires a single safe region; please choose one.")
+                change_vpn = True
+            else:
+                change_vpn = sys_lib.prompt_yes_no(
+                    "Do you need to change your PIA VPN Region (or refresh its WireGuard key)?",
+                    default=False,
+                )
         else:
             change_vpn = True
 
@@ -665,9 +670,7 @@ def main() -> int:
         return 1
 
     # Verify write access to repo root and backup dir BEFORE stopping containers.
-    unwritable = _find_unwritable_paths(
-        (Path("."), Path("historical/env_files"), Path("gluetun"))
-    )
+    unwritable = _find_unwritable_paths((Path("."), Path("historical/env_files"), Path("gluetun")))
     if unwritable:
         listed = ", ".join(str(p) for p in unwritable)
         chown_targets = " ".join(str(p) for p in unwritable)
@@ -680,12 +683,12 @@ def main() -> int:
         return 1
 
     try:
-        if change_pia or change_vpn or not vpn_lib.pia_wireguard_config_matches(
-            Path("gluetun"), vpnregion
+        if (
+            change_pia
+            or change_vpn
+            or not vpn_lib.pia_wireguard_config_matches(Path("gluetun"), vpnregion)
         ):
-            vpn_lib.configure_pia_wireguard(
-                Path("gluetun"), piauname, piapass, vpnregion
-            )
+            vpn_lib.configure_pia_wireguard(Path("gluetun"), piauname, piapass, vpnregion)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"Could not configure PIA WireGuard: {exc}", file=sys.stderr)
         return 1

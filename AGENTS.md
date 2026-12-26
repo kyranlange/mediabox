@@ -143,8 +143,8 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
 ## Setup
 
 Target runtime is Ubuntu Server 24.04+ with Python 3.12+ (stdlib only), Docker Engine, Docker
-Compose v2 plugin (`docker compose`), `git`, `curl`, and the non-root `mediabox` system account in
-the `docker` group (see `README.md`).
+Compose v2 plugin (`docker compose`), `git`, `curl`, `openssl`, and the non-root `mediabox` system
+account in the `docker` group (see `README.md`).
 
 Validation commands safe to run in a checkout without starting the stack:
 

@@ -517,6 +517,103 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertIn("historical/env_files", err.getvalue())
         self.assertIn("sudo chown", err.getvalue())
 
+    def test_upgrade_forces_region_selection_when_existing_region_invalid_for_wireguard(self):
+        env_path = self._seed_existing_env()
+        env_path.write_text(
+            env_path.read_text(encoding="utf-8").replace(
+                "VPN_REGION=AU Sydney\n",
+                "VPN_REGION=Switzerland,Netherlands\n",
+            ),
+            encoding="utf-8",
+        )
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": "", "move_completed": True}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+
+        out = io.StringIO()
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            if args[:3] == ["docker", "ps", "-a"]:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False]),
+            mock.patch(
+                "mediabox.vpn_lib.select_vpn_region", return_value="Switzerland"
+            ) as select_region,
+            mock.patch("builtins.input", return_value=""),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch("mediabox.vpn_lib.configure_pia_wireguard") as configure_wireguard,
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 0)
+        select_region.assert_called_once_with()
+        configure_wireguard.assert_called_once_with(
+            Path("gluetun"), "p1234567", "secretpass", "Switzerland"
+        )
+        self.assertIn("single", out.getvalue().lower())
+        self.assertEqual(mediabox.env_lib.read_env_var(env_path, "VPN_REGION"), "Switzerland")
+
+    def test_upgrade_aborts_before_stopping_containers_when_wireguard_provisioning_fails(self):
+        self._seed_existing_env()
+        docker_calls: list[list[str]] = []
+        err = io.StringIO()
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            docker_calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
+            mock.patch(
+                "mediabox.vpn_lib.configure_pia_wireguard",
+                side_effect=RuntimeError("PIA authentication failed"),
+            ),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 1)
+        self.assertNotIn(["docker", "compose", "stop"], docker_calls)
+        self.assertIn("PIA authentication failed", err.getvalue())
+
 
 class TestChangeVpnMain(unittest.TestCase):
     def setUp(self):
@@ -571,17 +668,113 @@ class TestChangeVpnMain(unittest.TestCase):
             mock.patch.object(
                 change_vpn.vpn_lib,
                 "configure_pia_wireguard",
-                create=True,
                 side_effect=lambda *args: events.append("provision"),
             ) as provision,
         ):
             rc = change_vpn.main()
 
         self.assertEqual(rc, 0)
-        provision.assert_called_once_with(
-            Path("gluetun"), "p1234567", "secretpass", "Switzerland"
-        )
+        provision.assert_called_once_with(Path("gluetun"), "p1234567", "secretpass", "Switzerland")
         self.assertEqual(events, ["provision", "recreate"])
+
+    def test_returns_zero_on_cancelled_region_selection(self):
+        (self.root / ".env").write_text(
+            "PIAUNAME=p1234567\nPIAPASS=secretpass\nVPN_REGION=AU Sydney\n",
+            encoding="utf-8",
+        )
+        for rel in ("gluetun/.env", "gluetun/deluge.env", "gluetun/auth/config.toml"):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("ok\n", encoding="utf-8")
+
+        calls: list[list[str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+            mock.patch("change_vpn.vpn_lib.select_vpn_region", return_value=None),
+            mock.patch.object(change_vpn.vpn_lib, "configure_pia_wireguard") as provision,
+            mock.patch("sys.stdout", io.StringIO()),
+        ):
+            rc = change_vpn.main()
+
+        self.assertEqual(rc, 0)
+        provision.assert_not_called()
+        self.assertEqual(calls, [["docker", "compose", "version"]])
+
+    def test_fails_when_pia_credentials_missing_from_env(self):
+        env_path = self.root / ".env"
+        env_path.write_text("VPN_REGION=AU Sydney\n", encoding="utf-8")
+        for rel in ("gluetun/.env", "gluetun/deluge.env", "gluetun/auth/config.toml"):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("ok\n", encoding="utf-8")
+
+        calls: list[list[str]] = []
+        err = io.StringIO()
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+            mock.patch("change_vpn.vpn_lib.select_vpn_region", return_value="Switzerland"),
+            mock.patch.object(change_vpn.vpn_lib, "configure_pia_wireguard") as provision,
+            mock.patch("sys.stderr", err),
+        ):
+            rc = change_vpn.main()
+
+        self.assertEqual(rc, 1)
+        provision.assert_not_called()
+        self.assertEqual(calls, [["docker", "compose", "version"]])
+        self.assertIn("PIA credentials are missing", err.getvalue())
+        self.assertEqual(env_path.read_text(encoding="utf-8"), "VPN_REGION=AU Sydney\n")
+
+    def test_fails_without_modifying_env_when_wireguard_provisioning_fails(self):
+        env_path = self.root / ".env"
+        original_env = (
+            "PIAUNAME=p1234567\nPIAPASS=secretpass\n"
+            "VPN_REGION=AU Sydney\nVPN_REMOTE=old.privacy.network\n"
+        )
+        env_path.write_text(original_env, encoding="utf-8")
+        for rel in ("gluetun/.env", "gluetun/deluge.env", "gluetun/auth/config.toml"):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("ok\n", encoding="utf-8")
+
+        calls: list[list[str]] = []
+        err = io.StringIO()
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+            mock.patch("change_vpn.vpn_lib.select_vpn_region", return_value="Switzerland"),
+            mock.patch.object(
+                change_vpn.vpn_lib,
+                "configure_pia_wireguard",
+                side_effect=RuntimeError("endpoint unreachable"),
+            ),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = change_vpn.main()
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [["docker", "compose", "version"]])
+        self.assertIn("endpoint unreachable", err.getvalue())
+        self.assertEqual(env_path.read_text(encoding="utf-8"), original_env)
 
     def test_updates_env_removes_vpn_remote_and_recreates_vpn_services(self):
         env_path = self.root / ".env"
@@ -630,6 +823,7 @@ class TestChangeVpnMain(unittest.TestCase):
         self.assertIn("VPN_REGION=Switzerland", content)
         self.assertNotIn("VPN_REMOTE=", content)
         self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

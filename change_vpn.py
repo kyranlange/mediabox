@@ -60,9 +60,7 @@ def main() -> int:
         print("PIA credentials are missing from .env; run ./mediabox.py first.", file=sys.stderr)
         return 1
     try:
-        vpn_lib.configure_pia_wireguard(
-            Path("gluetun"), pia_username, pia_password, region
-        )
+        vpn_lib.configure_pia_wireguard(Path("gluetun"), pia_username, pia_password, region)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"Could not configure PIA WireGuard: {exc}", file=sys.stderr)
         return 1
