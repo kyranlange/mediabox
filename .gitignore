@@ -45,6 +45,10 @@ plex-meta-manager/logs
 plex-meta-manager/config.cache
 plex-meta-manager/*_missing.yml
 plex-meta-manager/*_report.yml
+plex-meta-manager/anidb_cache/*
+plex-meta-manager/.source-integrity/
+plex-meta-manager/config.cache*
+plex-meta-manager/UUID
 speedtest
 speedtest-vpn
 homer
