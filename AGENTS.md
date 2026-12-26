@@ -17,8 +17,11 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
 - **Name who acts and what a phrase refers to.** Write `mediabox.py` overwrites
   `homepage/services.yaml`, not "the file is overwritten"; name the script or service, not "it",
   wherever more than one thing could be meant.
-- Comment non-obvious script blocks and Compose or YAML settings, noting dependencies, assumptions,
-  and side-effects (for example, why a service needs a Linux capability or `network_mode: host`).
+- **Comment Python idiomatically and briefly**: give every module and public function a concise
+  PEP 257 docstring, and add short inline `#` comments on non-obvious blocks (and non-obvious
+  Compose or YAML settings) noting why, dependencies, assumptions, and side-effects (for example,
+  security invariants, file-permission constraints, or why a service needs `cap_add` or
+  `network_mode: host`). Never restate obvious syntax.
 - **Do not install any executables** (binaries, CLIs, packages, or other runnable tools), and never
   download them to do so. Give the user copy-pasteable installation instructions; prefer running
   tooling inside a container. `mediabox.py` must never install or update Docker Engine or Docker

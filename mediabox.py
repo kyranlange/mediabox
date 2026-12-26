@@ -34,6 +34,7 @@ ENV_HEADER = """\
 ###  -----------------------------------------------
 ###"""
 
+# Pre-create bind-mounted directories as the operator so Docker does not create them as root:root.
 SERVICE_DIRS: tuple[str, ...] = (
     "audiobookshelf/metadata",
     "delugevpn/config",
@@ -153,6 +154,7 @@ def _write_mediabox_env(
 
 
 def _archive_legacy_backups() -> None:
+    """Move timestamped .env backups from legacy repo-root/historical locations into env_files/."""
     dest = Path("historical/env_files")
     dest.mkdir(parents=True, exist_ok=True)
     for pattern in ("20*.env", "historical/20*.env"):
@@ -332,8 +334,10 @@ def _configure_post_launch(
         )
         return 1
 
+    # Stop deluge before editing core.conf/auth because deluged overwrites them on exit.
     _docker_service_cmd("stop", "deluge")
     try:
+        # Remove Deluge's stale backup file so it cannot shadow patched core.conf.
         Path("delugevpn/config/core.conf~").unlink(missing_ok=True)
         try:
             deluge_res = migrate.patch_deluge_core_conf(core_conf, is_upgrade=is_upgrade)
@@ -373,6 +377,7 @@ def _configure_post_launch(
         )
         return 1
 
+    # Stop jackett before editing ServerConfig.json so it does not overwrite our change on exit.
     _docker_service_cmd("stop", "jackett")
     try:
         migrate.patch_jackett_flaresolverr_url(jackett_conf, locip)
@@ -676,6 +681,8 @@ def main() -> int:
         locip, prefs_path=plex_lib.PLEX_PREFS_RELPATH
     )
 
+    # Track stopped state so an exception or Ctrl-C after `docker compose stop`
+    # prints the exact command to bring the stack back up.
     stack_stopped = False
     try:
         if is_upgrade:

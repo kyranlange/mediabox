@@ -54,6 +54,8 @@ def ensure_gluetun_env(gluetun_dir: Path = Path("gluetun")) -> None:
         if target.is_symlink() or (target.exists() and not target.is_file()):
             raise RuntimeError(f"{target} exists and is not a regular file.")
 
+    # All three files share generated credentials (deluge.env and auth/config.toml share
+    # ctrl_pass); fail on partial state rather than silently desyncing auth.
     existing_count = sum(1 for target in targets if target.is_file())
     if existing_count == len(targets):
         os.chmod(auth_dir, 0o700)
@@ -78,6 +80,7 @@ def ensure_gluetun_env(gluetun_dir: Path = Path("gluetun")) -> None:
     deluge_content = (
         f"GLUETUN_CONTROL_SERVER_USERNAME=gluetun\nGLUETUN_CONTROL_SERVER_PASSWORD={ctrl_pass}\n"
     )
+    # Minimal read-only routes required by binhex/arch-deluge's Gluetun port-forwarding hook.
     toml_content = (
         "[[roles]]\n"
         'name = "deluge-portforward"\n'

@@ -117,6 +117,7 @@ def patch_deluge_core_conf(path: Path, is_upgrade: bool) -> dict[str, bool]:
     pinned in listen_interface by binhex/arch-delugevpn (preserving 'tun0' or
     ''), and preserves existing move_completed on upgrades.
     """
+    # Deluge 2.x stores a metadata header object followed by the settings object.
     objs = _parse_concatenated_json(path.read_text(encoding="utf-8"))
     config = objs[-1]
     config["allow_remote"] = True
@@ -124,6 +125,8 @@ def patch_deluge_core_conf(path: Path, is_upgrade: bool) -> dict[str, bool]:
     if not is_upgrade:
         config["move_completed"] = True
 
+    # Legacy binhex/arch-delugevpn pinned the ephemeral VPN tunnel IP here, which
+    # prevents Deluge from binding inside Gluetun's shared network namespace.
     cleared_listen_interface = False
     listen_iface = config.get("listen_interface")
     if isinstance(listen_iface, str) and listen_iface.strip() and _is_ip_literal(listen_iface):
@@ -162,6 +165,7 @@ def ensure_deluge_auth_entry(auth_path: Path, username: str, password: str) -> b
         if stripped.split(":", 1)[0] == username:
             return False
 
+    # Auth level 10 grants administrator RPC access for external clients (*arr, etc.).
     prefix = "\n" if existing and not existing.endswith("\n") else ""
     with auth_path.open("a", encoding="utf-8") as handle:
         handle.write(f"{prefix}{username}:{password}:10\n")
@@ -410,6 +414,7 @@ def ensure_kometa_config(
         raise RuntimeError(f"Missing Kometa config template: {template}")
 
     content = template.read_text(encoding="utf-8")
+    # Substitute plex_url before generic locip replacement so *.plex.direct URLs stay intact.
     if plex_url:
         content = content.replace("http://locip:32400", plex_url)
     if locip:

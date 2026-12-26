@@ -28,6 +28,8 @@ def format_plex_direct_url(locip: str, cert_hash: str, port: int = 32400) -> str
 
 def extract_plex_cert_hash_from_der(der_bytes: bytes) -> str | None:
     """Extract the <hash> from a *.plex.direct SAN/CN inside X.509 DER bytes."""
+    # Stdlib ssl leaves getpeercert() empty under CERT_NONE, so scan raw DER for
+    # the ASCII wildcard domain presented by Plex's *.plex.direct certificate.
     match = _DER_PLEX_DIRECT_RE.search(der_bytes)
     if match is None:
         return None
@@ -91,6 +93,7 @@ def discover_plex_url(
 
 
 def _write_existing_regular_file(path: Path, content: str) -> None:
+    """Overwrite an existing regular file in place (no symlink follow) to preserve ownership."""
     flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -120,6 +123,8 @@ def patch_tautulli_plex_ssl(config_path: Path, plex_url: str) -> bool:
         "pms_url": f'"{plex_url}"',
     }
 
+    # Edit [PMS] line-by-line rather than via configparser so Tautulli's ConfigObj
+    # quoting, comments, and unrelated sections stay intact.
     original = config_path.read_text(encoding="utf-8")
     lines = original.splitlines(keepends=True)
     out: list[str] = []

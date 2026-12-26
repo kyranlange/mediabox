@@ -37,6 +37,8 @@ MANAGED_ENV_KEYS: tuple[str, ...] = (
     "APP_KEY",
 )
 
+# Dropped automatically on upgrade by collect_extra_env_lines instead of being
+# preserved as user-defined custom variables.
 DEPRECATED_ENV_KEYS: tuple[str, ...] = ("VPN_REMOTE", "LOCALUSER", "PWD", "PMSTAG")
 
 _CHARS_REQUIRING_QUOTES = set("#$'\"\\`")
@@ -105,6 +107,8 @@ def format_env_line(key: str, value: str) -> str:
     if not needs_quotes:
         return f"{key}={value}"
 
+    # Avoid single quotes when backslashes are present; Compose dotenv handles
+    # trailing/escaped backslashes more reliably in double-quoted strings.
     if "'" not in value and "\\" not in value:
         return f"{key}='{value}'"
 
@@ -114,11 +118,12 @@ def format_env_line(key: str, value: str) -> str:
 
 def write_env_lines(env_path: Path, lines: list[str]) -> None:
     """Replace env_path atomically with mode 0600."""
+    # mkstemp creates the temp file with mode 0600 so secrets are never briefly world-readable.
     fd, tmp_name = tempfile.mkstemp(prefix=".env.tmp.", dir=env_path.parent)
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            fd = -1
+            fd = -1  # Ownership transferred to handle; prevents double-close in except.
             if lines:
                 handle.write("\n".join(lines) + "\n")
         os.chmod(tmp_path, 0o600)

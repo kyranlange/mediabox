@@ -173,6 +173,7 @@ def _write_regular_file(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     try:
+        # Mode 0o666 respects process umask so Homepage (mediabox) can read rendered YAML.
         fd = os.open(path, flags, 0o666)
     except OSError as exc:
         raise RuntimeError(f"Refusing to write non-regular file {path}: {exc}") from exc
@@ -250,6 +251,7 @@ def sync_homepage_file(
         return "merged"
 
     # git merge-file returns 1..127 for conflict count; <0 or >127 indicates an error.
+    # Leave live target and .base/ untouched on conflict so the next run can retry.
     if 1 <= proc.returncode <= 127:
         _write_regular_file(new_path, rendered)
         return "conflict"

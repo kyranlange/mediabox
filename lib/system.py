@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TextIO
 
 _UNSET = object()
+# Virtual/container interfaces skipped when falling back to global interface scanning.
 _IGNORED_IFACE_PREFIXES = ("lo", "docker", "br-", "veth", "virbr", "cni", "podman")
 
 
@@ -31,6 +32,7 @@ def write_secret_file(path: Path, content: str, mode: int = 0o600) -> None:
 
     fd = os.open(path, flags, mode)
     try:
+        # Enforce exact permissions regardless of process umask or pre-existing mode.
         os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = -1
@@ -69,6 +71,7 @@ def detect_primary_ipv4_and_cidr() -> tuple[str, str]:
     dev: str | None = None
     prefsrc: str | None = None
 
+    # Kernel routing lookup (sends no packets) to identify the primary LAN NIC and source IP.
     route_proc = subprocess.run(
         ["ip", "-j", "-4", "route", "get", "1.1.1.1"],
         capture_output=True,
@@ -129,6 +132,7 @@ def detect_timezone(
     Checks `timedatectl` first, then `/etc/localtime` symlink into `zoneinfo/`,
     then falls back to `/etc/timezone`.
     """
+    # Prefer timedatectl and /etc/localtime because Ubuntu 24.04+ no longer ships /etc/timezone.
     if timedatectl_output is _UNSET:
         try:
             proc = subprocess.run(
