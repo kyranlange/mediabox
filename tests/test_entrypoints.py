@@ -341,6 +341,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "mediabox.plex_lib.discover_plex_url",
                 return_value=("http://192.168.1.50:32400", False),
             ),
+            mock.patch("mediabox.vpn_lib.configure_pia_wireguard") as configure_wireguard,
             mock.patch("mediabox.subprocess.run", side_effect=fake_run),
             mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
             mock.patch("sys.stdout", io.StringIO()),
@@ -349,6 +350,9 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             rc = mediabox.main()
 
         self.assertEqual(rc, 0)
+        configure_wireguard.assert_called_once_with(
+            Path("gluetun"), "p1234567", "secretpass", "AU Sydney"
+        )
         # Verify stop happens before retire and up happens after retire
         stop_idx = docker_calls.index(["docker", "compose", "stop"])
         retire_stop_idx = docker_calls.index(["docker", "stop", "delugevpn"])
@@ -413,6 +417,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "mediabox.plex_lib.discover_plex_url",
                 return_value=("http://192.168.1.50:32400", False),
             ),
+            mock.patch("mediabox.vpn_lib.configure_pia_wireguard") as configure_wireguard,
             mock.patch("mediabox.subprocess.run", side_effect=fake_run),
             mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
             mock.patch("sys.stdout", io.StringIO()),
@@ -421,6 +426,9 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             rc = mediabox.main()
 
         self.assertEqual(rc, 0)
+        configure_wireguard.assert_called_once_with(
+            Path("gluetun"), "p1234567", "piapass", "AU Sydney"
+        )
         env_path = self.root / ".env"
         env_text = env_path.read_text(encoding="utf-8")
         for dropped in ("LOCALUSER=", "PWD=", "PMSTAG="):
@@ -458,6 +466,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "mediabox.plex_lib.discover_plex_url",
                 return_value=("http://192.168.1.50:32400", False),
             ),
+            mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
             mock.patch("mediabox.subprocess.run", side_effect=fake_run),
             mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
             mock.patch("sys.stdout", io.StringIO()),
@@ -534,10 +543,52 @@ class TestChangeVpnMain(unittest.TestCase):
         ):
             self.assertEqual(change_vpn.main(), 1)
 
+    def test_provisions_wireguard_for_selected_region_before_recreate(self):
+        env_path = self.root / ".env"
+        env_path.write_text(
+            "PIAUNAME=p1234567\nPIAPASS=secretpass\nVPN_REGION=AU Sydney\n",
+            encoding="utf-8",
+        )
+        for rel in ("gluetun/.env", "gluetun/deluge.env", "gluetun/auth/config.toml"):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("ok\n", encoding="utf-8")
+
+        events: list[str] = []
+        calls: list[list[str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args[:4] == ["docker", "compose", "up", "-d"]:
+                events.append("recreate")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+            mock.patch("change_vpn.vpn_lib.select_vpn_region", return_value="Switzerland"),
+            mock.patch.object(
+                change_vpn.vpn_lib,
+                "configure_pia_wireguard",
+                create=True,
+                side_effect=lambda *args: events.append("provision"),
+            ) as provision,
+        ):
+            rc = change_vpn.main()
+
+        self.assertEqual(rc, 0)
+        provision.assert_called_once_with(
+            Path("gluetun"), "p1234567", "secretpass", "Switzerland"
+        )
+        self.assertEqual(events, ["provision", "recreate"])
+
     def test_updates_env_removes_vpn_remote_and_recreates_vpn_services(self):
         env_path = self.root / ".env"
         env_path.write_text(
-            "VPN_REGION=AU Sydney\nVPN_REMOTE=old.privacy.network\n", encoding="utf-8"
+            "PIAUNAME=p1234567\nPIAPASS=secretpass\n"
+            "VPN_REGION=AU Sydney\nVPN_REMOTE=old.privacy.network\n",
+            encoding="utf-8",
         )
         os.chmod(env_path, 0o644)
         for rel in ("gluetun/.env", "gluetun/deluge.env", "gluetun/auth/config.toml"):
@@ -556,6 +607,7 @@ class TestChangeVpnMain(unittest.TestCase):
             mock.patch("change_vpn.os.geteuid", return_value=1000),
             mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
             mock.patch("change_vpn.vpn_lib.select_vpn_region", return_value="Switzerland"),
+            mock.patch.object(change_vpn.vpn_lib, "configure_pia_wireguard"),
         ):
             rc = change_vpn.main()
 
@@ -578,7 +630,6 @@ class TestChangeVpnMain(unittest.TestCase):
         self.assertIn("VPN_REGION=Switzerland", content)
         self.assertNotIn("VPN_REMOTE=", content)
         self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,10 +47,11 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
     inside its container, so `./.env:ro` stays readable). `plex-meta-manager/config.yml` is
     created group `mediabox` `chmod 640` (falling back to `0644` with a warning if the operator is
     not in group `mediabox`).
-  - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through `gluetun`
-    (`network_mode: "service:gluetun"`, `PORT_FORWARD_ONLY=true`, `VPN_PORT_FORWARDING=on`), with
-    Gluetun's control server bound to `127.0.0.1:8000` and scoped to read-only routes in
-    `gluetun/auth/config.toml`; `speedtest-vpn` also shares Gluetun's network namespace.
+  - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through Gluetun's custom PIA
+    WireGuard tunnel (`network_mode: "service:gluetun"`, `VPN_PORT_FORWARDING=on`,
+    `VPN_PORT_FORWARDING_PROVIDER=private internet access`). Keep its generated private key in
+    `gluetun/.env` (`chmod 600`), and keep the control server bound to `127.0.0.1:8000` with
+    read-only routes in `gluetun/auth/config.toml`; `speedtest-vpn` also shares Gluetun's namespace.
 - **Keep `AGENTS.md` up to date** with what an agent would get wrong without it. **Do not describe
   how a feature works here.**
 

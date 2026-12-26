@@ -665,7 +665,9 @@ def main() -> int:
         return 1
 
     # Verify write access to repo root and backup dir BEFORE stopping containers.
-    unwritable = _find_unwritable_paths((Path("."), Path("historical/env_files")))
+    unwritable = _find_unwritable_paths(
+        (Path("."), Path("historical/env_files"), Path("gluetun"))
+    )
     if unwritable:
         listed = ", ".join(str(p) for p in unwritable)
         chown_targets = " ".join(str(p) for p in unwritable)
@@ -675,6 +677,17 @@ def main() -> int:
             f'  sudo chown -R "$USER":"$USER" {chown_targets}',
             file=sys.stderr,
         )
+        return 1
+
+    try:
+        if change_pia or change_vpn or not vpn_lib.pia_wireguard_config_matches(
+            Path("gluetun"), vpnregion
+        ):
+            vpn_lib.configure_pia_wireguard(
+                Path("gluetun"), piauname, piapass, vpnregion
+            )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Could not configure PIA WireGuard: {exc}", file=sys.stderr)
         return 1
 
     # Probe Plex's *.plex.direct TLS certificate while Plex is still running on upgrades.

@@ -121,7 +121,7 @@ services:
             - wud.watch=true
             - wud.trigger.exclude=dockercompose.local
         cap_add:
-            # Gluetun runs as root to manage the OpenVPN TUN interface and
+            # Gluetun runs as root to manage the WireGuard tunnel and
             # iptables kill-switch, and uses PUID/PGID for /gluetun file ownership.
             - NET_ADMIN
         devices:
@@ -138,16 +138,12 @@ services:
             - '${IP_ADDRESS}:8090:8090'
             - '${IP_ADDRESS}:8766:80'
         environment:
-            - VPN_SERVICE_PROVIDER=private internet access
-            - VPN_TYPE=openvpn
-            - OPENVPN_USER=${PIAUNAME}
-            - OPENVPN_PASSWORD=${PIAPASS}
-            - SERVER_REGIONS=${VPN_REGION}
-            - PORT_FORWARD_ONLY=true
+            - VPN_SERVICE_PROVIDER=custom
+            - VPN_TYPE=wireguard
             - VPN_PORT_FORWARDING=on
-            # Refresh ./gluetun/servers.json every 15 days (Gluetun's recommended
-            # minimum) so PIA server-name/cert rotations do not break port forwarding.
-            - UPDATER_PERIOD=360h
+            - VPN_PORT_FORWARDING_PROVIDER=private internet access
+            - VPN_PORT_FORWARDING_USERNAME=${PIAUNAME}
+            - VPN_PORT_FORWARDING_PASSWORD=${PIAPASS}
             - FIREWALL_OUTBOUND_SUBNETS=${CIDR_ADDRESS}
             - FIREWALL_INPUT_PORTS=8112,8118,58846,8080,8090,8766
             # Control server stays loopback-only inside the shared VPN namespace,

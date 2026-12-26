@@ -54,6 +54,19 @@ def main() -> int:
         print("VPN region change cancelled.")
         return 0
 
+    pia_username = env_lib.read_env_var(env_path, "PIAUNAME")
+    pia_password = env_lib.read_env_var(env_path, "PIAPASS")
+    if not pia_username or not pia_password:
+        print("PIA credentials are missing from .env; run ./mediabox.py first.", file=sys.stderr)
+        return 1
+    try:
+        vpn_lib.configure_pia_wireguard(
+            Path("gluetun"), pia_username, pia_password, region
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Could not configure PIA WireGuard: {exc}", file=sys.stderr)
+        return 1
+
     env_lib.set_env_var(env_path, "VPN_REGION", region)
     env_lib.remove_env_var(env_path, "VPN_REMOTE")
 

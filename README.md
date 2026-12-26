@@ -35,6 +35,7 @@ Components include:
 *   [VPN account from Private Internet Access](https://www.privateinternetaccess.com/) (see the [Gluetun wiki](https://github.com/qdm12/gluetun-wiki) if you want to use a different VPN provider)
 *   [Git](https://git-scm.com/)
 *   [Python 3](https://www.python.org/) (standard library only; included with Ubuntu Server 24.04+)
+*   OpenSSL command (used to generate PIA WireGuard keys)
 *   [Docker Engine](https://docs.docker.com/engine/install/ubuntu/)
 *   [Docker Compose plugin](https://docs.docker.com/compose/install/linux/)
 
@@ -50,7 +51,7 @@ Install Git, curl, and Python 3 (if not already present), then verify the Compos
 
 ```bash
 sudo apt update
-sudo apt install curl git python3
+sudo apt install curl git openssl python3
 docker compose version
 ```
 
@@ -115,12 +116,12 @@ Homepage widget API keys, passwords, and `HOMEPAGE_VAR_PLEX_URL` are stored in `
 
 ### VPN (Gluetun)
 
-All `deluge` and `sabnzbd` traffic routes exclusively through the `gluetun` VPN container, so downloads stop rather than leaking if the VPN drops.
+All `deluge` and `sabnzbd` traffic routes exclusively through Gluetun's PIA WireGuard tunnel, so downloads stop rather than leaking if the VPN drops. `mediabox.py` registers a region-specific WireGuard key with PIA and stores the private key and endpoint in `gluetun/.env` (`chmod 600`, gitignored); OpenSSL generates the key.
 
 - **Speed comparison**: the direct and Gluetun-routed Speedtest Tracker dashboards are available at `http://<IP_ADDRESS>:8765` and `http://<IP_ADDRESS>:8766`. Direct tests run hourly at :00 and VPN tests hourly at :30. Tests consume bandwidth; this measures general network throughput, not the speed of a particular Usenet server.
 - **Port forwarding**: Gluetun requests a PIA forwarded port automatically and `deluge` syncs to it with no manual port setup.
 - **HTTP proxy**: An authenticated VPN HTTP proxy is available at `http://<IP_ADDRESS>:8118` (generated credentials are stored in `gluetun/.env`).
-- **Changing regions**: Run `./change_vpn.sh` (or `./change_vpn.py`) to pick another PIA port-forwarding region and recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together.
+- **Changing regions**: Run `./change_vpn.sh` (or `./change_vpn.py`) to provision WireGuard for one PIA port-forwarding region, update the region, and recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together.
 - **Updating or restarting Gluetun**: Because `deluge`, `sabnzbd`, and `speedtest-vpn` share Gluetun's network stack, WUD watches `gluetun` for updates but skips auto-recreating it. Whenever you update or restart `gluetun`, recreate all four together:
 
   ```bash
