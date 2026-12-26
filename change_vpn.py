@@ -57,10 +57,20 @@ def main() -> int:
     env_lib.set_env_var(env_path, "VPN_REGION", region)
     env_lib.remove_env_var(env_path, "VPN_REMOTE")
 
-    # Recreate gluetun together with deluge and sabnzbd so both downloaders attach
-    # to gluetun's new network namespace with the updated VPN_REGION.
+    # Recreate every Gluetun namespace consumer so downloaders and the tracker
+    # attach to the new VPN_REGION.
     result = subprocess.run(
-        ["docker", "compose", "up", "-d", "--force-recreate", "gluetun", "deluge", "sabnzbd"],
+        [
+            "docker",
+            "compose",
+            "up",
+            "-d",
+            "--force-recreate",
+            "gluetun",
+            "deluge",
+            "sabnzbd",
+            "speedtest-vpn",
+        ],
         check=False,
     )
     return result.returncode

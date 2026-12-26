@@ -562,7 +562,17 @@ class TestChangeVpnMain(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(
             calls[-1],
-            ["docker", "compose", "up", "-d", "--force-recreate", "gluetun", "deluge", "sabnzbd"],
+            [
+                "docker",
+                "compose",
+                "up",
+                "-d",
+                "--force-recreate",
+                "gluetun",
+                "deluge",
+                "sabnzbd",
+                "speedtest-vpn",
+            ],
         )
         content = env_path.read_text(encoding="utf-8")
         self.assertIn("VPN_REGION=Switzerland", content)

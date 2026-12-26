@@ -50,7 +50,7 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through `gluetun`
     (`network_mode: "service:gluetun"`, `PORT_FORWARD_ONLY=true`, `VPN_PORT_FORWARDING=on`), with
     Gluetun's control server bound to `127.0.0.1:8000` and scoped to read-only routes in
-    `gluetun/auth/config.toml`.
+    `gluetun/auth/config.toml`; `speedtest-vpn` also shares Gluetun's network namespace.
 - **Keep `AGENTS.md` up to date** with what an agent would get wrong without it. **Do not describe
   how a feature works here.**
 
@@ -71,8 +71,9 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
 - **Use `docker compose` (v2 plugin)**, never legacy `docker-compose`.
 - **Check cross-service side-effects before editing**: `jellyfin` is intentionally commented out
   in `docker-compose.yml`; `gluetun` is excluded from WUD auto-recreate
-  (`wud.trigger.exclude=dockercompose.local`) so `deluge` and `sabnzbd` are not orphaned on a dead
-  network namespace; `deluge` and `sabnzbd` intentionally keep `./delugevpn/config` and
+  (`wud.trigger.exclude=dockercompose.local`) so `deluge`, `sabnzbd`, and `speedtest-vpn` are not
+  orphaned on a dead network namespace; recreate all four together after Gluetun changes;
+  `deluge` and `sabnzbd` intentionally keep `./delugevpn/config` and
   `./sabnzbdvpn/config` host paths for zero-migration upgrades; `wud` mounts `./docker-compose.yml`
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
   is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`), with
@@ -107,7 +108,7 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   agent the user starts; never run a review yourself.** A review is costly, so **advise one by
   risk, naming the commits to review**:
   - **Always:** Docker socket mounts, Linux capabilities (`cap_add`), host networking or PID
-    namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `lib/vpn.py`), credential
+    namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `speedtest-vpn`, `lib/vpn.py`), credential
     handling (`.env`, `homepage/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
     `gluetun/auth/config.toml`), destructive or state-migrating changes in
     `mediabox.py`/`change_vpn.py`, or a new container image or tool.

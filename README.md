@@ -120,11 +120,11 @@ All `deluge` and `sabnzbd` traffic routes exclusively through the `gluetun` VPN 
 - **Speed comparison**: the direct and Gluetun-routed Speedtest Tracker dashboards are available at `http://<IP_ADDRESS>:8765` and `http://<IP_ADDRESS>:8766`. Direct tests run hourly at :00 and VPN tests hourly at :30. Tests consume bandwidth; this measures general network throughput, not the speed of a particular Usenet server.
 - **Port forwarding**: Gluetun requests a PIA forwarded port automatically and `deluge` syncs to it with no manual port setup.
 - **HTTP proxy**: An authenticated VPN HTTP proxy is available at `http://<IP_ADDRESS>:8118` (generated credentials are stored in `gluetun/.env`).
-- **Changing regions**: Run `./change_vpn.sh` (or `./change_vpn.py`) to pick another PIA port-forwarding region and recreate `gluetun`, `deluge`, and `sabnzbd` together.
-- **Updating or restarting Gluetun**: Because `deluge` and `sabnzbd` share Gluetun's network stack, WUD watches `gluetun` for updates but skips auto-recreating it. Whenever you update or restart `gluetun`, recreate all three together so the downloaders stay connected:
+- **Changing regions**: Run `./change_vpn.sh` (or `./change_vpn.py`) to pick another PIA port-forwarding region and recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together.
+- **Updating or restarting Gluetun**: Because `deluge`, `sabnzbd`, and `speedtest-vpn` share Gluetun's network stack, WUD watches `gluetun` for updates but skips auto-recreating it. Whenever you update or restart `gluetun`, recreate all four together:
 
   ```bash
-  docker compose pull gluetun && docker compose up -d --force-recreate gluetun deluge sabnzbd
+  docker compose pull gluetun && docker compose up -d --force-recreate gluetun deluge sabnzbd speedtest-vpn
   ```
 
 ### WUD
