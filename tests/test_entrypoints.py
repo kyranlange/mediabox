@@ -824,6 +824,183 @@ class TestChangeVpnMain(unittest.TestCase):
         self.assertNotIn("VPN_REMOTE=", content)
         self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
 
+    def _seed_change_vpn_state(self, env_text: str) -> Path:
+        env_path = self.root / ".env"
+        env_path.write_text(env_text, encoding="utf-8")
+        for rel in ("gluetun/.env", "gluetun/deluge.env", "gluetun/auth/config.toml"):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("ok\n", encoding="utf-8")
+        return env_path
+
+    def test_refresh_mode_reprovisions_current_region_without_prompting(self):
+        env_path = self._seed_change_vpn_state(
+            "PIAUNAME=p1234567\nPIAPASS=secretpass\n"
+            "VPN_REGION=AU Sydney\nVPN_REMOTE=old.privacy.network\n"
+        )
+        calls: list[list[str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+            mock.patch(
+                "change_vpn.vpn_lib.select_vpn_region",
+                side_effect=AssertionError("must not prompt in --refresh mode"),
+            ),
+            mock.patch.object(change_vpn.vpn_lib, "configure_pia_wireguard") as provision,
+            mock.patch("sys.stdout", io.StringIO()),
+        ):
+            rc = change_vpn.main(["--refresh"])
+
+        self.assertEqual(rc, 0)
+        provision.assert_called_once_with(Path("gluetun"), "p1234567", "secretpass", "AU Sydney")
+        self.assertEqual(
+            calls[-1],
+            [
+                "docker",
+                "compose",
+                "up",
+                "-d",
+                "--force-recreate",
+                "gluetun",
+                "deluge",
+                "sabnzbd",
+                "speedtest-vpn",
+            ],
+        )
+        self.assertNotIn("VPN_REMOTE=", env_path.read_text(encoding="utf-8"))
+
+    def test_refresh_mode_fails_on_missing_or_invalid_vpn_region(self):
+        for env_text in (
+            "PIAUNAME=p1234567\nPIAPASS=secretpass\n",
+            "PIAUNAME=p1234567\nPIAPASS=secretpass\nVPN_REGION=Switzerland,Netherlands\n",
+        ):
+            self._seed_change_vpn_state(env_text)
+            calls: list[list[str]] = []
+            err = io.StringIO()
+
+            def fake_run(
+                args: list[str], _calls: list[list[str]] = calls, **_kwargs
+            ) -> subprocess.CompletedProcess[str]:
+                _calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+                mock.patch("change_vpn.os.geteuid", return_value=1000),
+                mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+                mock.patch.object(change_vpn.vpn_lib, "configure_pia_wireguard") as provision,
+                mock.patch("sys.stderr", err),
+            ):
+                rc = change_vpn.main(["--refresh"])
+
+            self.assertEqual(rc, 1)
+            provision.assert_not_called()
+            self.assertEqual(calls, [["docker", "compose", "version"]])
+            self.assertIn("VPN_REGION", err.getvalue())
+
+    def test_if_unhealthy_skips_when_gluetun_healthy_starting_or_stopped(self):
+        self._seed_change_vpn_state("PIAUNAME=p1234567\nPIAPASS=secretpass\nVPN_REGION=AU Sydney\n")
+        cases = [
+            subprocess.CompletedProcess(["docker"], 0, stdout="running:healthy\n", stderr=""),
+            subprocess.CompletedProcess(["docker"], 0, stdout="running:starting\n", stderr=""),
+            subprocess.CompletedProcess(["docker"], 0, stdout="exited:unhealthy\n", stderr=""),
+            subprocess.CompletedProcess(
+                ["docker"], 1, stdout="", stderr="Error: No such object: gluetun\n"
+            ),
+        ]
+        for inspect_result in cases:
+            calls: list[list[str]] = []
+
+            def fake_run(
+                args: list[str],
+                _res=inspect_result,
+                _calls: list[list[str]] = calls,
+                **_kwargs,
+            ) -> subprocess.CompletedProcess[str]:
+                _calls.append(args)
+                if args[:2] == ["docker", "inspect"]:
+                    return _res
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+                mock.patch("change_vpn.os.geteuid", return_value=1000),
+                mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+                mock.patch.object(change_vpn.vpn_lib, "configure_pia_wireguard") as provision,
+                mock.patch("sys.stdout", io.StringIO()),
+            ):
+                rc = change_vpn.main(["--if-unhealthy"])
+
+            self.assertEqual(rc, 0)
+            provision.assert_not_called()
+            self.assertFalse(any(c[:3] == ["docker", "compose", "up"] for c in calls))
+
+    def test_if_unhealthy_refreshes_when_gluetun_running_unhealthy(self):
+        self._seed_change_vpn_state("PIAUNAME=p1234567\nPIAPASS=secretpass\nVPN_REGION=AU Sydney\n")
+        calls: list[list[str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args[:2] == ["docker", "inspect"]:
+                return subprocess.CompletedProcess(args, 0, stdout="running:unhealthy\n", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+            mock.patch.object(change_vpn.vpn_lib, "configure_pia_wireguard") as provision,
+            mock.patch("sys.stdout", io.StringIO()),
+        ):
+            rc = change_vpn.main(["--if-unhealthy"])
+
+        self.assertEqual(rc, 0)
+        provision.assert_called_once_with(Path("gluetun"), "p1234567", "secretpass", "AU Sydney")
+        self.assertEqual(
+            calls[-1],
+            [
+                "docker",
+                "compose",
+                "up",
+                "-d",
+                "--force-recreate",
+                "gluetun",
+                "deluge",
+                "sabnzbd",
+                "speedtest-vpn",
+            ],
+        )
+
+    def test_if_unhealthy_returns_error_on_docker_daemon_failure(self):
+        self._seed_change_vpn_state("PIAUNAME=p1234567\nPIAPASS=secretpass\nVPN_REGION=AU Sydney\n")
+        err = io.StringIO()
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ["docker", "inspect"]:
+                return subprocess.CompletedProcess(
+                    args, 1, stdout="", stderr="Cannot connect to the Docker daemon\n"
+                )
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(change_vpn, "REPO_ROOT", self.root),
+            mock.patch("change_vpn.os.geteuid", return_value=1000),
+            mock.patch("change_vpn.subprocess.run", side_effect=fake_run),
+            mock.patch.object(change_vpn.vpn_lib, "configure_pia_wireguard") as provision,
+            mock.patch("sys.stderr", err),
+        ):
+            rc = change_vpn.main(["--if-unhealthy"])
+
+        self.assertEqual(rc, 1)
+        provision.assert_not_called()
+        self.assertIn("Docker daemon", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

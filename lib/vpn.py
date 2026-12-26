@@ -37,6 +37,7 @@ PIA_WIREGUARD_ENV_KEYS = (
     "WIREGUARD_ADDRESSES",
 )
 _PIA_WG_REGION_MARKER = "# PIA_WG_REGION="
+MAX_REGISTRATION_ATTEMPTS = 5
 
 # Curated Gluetun PIA SERVER_REGIONS verified with port_forward=true via
 # `qmcgaw/gluetun format-servers -private-internet-access -format json`.
@@ -177,11 +178,11 @@ def _fetch_pia_server_list() -> dict[str, object]:
     return server_list
 
 
-def _select_pia_wireguard_server(
+def _select_pia_wireguard_servers(
     server_list: dict[str, object],
     region: str,
-) -> dict[str, str]:
-    """Select a PIA WireGuard endpoint with the same name as a PF-capable OpenVPN server."""
+) -> list[dict[str, str]]:
+    """Return PIA WireGuard endpoints sharing a name with a PF-capable OpenVPN server."""
     regions = server_list.get("regions")
     if not isinstance(regions, list):
         raise RuntimeError("PIA returned an invalid VPN server list.")
@@ -208,6 +209,7 @@ def _select_pia_wireguard_server(
         for item in openvpn_servers
         if isinstance(item, dict) and isinstance(item.get("cn"), str)
     }
+    candidates: list[dict[str, str]] = []
     for item in wireguard_servers:
         if not isinstance(item, dict):
             continue
@@ -221,11 +223,21 @@ def _select_pia_wireguard_server(
             ip = ipaddress.IPv4Address(address)
         except ipaddress.AddressValueError:
             continue
-        return {"ip": str(ip), "cn": hostname}
+        candidates.append({"ip": str(ip), "cn": hostname})
 
-    raise RuntimeError(
-        f"PIA has no matching WireGuard and port-forward-capable server in {region!r}."
-    )
+    if not candidates:
+        raise RuntimeError(
+            f"PIA has no matching WireGuard and port-forward-capable server in {region!r}."
+        )
+    return candidates
+
+
+def _select_pia_wireguard_server(
+    server_list: dict[str, object],
+    region: str,
+) -> dict[str, str]:
+    """Select the first PIA WireGuard endpoint matching a PF-capable OpenVPN server."""
+    return _select_pia_wireguard_servers(server_list, region)[0]
 
 
 def _generate_wireguard_keypair() -> tuple[str, str]:
@@ -413,30 +425,8 @@ def _write_pia_wireguard_env(
     env_lib.write_env_lines(env_file, updated)
 
 
-def configure_pia_wireguard(
-    gluetun_dir: Path,
-    pia_username: str,
-    pia_password: str,
-    region: str,
-) -> None:
-    """Register and securely persist a PIA WireGuard endpoint for one port-forward region."""
-    if not pia_username or not pia_password:
-        raise RuntimeError("PIA username and password are required to configure WireGuard.")
-    if not is_valid_wireguard_region(region):
-        raise ValueError("Select one safe PIA region at a time for WireGuard.")
-    env_file = gluetun_dir / ".env"
-    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
-        raise RuntimeError(f"{env_file} exists and is not a regular file.")
-    if not env_file.is_file():
-        raise RuntimeError(f"{env_file} is missing; initialize Gluetun credentials first.")
-    if not os.access(gluetun_dir, os.W_OK | os.X_OK):
-        raise RuntimeError(f"Cannot write PIA WireGuard settings to {env_file.parent}.")
-
-    server = _select_pia_wireguard_server(_fetch_pia_server_list(), region)
-    private_key, public_key = _generate_wireguard_keypair()
-    token = _get_pia_token(pia_username, pia_password)
-    result = _register_pia_wireguard_key(server, token, public_key)
-
+def _parse_pia_wireguard_registration(result: dict[str, object]) -> tuple[str, str, str]:
+    """Validate PIA's /addKey response and return (peer_interface, server_key, port)."""
     peer_ip = result.get("peer_ip")
     server_key = result.get("server_key")
     server_port = result.get("server_port")
@@ -456,16 +446,65 @@ def configure_pia_wireguard(
         or not 1 <= port <= 65535
     ):
         raise RuntimeError("PIA returned invalid WireGuard settings.")
+    return str(peer_interface), server_key, str(port)
 
-    values = {
-        "SERVER_NAMES": server["cn"],
-        "WIREGUARD_ENDPOINT_IP": server["ip"],
-        "WIREGUARD_ENDPOINT_PORT": str(port),
-        "WIREGUARD_PUBLIC_KEY": server_key,
-        "WIREGUARD_PRIVATE_KEY": private_key,
-        "WIREGUARD_ADDRESSES": str(peer_interface),
-    }
-    _write_pia_wireguard_env(env_file, region, values)
+
+def configure_pia_wireguard(
+    gluetun_dir: Path,
+    pia_username: str,
+    pia_password: str,
+    region: str,
+) -> None:
+    """Register and securely persist a PIA WireGuard endpoint for one port-forward region."""
+    if not pia_username or not pia_password:
+        raise RuntimeError("PIA username and password are required to configure WireGuard.")
+    if not is_valid_wireguard_region(region):
+        raise ValueError("Select one safe PIA region at a time for WireGuard.")
+    env_file = gluetun_dir / ".env"
+    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
+        raise RuntimeError(f"{env_file} exists and is not a regular file.")
+    if not env_file.is_file():
+        raise RuntimeError(f"{env_file} is missing; initialize Gluetun credentials first.")
+    if not os.access(gluetun_dir, os.W_OK | os.X_OK):
+        raise RuntimeError(f"Cannot write PIA WireGuard settings to {env_file.parent}.")
+
+    servers = _select_pia_wireguard_servers(_fetch_pia_server_list(), region)
+    current_server = env_lib.read_env_var(env_file, "SERVER_NAMES")
+    if current_server and len(servers) > 1:
+        # Try other gateways in the region first so a refresh moves off a stalled peer.
+        preferred = [s for s in servers if s["cn"] != current_server]
+        fallback = [s for s in servers if s["cn"] == current_server]
+        if preferred:
+            servers = preferred + fallback
+
+    private_key, public_key = _generate_wireguard_keypair()
+    token = _get_pia_token(pia_username, pia_password)
+
+    last_error: RuntimeError | None = None
+    for server in servers[:MAX_REGISTRATION_ATTEMPTS]:
+        try:
+            result = _register_pia_wireguard_key(server, token, public_key)
+            peer_interface, server_key, port = _parse_pia_wireguard_registration(result)
+        except RuntimeError as exc:
+            last_error = exc
+            continue
+
+        values = {
+            "SERVER_NAMES": server["cn"],
+            "WIREGUARD_ENDPOINT_IP": server["ip"],
+            "WIREGUARD_ENDPOINT_PORT": port,
+            "WIREGUARD_PUBLIC_KEY": server_key,
+            "WIREGUARD_PRIVATE_KEY": private_key,
+            "WIREGUARD_ADDRESSES": peer_interface,
+        }
+        _write_pia_wireguard_env(env_file, region, values)
+        return
+
+    raise (
+        last_error
+        if last_error is not None
+        else RuntimeError("Could not register the WireGuard key with PIA.")
+    )
 
 
 def select_vpn_region(

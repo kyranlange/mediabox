@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Interactive PIA VPN region switcher for Gluetun, Deluge, and SABnzbd."""
+"""PIA VPN region switcher and WireGuard refresher for Gluetun, Deluge, and SABnzbd."""
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
@@ -14,7 +15,62 @@ from lib import vpn as vpn_lib
 REPO_ROOT = Path(__file__).resolve().parent
 
 
-def main() -> int:
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    """Parse CLI options for interactive switching or automated WireGuard refresh."""
+    parser = argparse.ArgumentParser(
+        description="Switch PIA VPN region or refresh PIA WireGuard credentials for Gluetun."
+    )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Re-provision WireGuard for the current VPN_REGION in .env without prompting.",
+    )
+    parser.add_argument(
+        "--if-unhealthy",
+        action="store_true",
+        help="Only refresh when the gluetun container is running and unhealthy (implies --refresh).",
+    )
+    return parser.parse_args(argv)
+
+
+def _check_gluetun_needs_refresh() -> bool | None:
+    """Return True when gluetun is running and unhealthy, False to skip, or None on error."""
+    inspect = subprocess.run(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            "{{.State.Status}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}",
+            "gluetun",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if inspect.returncode != 0:
+        err = inspect.stderr.strip()
+        # Skip cleanly if the stack is stopped/removed rather than restarting it unexpectedly.
+        if "No such" in err:
+            print("Gluetun container is not created; skipping WireGuard refresh.")
+            return False
+        print(
+            f"Could not inspect gluetun container: {err or 'docker inspect failed'}",
+            file=sys.stderr,
+        )
+        return None
+
+    state = inspect.stdout.strip()
+    if state == "running:unhealthy":
+        return True
+    print(f"Gluetun state is {state or 'unknown'}; skipping WireGuard refresh.")
+    return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Switch PIA regions interactively or refresh WireGuard for the configured region."""
+    args = _parse_args([] if argv is None else argv)
+    refresh_mode = args.refresh or args.if_unhealthy
+
     os.chdir(REPO_ROOT)
 
     if os.geteuid() == 0:
@@ -48,11 +104,28 @@ def main() -> int:
         )
         return 1
 
-    # Prompt before modifying .env or restarting containers so cancelling is a no-op.
-    region = vpn_lib.select_vpn_region()
-    if region is None:
-        print("VPN region change cancelled.")
-        return 0
+    if args.if_unhealthy:
+        needs_refresh = _check_gluetun_needs_refresh()
+        if needs_refresh is None:
+            return 1
+        if not needs_refresh:
+            return 0
+
+    if refresh_mode:
+        region = env_lib.read_env_var(env_path, "VPN_REGION")
+        if not region or not vpn_lib.is_valid_wireguard_region(region):
+            print(
+                "VPN_REGION in .env is missing or invalid for WireGuard; "
+                "run ./change_vpn.py interactively.",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        # Prompt before modifying .env or restarting containers so cancelling is a no-op.
+        region = vpn_lib.select_vpn_region()
+        if region is None:
+            print("VPN region change cancelled.")
+            return 0
 
     pia_username = env_lib.read_env_var(env_path, "PIAUNAME")
     pia_password = env_lib.read_env_var(env_path, "PIAPASS")
@@ -88,4 +161,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

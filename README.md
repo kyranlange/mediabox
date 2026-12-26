@@ -121,7 +121,14 @@ All `deluge` and `sabnzbd` traffic routes exclusively through Gluetun's PIA Wire
 - **Speed comparison**: the direct and Gluetun-routed Speedtest Tracker dashboards are available at `http://<IP_ADDRESS>:8765` and `http://<IP_ADDRESS>:8766`. Direct tests run hourly at :00 and VPN tests hourly at :30. Tests consume bandwidth; this measures general network throughput, not the speed of a particular Usenet server.
 - **Port forwarding**: Gluetun requests a PIA forwarded port automatically and `deluge` syncs to it with no manual port setup.
 - **HTTP proxy**: An authenticated VPN HTTP proxy is available at `http://<IP_ADDRESS>:8118` (generated credentials are stored in `gluetun/.env`).
-- **Changing regions or refreshing WireGuard**: Run `./change_vpn.sh` (or `./change_vpn.py`) to provision a fresh WireGuard key/endpoint for one PIA port-forwarding region, update the region, and recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together. Re-run it with your current region if the WireGuard tunnel stops authenticating.
+- **Changing regions or refreshing WireGuard**: Run `./change_vpn.sh` (or `./change_vpn.py`) to provision a fresh WireGuard key/endpoint for one PIA port-forwarding region, update the region, and recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together. Pass `--refresh` to re-register the current `VPN_REGION` non-interactively, or `--if-unhealthy` to refresh only when `gluetun` is running and unhealthy.
+- **Automating WireGuard refresh**: Gluetun sends a 25-second WireGuard keepalive (`WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=25s`), and refreshes rotate away from the previous gateway when other endpoints exist in the region. To recover automatically if a PIA gateway reboots or evicts the peer, add a `crontab -e` entry as the non-root user that runs `mediabox.py`:
+
+  ```cron
+  */15 * * * * flock -n /tmp/mediabox-vpn-refresh.lock /opt/mediabox/change_vpn.sh --if-unhealthy
+  ```
+
+  Replace `--if-unhealthy` with `--refresh` on a daily schedule (for example `0 4 * * *`) if you prefer proactive key rotation.
 - **Rolling back to OpenVPN**: Before switching back to an OpenVPN checkout, remove `# PIA_WG_REGION=`, `SERVER_NAMES`, and `WIREGUARD_*` lines from `gluetun/.env` so stale server pins do not conflict with `SERVER_REGIONS`.
 - **Updating or restarting Gluetun**: Because `deluge`, `sabnzbd`, and `speedtest-vpn` share Gluetun's network stack, WUD watches `gluetun` for updates but skips auto-recreating it. Whenever you update or restart `gluetun`, recreate all four together:
 

@@ -649,6 +649,94 @@ class TestConfigurePiaWireguard(unittest.TestCase):
             finally:
                 os.chmod(gdir, 0o700)
 
+    def test_configure_pia_wireguard_falls_back_across_endpoints_and_rotates_current_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gdir = Path(tmp) / "gluetun"
+            gdir.mkdir()
+            env_file = gdir / ".env"
+            initial_env = (
+                "# PIA_WG_REGION=AU Sydney\n"
+                "HTTPPROXY_USER=mediabox\n"
+                "HTTPPROXY_PASSWORD=proxy-secret\n"
+                "SERVER_NAMES=Server-A\n"
+                "WIREGUARD_ENDPOINT_IP=203.0.113.1\n"
+            )
+            env_file.write_text(initial_env, encoding="utf-8")
+
+            server_a = {"ip": "203.0.113.1", "cn": "Server-A"}
+            server_b = {"ip": "203.0.113.2", "cn": "Server-B"}
+            server_c = {"ip": "203.0.113.3", "cn": "Server-C"}
+            server_list = {
+                "regions": [
+                    {
+                        "name": "AU Sydney",
+                        "port_forward": True,
+                        "servers": {
+                            "wg": [server_a, server_b, server_c],
+                            "ovpnudp": [
+                                {"ip": "198.51.100.1", "cn": "Server-A"},
+                                {"ip": "198.51.100.2", "cn": "Server-B"},
+                                {"ip": "198.51.100.3", "cn": "Server-C"},
+                            ],
+                        },
+                    }
+                ]
+            }
+            ok_result = {
+                "status": "OK",
+                "peer_ip": "10.6.112.145",
+                "server_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                "server_port": 1337,
+            }
+
+            attempted: list[str] = []
+
+            def register_side_effect(server: dict[str, str], _tok: str, _pub: str):
+                attempted.append(server["cn"])
+                if server["cn"] == "Server-B":
+                    raise RuntimeError("Server-B timeout")
+                return ok_result
+
+            with (
+                mock.patch.object(vpn, "_fetch_pia_server_list", return_value=server_list),
+                mock.patch.object(vpn, "_get_pia_token", return_value="tok"),
+                mock.patch.object(
+                    vpn, "_generate_wireguard_keypair", return_value=("priv-key", "pub-key")
+                ),
+                mock.patch.object(
+                    vpn, "_register_pia_wireguard_key", side_effect=register_side_effect
+                ),
+            ):
+                vpn.configure_pia_wireguard(gdir, "p1234567", "pia-secret", "AU Sydney")
+
+            # Rotates the previously active Server-A to the end, tries Server-B, falls back to C.
+            self.assertEqual(attempted, ["Server-B", "Server-C"])
+            text = env_file.read_text(encoding="utf-8")
+            self.assertIn("SERVER_NAMES=Server-C\n", text)
+            self.assertIn("WIREGUARD_ENDPOINT_IP=203.0.113.3\n", text)
+
+            # When all endpoints fail, leaves existing gluetun/.env untouched and raises.
+            before_fail = env_file.read_text(encoding="utf-8")
+            failed_attempts: list[str] = []
+
+            def always_fail(server: dict[str, str], _tok: str, _pub: str):
+                failed_attempts.append(server["cn"])
+                raise RuntimeError(f"{server['cn']} unreachable")
+
+            with (
+                mock.patch.object(vpn, "_fetch_pia_server_list", return_value=server_list),
+                mock.patch.object(vpn, "_get_pia_token", return_value="tok"),
+                mock.patch.object(
+                    vpn, "_generate_wireguard_keypair", return_value=("priv-key", "pub-key")
+                ),
+                mock.patch.object(vpn, "_register_pia_wireguard_key", side_effect=always_fail),
+                self.assertRaisesRegex(RuntimeError, "Server-C unreachable"),
+            ):
+                vpn.configure_pia_wireguard(gdir, "p1234567", "pia-secret", "AU Sydney")
+
+            self.assertEqual(failed_attempts, ["Server-A", "Server-B", "Server-C"])
+            self.assertEqual(env_file.read_text(encoding="utf-8"), before_fail)
+
     def test_writes_selected_pia_wireguard_config_and_preserves_proxy_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             gdir = Path(tmp) / "gluetun"
