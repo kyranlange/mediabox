@@ -68,13 +68,20 @@ def _decode_env_value(raw: str) -> str:
 
 def read_env_var(env_path: Path, key: str) -> str | None:
     """Read an exact KEY=... entry from a Compose .env file, or None if absent."""
+    values = read_env_values(env_path, key)
+    return values[0] if values else None
+
+
+def read_env_values(env_path: Path, key: str) -> list[str]:
+    """Read all exact KEY=... entries from a Compose .env file in order."""
     if not env_path.is_file():
-        return None
+        return []
     prefix = f"{key}="
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        if line.startswith(prefix):
-            return _decode_env_value(line[len(prefix) :])
-    return None
+    return [
+        _decode_env_value(line[len(prefix) :])
+        for line in env_path.read_text(encoding="utf-8").splitlines()
+        if line.startswith(prefix)
+    ]
 
 
 def format_env_line(key: str, value: str) -> str:

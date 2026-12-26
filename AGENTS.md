@@ -74,7 +74,9 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
   is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`), with
   `plex-meta-manager/config.yml.template` tracked in Git and live `plex-meta-manager/config.yml`
-  gitignored (`mediabox.py` copies the template only when `config.yml` is missing); `*arr` services
+  gitignored (`mediabox.py` copies the template when `config.yml` is missing, and post-launch
+  backfills blank tokens in an existing non-world-readable `config.yml` and empty `homepage/.env`
+  keys from local service configs without overwriting existing values); `*arr` services
   and `jackett` mount `${DLDIR}/complete` while `mediabox.py` creates `completed` and `incomplete`.
 
 ### Workflow

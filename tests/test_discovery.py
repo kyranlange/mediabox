@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -154,13 +156,13 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
         # Ensure we actually hit PermissionError even if running in unusual UIDs
         exec_calls: list[list[str]] = []
 
-        def fake_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+        def fake_runner(args: list[str]) -> subprocess.CompletedProcess[bytes]:
             exec_calls.append(args)
             if "sabnzbd" in args:
                 return subprocess.CompletedProcess(
-                    args, 0, stdout="[misc]\napi_key = exec_sab_key\n", stderr=""
+                    args, 0, stdout=b"[misc]\napi_key = exec_sab_key\n", stderr=b""
                 )
-            return subprocess.CompletedProcess(args, 1, stdout="", stderr="container not running")
+            return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=b"container not running")
 
         orig_open = os.open
 
@@ -189,8 +191,10 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
                     "--user",
                     "112:113",
                     "sabnzbd",
-                    "cat",
-                    "--",
+                    "sh",
+                    "-c",
+                    'test -f "$1" && test ! -L "$1" && exec cat -- "$1"',
+                    "_",
                     "/config/sabnzbd.ini",
                 ],
                 [
@@ -199,8 +203,10 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
                     "--user",
                     "112:113",
                     "plex",
-                    "cat",
-                    "--",
+                    "sh",
+                    "-c",
+                    'test -f "$1" && test ! -L "$1" && exec cat -- "$1"',
+                    "_",
                     "/config/Library/Application Support/Plex Media Server/Preferences.xml",
                 ],
             ],
@@ -250,6 +256,11 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
                     "<Config><ApiKey>delayed_radarr_key</ApiKey></Config>", encoding="utf-8"
                 )
 
+        def fake_ps_runner(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+            if args[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(args, 0, stdout=b"radarr\n", stderr=b"")
+            return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=b"")
+
         clock = iter([0.0, 0.5, 1.0, 1.5, 2.0])
         with (
             mock.patch("lib.discovery.time.sleep", side_effect=fake_sleep),
@@ -262,10 +273,141 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
                 needed_services={"radarr"},
                 wait_timeout=5.0,
                 poll_interval=0.1,
+                runner=fake_ps_runner,
             )
 
         self.assertEqual(res.keys, {"radarr": "delayed_radarr_key"})
         self.assertEqual(attempts["n"], 2)
+
+    def test_docker_exec_non_utf8_returns_warning_without_raising(self):
+        sab_path = self._write_file("sabnzbdvpn/config/sabnzbd.ini", "[misc]\n")
+
+        def bad_utf8_runner(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess(args, 0, stdout=b"\xff\xfe\x00invalid", stderr=b"")
+
+        orig_open = os.open
+
+        def deny_target(path: object, flags: int, *rest: object) -> int:
+            if Path(os.fsdecode(path)) == sab_path:  # type: ignore[arg-type]
+                raise PermissionError(13, "Permission denied", str(path))
+            return orig_open(path, flags, *rest)  # type: ignore[arg-type]
+
+        with mock.patch("lib.discovery.os.open", side_effect=deny_target):
+            res = discovery.discover_service_api_keys(
+                self.root,
+                puid=112,
+                pgid=113,
+                needed_services={"sabnzbd"},
+                wait_timeout=0.0,
+                runner=bad_utf8_runner,
+            )
+
+        self.assertEqual(res.keys, {})
+        self.assertEqual(len(res.warnings), 1)
+        self.assertIn("utf-8", res.warnings[0].lower())
+
+    def test_bounded_command_kills_oversized_stream_and_handles_non_utf8(self):
+        # Oversized stream must be aborted early without buffering the full output
+        rc, out, _err, truncated = discovery._run_bounded_command(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'A' * 2_000_000)"],
+            max_bytes=1024,
+            timeout=5.0,
+        )
+        self.assertTrue(truncated)
+        self.assertLessEqual(len(out), 1025)
+        self.assertNotEqual(rc, 0)
+
+        # Non-UTF-8 bytes returned cleanly as raw bytes (never raising UnicodeDecodeError)
+        rc2, out2, _err2, truncated2 = discovery._run_bounded_command(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff\\xfe')"],
+            max_bytes=1024,
+            timeout=5.0,
+        )
+        self.assertEqual(rc2, 0)
+        self.assertFalse(truncated2)
+        self.assertEqual(out2, b"\xff\xfe")
+
+    def test_host_is_symlink_permission_error_falls_back_to_container(self):
+        exec_calls: list[list[str]] = []
+
+        def fake_runner(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+            exec_calls.append(args)
+            return subprocess.CompletedProcess(
+                args, 0, stdout=b"<Config><ApiKey>from_0700_dir</ApiKey></Config>", stderr=b""
+            )
+
+        with mock.patch("lib.discovery.Path.is_symlink", side_effect=PermissionError("0700 dir")):
+            res = discovery.discover_service_api_keys(
+                self.root,
+                puid=112,
+                pgid=113,
+                needed_services={"radarr"},
+                wait_timeout=0.0,
+                runner=fake_runner,
+            )
+
+        self.assertEqual(res.keys, {"radarr": "from_0700_dir"})
+        self.assertEqual(len(exec_calls), 1)
+        self.assertIn('test ! -L "$1"', exec_calls[0][7])
+
+    def test_skips_polling_for_stopped_containers_and_prints_wait_notice(self):
+        sleep_calls: list[float] = []
+        status_buf = io.StringIO()
+
+        def ps_empty_runner(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+            if args[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(args, 0, stdout=b"deluge\n", stderr=b"")
+            return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=b"")
+
+        with mock.patch("lib.discovery.time.sleep", side_effect=sleep_calls.append):
+            res = discovery.discover_service_api_keys(
+                self.root,
+                puid=112,
+                pgid=113,
+                needed_services={"radarr"},
+                wait_timeout=10.0,
+                poll_interval=1.0,
+                runner=ps_empty_runner,
+                status_stream=status_buf,
+            )
+
+        self.assertEqual(res.keys, {})
+        self.assertEqual(sleep_calls, [])
+        self.assertEqual(status_buf.getvalue(), "")
+
+        # When the container IS running, a one-line wait notice is written before polling
+        status_buf2 = io.StringIO()
+        radarr_file = self.root / "radarr" / "config.xml"
+        radarr_file.parent.mkdir(parents=True)
+
+        def ps_running_runner(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+            if args[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(args, 0, stdout=b"radarr\n", stderr=b"")
+            return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=b"")
+
+        def create_on_sleep(_interval: float) -> None:
+            radarr_file.write_text(
+                "<Config><ApiKey>running_radarr_key</ApiKey></Config>", encoding="utf-8"
+            )
+
+        clock = iter([0.0, 0.5, 1.0, 1.5])
+        with (
+            mock.patch("lib.discovery.time.sleep", side_effect=create_on_sleep),
+            mock.patch("lib.discovery.time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            res2 = discovery.discover_service_api_keys(
+                self.root,
+                puid=112,
+                pgid=113,
+                needed_services={"radarr"},
+                wait_timeout=5.0,
+                poll_interval=0.1,
+                runner=ps_running_runner,
+                status_stream=status_buf2,
+            )
+
+        self.assertEqual(res2.keys, {"radarr": "running_radarr_key"})
+        self.assertIn("radarr", status_buf2.getvalue().lower())
 
 
 if __name__ == "__main__":

@@ -98,20 +98,26 @@ def set_homepage_plex_url(homepage_dir: Path, plex_url: str, locip: str) -> bool
     return True
 
 
+def _has_non_empty_env_var(env_file: Path, key: str) -> bool:
+    """Return True if any KEY=... line in env_file is non-empty (protects hand-edited duplicates)."""
+    return any(val.strip() for val in env_lib.read_env_values(env_file, key))
+
+
 def find_empty_homepage_vars(homepage_dir: Path, var_names: Iterable[str]) -> set[str]:
     """Return the subset of var_names that are missing or blank in homepage/.env."""
     env_file = homepage_dir / ".env"
     names = list(var_names)
     if not env_file.is_file():
         return set(names)
-    return {name for name in names if not (env_lib.read_env_var(env_file, name) or "").strip()}
+    return {name for name in names if not _has_non_empty_env_var(env_file, name)}
 
 
 def fill_homepage_env_keys(homepage_dir: Path, values: dict[str, str]) -> list[str]:
     """Fill only empty/missing HOMEPAGE_VAR_* entries in chmod-600 homepage/.env.
 
-    Never overwrites an existing non-empty key. Returns the list of variable
-    names that were newly populated.
+    Never overwrites an existing non-empty key (including when duplicate lines
+    exist in a hand-edited file). Returns the list of variable names that were
+    newly populated.
     """
     if not values:
         return []
@@ -126,8 +132,7 @@ def fill_homepage_env_keys(homepage_dir: Path, values: dict[str, str]) -> list[s
         val = raw_value.strip()
         if not val:
             continue
-        current = (env_lib.read_env_var(env_file, var_name) or "").strip()
-        if current:
+        if _has_non_empty_env_var(env_file, var_name):
             continue
         formatted = env_lib.format_env_line(var_name, val)
         prefix = f"{var_name}="
@@ -145,6 +150,8 @@ def fill_homepage_env_keys(homepage_dir: Path, values: dict[str, str]) -> list[s
         lines = new_lines
         updated.append(var_name)
 
+    # Single atomic rewrite keeps homepage/.env at mode 0600 and collapses any
+    # blank duplicate entries for newly populated keys.
     if updated:
         env_lib.write_env_lines(env_file, lines)
     return updated

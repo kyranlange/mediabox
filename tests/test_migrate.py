@@ -451,6 +451,55 @@ class TestFillKometaMissingTokens(unittest.TestCase):
                 migrate.fill_kometa_missing_tokens(link, {"radarr": "k"})
             self.assertEqual(real.read_text(encoding="utf-8"), "radarr:\n  token: \n")
 
+    def test_refuses_world_readable_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Path(tmp) / "config.yml"
+            original = (
+                "plex:\n  token: \ntautulli:\n  apikey: \nradarr:\n  token: \nsonarr:\n  token: \n"
+            )
+            live.write_text(original, encoding="utf-8")
+            os.chmod(live, 0o644)
+
+            with self.assertRaises(PermissionError) as ctx:
+                migrate.fill_kometa_missing_tokens(
+                    live,
+                    {
+                        "plex": "plex-tok",
+                        "tautulli": "tautulli-tok",
+                        "radarr": "radarr-tok",
+                        "sonarr": "sonarr-tok",
+                    },
+                )
+            self.assertIn("640", str(ctx.exception))
+            self.assertEqual(live.read_text(encoding="utf-8"), original)
+
+    def test_atomic_write_preserves_original_on_write_error_and_chown_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kdir = Path(tmp)
+            live = kdir / "config.yml"
+            original = "radarr:\n  url: http://192.168.1.50:7878\n  token: \n"
+            live.write_text(original, encoding="utf-8")
+            os.chmod(live, 0o640)
+
+            # Simulated disk-full / replace error leaves original untouched with no temp leftovers
+            with (
+                mock.patch("lib.migrate.os.replace", side_effect=OSError(28, "No space left")),
+                self.assertRaises(OSError),
+            ):
+                migrate.fill_kometa_missing_tokens(live, {"radarr": "new-key"})
+            self.assertEqual(live.read_text(encoding="utf-8"), original)
+            self.assertEqual(list(kdir.glob(".config.yml.tmp.*")), [])
+
+            # Simulated chown PermissionError aborts cleanly without falling back to 0644
+            with (
+                mock.patch("lib.migrate.os.chown", side_effect=PermissionError("not in group")),
+                self.assertRaises(PermissionError),
+            ):
+                migrate.fill_kometa_missing_tokens(live, {"radarr": "new-key"})
+            self.assertEqual(live.read_text(encoding="utf-8"), original)
+            self.assertEqual(stat.S_IMODE(live.stat().st_mode), 0o640)
+            self.assertEqual(list(kdir.glob(".config.yml.tmp.*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

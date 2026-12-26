@@ -215,6 +215,8 @@ _KOMETA_TOKEN_FIELDS: dict[str, str] = {
     "sonarr": "token",
 }
 
+# Line-level scanning keeps Kometa helpers stdlib-only and preserves comments
+# and formatting written by Kometa Quickstart.
 _YAML_BLANK_SCALARS: frozenset[str] = frozenset({"", '""', "''", "null", "Null", "NULL", "~"})
 
 
@@ -254,15 +256,24 @@ def find_empty_kometa_sections(config_path: Path) -> set[str]:
 def fill_kometa_missing_tokens(config_path: Path, tokens: dict[str, str]) -> list[str]:
     """Backfill only blank token/apikey fields in an existing Kometa config.yml.
 
-    Preserves comments, formatting, existing non-empty tokens, and the file's
-    existing owner/group/mode (writing in place without following symlinks).
-    Returns the list of section names that were updated.
+    Refuses symlinks, non-regular files, and world-readable files (mode & 0o004)
+    so auto-discovered secrets are never written into a world-readable config.
+    Writes atomically via a temp file in the same directory, preserving exact
+    group ownership and mode (aborting without loosening permissions if chown
+    raises PermissionError). Returns the list of section names that were updated.
     """
-    if config_path.is_symlink() or (config_path.exists() and not config_path.is_file()):
-        raise RuntimeError(f"{config_path} exists and is not a regular file.")
-    if not config_path.is_file() or not tokens:
+    # lstat avoids following symlinks and captures the original gid/mode before reading.
+    try:
+        st = config_path.lstat()
+    except FileNotFoundError:
         return []
 
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"{config_path} exists and is not a regular file.")
+    if not tokens:
+        return []
+
+    file_mode = stat.S_IMODE(st.st_mode)
     original = config_path.read_text(encoding="utf-8")
     lines = original.splitlines(keepends=True)
     current_section: str | None = None
@@ -304,10 +315,33 @@ def fill_kometa_missing_tokens(config_path: Path, tokens: dict[str, str]) -> lis
     if not updated_sections:
         return []
 
-    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(config_path, flags)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write("".join(out))
+    # Refuse world-readable files so auto-harvested secrets (including Plex's
+    # account-wide PlexOnlineToken) are never exposed to other local users.
+    if file_mode & 0o004:
+        raise PermissionError(
+            f"Refusing to write auto-discovered tokens into world-readable {config_path} "
+            f"(mode {file_mode:04o}); tighten permissions with: "
+            f"sudo chgrp mediabox '{config_path}' && sudo chmod 640 '{config_path}'"
+        )
+
+    # Atomic replace avoids leaving a 0-byte or torn file on write failure or concurrent read.
+    # Preserve the existing group (mediabox); if chown fails, abort rather than falling back
+    # to 0644 or the operator's primary group (which would break kometa).
+    fd, tmp_name = tempfile.mkstemp(prefix=".config.yml.tmp.", dir=config_path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write("".join(out))
+        os.chown(tmp_path, -1, st.st_gid)
+        os.chmod(tmp_path, file_mode)
+        os.replace(tmp_path, config_path)
+    except Exception:
+        if fd != -1:
+            os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+
     return updated_sections
 
 

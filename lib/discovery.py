@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import selectors
 import stat
 import subprocess
 import time
@@ -11,15 +12,19 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TextIO
 
 from lib.plex import PLEX_PREFS_RELPATH
 
 MAX_CONFIG_BYTES = 1_048_576
+MAX_STDERR_BYTES = 4_096
 DOCKER_EXEC_TIMEOUT_SECONDS = 10.0
+# Guard against container-side symlinks even when the host directory is 0700;
+# the target path is passed as positional $1 so sh never interpolates it.
+_CONTAINER_CAT_SH = 'test -f "$1" && test ! -L "$1" && exec cat -- "$1"'
 
 ConfigFormat = Literal["servarr_xml", "sabnzbd_ini", "tautulli_ini", "plex_xml"]
-CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[bytes]]
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,7 @@ class DiscoveryResult:
     warnings: list[str]
 
 
+# Container names and /config paths must stay aligned with docker-compose.yml.
 SERVICE_KEY_SOURCES: tuple[ServiceKeySource, ...] = (
     ServiceKeySource(
         service="radarr",
@@ -98,6 +104,7 @@ SERVICE_KEY_SOURCES: tuple[ServiceKeySource, ...] = (
 
 
 def _is_valid_api_key(value: str) -> bool:
+    """Reject empty strings, whitespace, and control chars to block injection or inline comments."""
     return bool(value) and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
@@ -127,6 +134,7 @@ def parse_ini_section_value(text: str, section: str, key: str) -> str | None:
         if not stripped or stripped.startswith(("#", ";")):
             continue
         if stripped.startswith("[") and stripped.endswith("]"):
+            # ConfigObj subsections (e.g. SABnzbd's [[*]]) leave the top-level section.
             if stripped.startswith("[["):
                 in_section = False
             else:
@@ -166,11 +174,10 @@ def _parse_service_config(source: ServiceKeySource, text: str) -> str | None:
 
 def _read_host_config(path: Path) -> str:
     """Read a regular host config file without following symlinks."""
-    try:
-        if path.is_symlink():
-            raise ValueError(f"refusing to read symlink {path}")
-    except PermissionError:
-        raise
+    # Raise ValueError (not PermissionError) on symlinks so discovery never falls
+    # back to docker exec for a host-side symlink.
+    if path.is_symlink():
+        raise ValueError(f"refusing to read symlink {path}")
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -186,6 +193,7 @@ def _read_host_config(path: Path) -> str:
             raise ValueError(f"{path} is not a regular file")
         with os.fdopen(fd, "rb") as handle:
             fd = -1
+            # Read one byte past the limit to detect oversized files without buffering them.
             raw = handle.read(MAX_CONFIG_BYTES + 1)
     finally:
         if fd != -1:
@@ -196,46 +204,170 @@ def _read_host_config(path: Path) -> str:
     return raw.decode("utf-8")
 
 
-def _default_exec_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        timeout=DOCKER_EXEC_TIMEOUT_SECONDS,
-        check=False,
-    )
+def _run_bounded_command(
+    args: list[str],
+    max_bytes: int = MAX_CONFIG_BYTES,
+    timeout: float = DOCKER_EXEC_TIMEOUT_SECONDS,
+) -> tuple[int, bytes, bytes, bool]:
+    """Run args streaming stdout/stderr as raw bytes, killing on overflow or timeout.
+
+    Returns (returncode, stdout_bytes, stderr_bytes, truncated). Never buffers
+    more than max_bytes + 1 bytes of stdout or MAX_STDERR_BYTES of stderr.
+    """
+    # Stream both pipes concurrently as raw bytes so oversized output is killed
+    # before buffering, stderr cannot deadlock stdout, and invalid UTF-8 never raises here.
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdout is not None and proc.stderr is not None
+
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    truncated = False
+    deadline = time.monotonic() + max(0.0, timeout)
+
+    selector = selectors.DefaultSelector()
+    try:
+        selector.register(proc.stdout, selectors.EVENT_READ, data="stdout")
+        selector.register(proc.stderr, selectors.EVENT_READ, data="stderr")
+
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                proc.wait()
+                raise subprocess.TimeoutExpired(args, timeout)
+
+            events = selector.select(timeout=remaining)
+            if not events:
+                continue
+
+            for key, _mask in events:
+                fd = key.fileobj.fileno() if not isinstance(key.fileobj, int) else key.fileobj
+                if key.data == "stdout":
+                    to_read = min(65_536, (max_bytes + 1) - len(stdout_buf))
+                    chunk = os.read(fd, max(1, to_read))
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    stdout_buf.extend(chunk)
+                    if len(stdout_buf) > max_bytes:
+                        truncated = True
+                        proc.kill()
+                        proc.wait()
+                        return (
+                            proc.returncode if proc.returncode not in (None, 0) else -9,
+                            bytes(stdout_buf),
+                            bytes(stderr_buf),
+                            True,
+                        )
+                else:
+                    chunk = os.read(fd, 4_096)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    if len(stderr_buf) < MAX_STDERR_BYTES:
+                        stderr_buf.extend(chunk[: MAX_STDERR_BYTES - len(stderr_buf)])
+
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            rc = proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        return rc, bytes(stdout_buf), bytes(stderr_buf), truncated
+    finally:
+        selector.close()
+        proc.stdout.close()
+        proc.stderr.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def _to_bytes(data: bytes | str | None) -> bytes:
+    if data is None:
+        return b""
+    if isinstance(data, bytes):
+        return data
+    return data.encode("utf-8")
 
 
 def _read_container_config(
     source: ServiceKeySource,
     puid: int,
     pgid: int,
-    runner: CommandRunner,
+    runner: CommandRunner | None,
 ) -> tuple[str | None, str | None]:
-    """Fallback read via docker exec as mediabox when host config is mode 0600."""
+    """Fallback read via docker exec as mediabox when host config is mode 0600.
+
+    Refuses symlinks and non-regular files inside the container (`test -f &&
+    test ! -L`), enforces MAX_CONFIG_BYTES via bounded streaming, and catches
+    invalid UTF-8 without raising.
+    """
+    # Run as the container's mediabox UID/GID (not root) to read mode-0600 files
+    # such as sabnzbd.ini and Plex Preferences.xml.
     cmd = [
         "docker",
         "exec",
         "--user",
         f"{puid}:{pgid}",
         source.container,
-        "cat",
-        "--",
+        "sh",
+        "-c",
+        _CONTAINER_CAT_SH,
+        "_",
         source.container_path,
     ]
     try:
-        proc = runner(cmd)
+        if runner is None:
+            rc, raw_out, raw_err, truncated = _run_bounded_command(
+                cmd, max_bytes=MAX_CONFIG_BYTES, timeout=DOCKER_EXEC_TIMEOUT_SECONDS
+            )
+        else:
+            proc = runner(cmd)
+            rc = proc.returncode
+            raw_out = _to_bytes(proc.stdout)
+            raw_err = _to_bytes(proc.stderr)
+            truncated = len(raw_out) > MAX_CONFIG_BYTES
     except subprocess.TimeoutExpired:
         return None, "docker exec timed out"
     except OSError as exc:
         return None, str(exc)
 
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or f"exit status {proc.returncode}"
-        return None, detail
-    if len(proc.stdout.encode("utf-8")) > MAX_CONFIG_BYTES:
+    if truncated or len(raw_out) > MAX_CONFIG_BYTES:
         return None, f"config exceeds {MAX_CONFIG_BYTES} bytes"
-    return proc.stdout, None
+    if rc != 0:
+        detail = raw_err.decode("utf-8", errors="replace").strip() or f"exit status {rc}"
+        return None, detail
+    try:
+        return raw_out.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, "invalid UTF-8 in config"
+
+
+def _list_running_containers(runner: CommandRunner | None) -> set[str] | None:
+    """Return running container names, or None if docker ps is unavailable."""
+    # Run as the container's mediabox UID/GID (not root) to read mode-0600 files
+    # such as sabnzbd.ini and Plex Preferences.xml.
+    cmd = ["docker", "ps", "--format", "{{.Names}}"]
+    try:
+        if runner is None:
+            rc, raw_out, _raw_err, truncated = _run_bounded_command(
+                cmd, max_bytes=65_536, timeout=DOCKER_EXEC_TIMEOUT_SECONDS
+            )
+            if truncated:
+                return None
+        else:
+            proc = runner(cmd)
+            rc = proc.returncode
+            raw_out = _to_bytes(proc.stdout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+    if rc != 0:
+        return None
+    text = raw_out.decode("utf-8", errors="replace")
+    return {line.strip() for line in text.splitlines() if line.strip()}
 
 
 def discover_service_api_keys(
@@ -246,15 +378,16 @@ def discover_service_api_keys(
     wait_timeout: float = 20.0,
     poll_interval: float = 1.0,
     runner: CommandRunner | None = None,
+    status_stream: TextIO | None = None,
 ) -> DiscoveryResult:
     """Discover local service API keys from mounted configs after container launch.
 
     Reads host files first (rejecting symlinks and non-regular files) and falls
-    back to `docker exec --user <puid>:<pgid> <container> cat -- <path>` only on
-    PermissionError (e.g. mode-0600 sabnzbd.ini or Plex Preferences.xml). Never
-    includes secret values in returned warnings.
+    back to `docker exec --user <puid>:<pgid>` with symlink refusal and bounded
+    streaming only on PermissionError (e.g. mode-0600 sabnzbd.ini or Plex
+    Preferences.xml). Skips polling for services whose containers are not
+    running and never includes secret values in returned warnings.
     """
-    run = _default_exec_runner if runner is None else runner
     sources = [
         src
         for src in SERVICE_KEY_SOURCES
@@ -267,6 +400,7 @@ def discover_service_api_keys(
     keys: dict[str, str] = {}
     warnings: list[str] = []
     deadline = time.monotonic() + max(0.0, wait_timeout)
+    checked_running = False
 
     while pending:
         for service, source in list(pending.items()):
@@ -275,9 +409,10 @@ def discover_service_api_keys(
             try:
                 text = _read_host_config(host_path)
             except FileNotFoundError:
+                # Config may still be initializing on first launch; retry until deadline.
                 continue
             except PermissionError:
-                text, err = _read_container_config(source, puid, pgid, run)
+                text, err = _read_container_config(source, puid, pgid, runner)
                 if text is None:
                     if err and "no such file" in err.lower():
                         continue
@@ -291,6 +426,8 @@ def discover_service_api_keys(
                 del pending[service]
                 continue
 
+            # Treat a readable config lacking a key as terminal so unclaimed Plex
+            # (Preferences.xml without PlexOnlineToken) does not stall every run.
             parsed = _parse_service_config(source, text)
             if parsed is not None:
                 keys[service] = parsed
@@ -298,6 +435,25 @@ def discover_service_api_keys(
 
         if not pending or time.monotonic() >= deadline:
             break
+
+        if not checked_running:
+            # Query docker ps only when configs are missing after pass 1 so stopped
+            # services do not block for wait_timeout and healthy upgrades pay zero cost.
+            checked_running = True
+            running = _list_running_containers(runner)
+            if running is not None:
+                for service, source in list(pending.items()):
+                    if source.container not in running:
+                        del pending[service]
+                if not pending:
+                    break
+            if status_stream is not None:
+                waiting_on = ", ".join(sorted(pending))
+                status_stream.write(
+                    f"Waiting up to {int(wait_timeout)}s for {waiting_on} "
+                    "to generate config files...\n"
+                )
+
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break

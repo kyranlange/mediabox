@@ -389,6 +389,8 @@ def _configure_post_launch(
     finally:
         _docker_service_cmd("start", "jackett")
 
+    # Defer homepage container recreate so PLEX_URL and discovered widget keys
+    # trigger at most one `docker compose up -d --force-recreate homepage`.
     homepage_env_changed = False
 
     if not plex_is_https:
@@ -429,7 +431,8 @@ def _configure_post_launch(
             finally:
                 _docker_service_cmd("start", "tautulli")
 
-    # Auto-discover local service API keys for any empty homepage/.env or Kometa fields.
+    # Query only services that still have an empty homepage/.env var or blank
+    # Kometa token so upgrades with populated keys skip disk and Docker work.
     empty_hp_vars = homepage_lib.find_empty_homepage_vars(
         Path("homepage"), (src.homepage_var for src in discovery.SERVICE_KEY_SOURCES)
     )
@@ -448,6 +451,7 @@ def _configure_post_launch(
             pgid=pgid,
             needed_services=needed_services,
             wait_timeout=API_DISCOVERY_WAIT_TIMEOUT,
+            status_stream=sys.stdout,
         )
         for warning in disc.warnings:
             print(f"Warning: {warning}", file=sys.stderr)
@@ -461,6 +465,7 @@ def _configure_post_launch(
             try:
                 updated_hp = homepage_lib.fill_homepage_env_keys(Path("homepage"), hp_updates)
                 if updated_hp:
+                    # Print variable names only; never echo discovered secret values.
                     print(f"Auto-populated homepage/.env keys: {', '.join(updated_hp)}")
                     homepage_env_changed = True
             except (PermissionError, OSError, RuntimeError) as exc:
@@ -485,9 +490,7 @@ def _configure_post_launch(
                     _docker_service_cmd("restart", "kometa")
             except PermissionError as exc:
                 print(
-                    f"Warning: could not update {kometa_cfg} with discovered tokens ({exc}). "
-                    f"Ensure {kometa_cfg} is writable by your user or configure tokens via "
-                    "Kometa Quickstart.",
+                    f"Warning: could not update {kometa_cfg} with discovered tokens ({exc}).",
                     file=sys.stderr,
                 )
             except (OSError, RuntimeError, ValueError) as exc:

@@ -195,6 +195,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                 "radarr:\n  url: http://192.168.1.10:7878\n  token: \n",
                 encoding="utf-8",
             )
+            os.chmod(kometa_cfg, 0o640)
 
             compose_calls: list[list[str]] = []
             service_calls: list[tuple[str, str]] = []

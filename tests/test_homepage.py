@@ -163,6 +163,36 @@ class TestEnsureHomepageEnv(unittest.TestCase):
             [],
         )
 
+    def test_duplicate_keys_preserve_non_empty_value(self):
+        hdir = self.root / "homepage"
+        hdir.mkdir()
+        env_file = hdir / ".env"
+        env_file.write_text(
+            "HOMEPAGE_VAR_RADARR_API_KEY=\n"
+            "HOMEPAGE_VAR_RADARR_API_KEY=user-hand-edited-key\n"
+            "HOMEPAGE_VAR_SONARR_API_KEY=\n",
+            encoding="utf-8",
+        )
+        os.chmod(env_file, 0o600)
+
+        empty = homepage.find_empty_homepage_vars(
+            hdir, ("HOMEPAGE_VAR_RADARR_API_KEY", "HOMEPAGE_VAR_SONARR_API_KEY")
+        )
+        self.assertEqual(empty, {"HOMEPAGE_VAR_SONARR_API_KEY"})
+
+        updated = homepage.fill_homepage_env_keys(
+            hdir,
+            {
+                "HOMEPAGE_VAR_RADARR_API_KEY": "discovered-radarr",
+                "HOMEPAGE_VAR_SONARR_API_KEY": "discovered-sonarr",
+            },
+        )
+        self.assertEqual(updated, ["HOMEPAGE_VAR_SONARR_API_KEY"])
+        text = env_file.read_text(encoding="utf-8")
+        self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY=user-hand-edited-key", text)
+        self.assertNotIn("discovered-radarr", text)
+        self.assertIn("HOMEPAGE_VAR_SONARR_API_KEY=discovered-sonarr", text)
+
     def test_rejects_non_regular_target(self):
         hdir_dir = self.root / "bad_dir"
         (hdir_dir / ".env").mkdir(parents=True)
