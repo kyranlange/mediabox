@@ -112,7 +112,27 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage widget API keys, passwords, and `HOMEPAGE_VAR_PLEX_URL` are stored in `homepage/.env` (`chmod 600`, gitignored) using `HOMEPAGE_VAR_*` variables referenced by `prep/services.yaml`. `mediabox.py` creates a starter `homepage/.env` on first run, auto-populates empty keys for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, and claimed Plex after startup (falling back to `docker exec --user` as `mediabox` for `0600` configs), and never overwrites existing entries. When Plex has a `*.plex.direct` certificate, `mediabox.py` sets `HOMEPAGE_VAR_PLEX_URL` to `https://<ip-dashes>.<cert_hash>.plex.direct:32400` and configures Tautulli for Plex SSL (preserving any custom URL you set); if your router/DNS blocks DNS rebinding, allow `plex.direct` so containers can resolve the LAN address. Note that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password (not necessarily the Deluge daemon RPC password). After editing `homepage/.env`, recreate Homepage so Compose reloads the environment: `docker compose up -d --force-recreate homepage`. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
+Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, and Plex without replacing existing values.
+
+To enable the Speedtest widgets:
+
+1. Create a separate API token with **Read Results** access on each tracker:
+   - Direct: `http://<IP_ADDRESS>:8765/admin/api-tokens`
+   - VPN: `http://<IP_ADDRESS>:8766/admin/api-tokens`
+2. Add the tokens to `homepage/.env`:
+
+   ```dotenv
+   HOMEPAGE_VAR_SPEEDTEST_API_KEY=<direct tracker token>
+   HOMEPAGE_VAR_SPEEDTEST_VPN_API_KEY=<VPN tracker token>
+   ```
+
+3. Recreate Homepage to load the tokens:
+
+   ```bash
+   docker compose up -d --force-recreate homepage
+   ```
+
+`HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password, not necessarily its daemon RPC password. `mediabox.py` configures Tautulli to use Plex SSL when Plex has a `*.plex.direct` certificate; if your router blocks DNS rebinding, allow `plex.direct` so containers can resolve the LAN address. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
 
 ### VPN (Gluetun)
 

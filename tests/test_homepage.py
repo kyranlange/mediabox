@@ -60,6 +60,26 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn("url: http://locip:3000", wud_block)
         self.assertIn('key: "{{HOMEPAGE_VAR_WUD_API_KEY}}"', wud_block)
 
+    def test_speedtest_widgets_use_v2_api_tokens(self):
+        services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
+        text = services_yaml.read_text(encoding="utf-8")
+
+        for name, token in (
+            ("Speedtest", "HOMEPAGE_VAR_SPEEDTEST_API_KEY"),
+            ("Speedtest (VPN)", "HOMEPAGE_VAR_SPEEDTEST_VPN_API_KEY"),
+        ):
+            with self.subTest(widget=name):
+                match = re.search(
+                    rf"(?ms)^    - {re.escape(name)}:\n(.*?)(?=^    - |\Z)",
+                    text,
+                )
+                self.assertIsNotNone(match, f"{name} service card missing from prep/services.yaml")
+                assert match is not None
+                self.assertIn("type: speedtest", match.group(1))
+                self.assertIn("version: 2", match.group(1))
+                self.assertIn(f'key: "{{{{{token}}}}}"', match.group(1))
+                self.assertIn(token, homepage.HOMEPAGE_VAR_KEYS)
+
     def test_set_homepage_plex_url_updates_defaults_but_preserves_custom_url(self):
         hdir = self.root / "homepage"
         homepage.ensure_homepage_env(hdir)

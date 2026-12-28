@@ -157,6 +157,8 @@
         widget:
             type: speedtest
             url: http://locip:8765
+            version: 2
+            key: "{{HOMEPAGE_VAR_SPEEDTEST_API_KEY}}"
     - Speedtest (VPN):
         icon: "speedtest-tracker"
         href: "http://locip:8766"
@@ -167,6 +169,8 @@
         widget:
             type: speedtest
             url: http://locip:8766
+            version: 2
+            key: "{{HOMEPAGE_VAR_SPEEDTEST_VPN_API_KEY}}"
     - Tautulli:
         icon: "tautulli.png"
         href: "http://locip:8181"
