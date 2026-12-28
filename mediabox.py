@@ -74,35 +74,36 @@ def _prompt_text(prompt: str, default: str = "") -> str:
     return value if value else default
 
 
-def _prompt_media_directories() -> dict[str, str]:
-    print(
-        "\nIf you already have media directories you want to use, enter their full paths next.\n"
-        "Press Enter to let Mediabox create default directories under ./content.\n"
+def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[str, str]:
+    current = existing or {}
+    has_existing = any(current.values())
+    if has_existing:
+        print(
+            "\nEnter updated full paths for any media directories you want to change.\n"
+            "Press Enter to keep the current path in [brackets] (or use ./content if unset).\n"
+        )
+    else:
+        print(
+            "\nIf you already have media directories you want to use, enter their full paths next.\n"
+            "Press Enter to let Mediabox create default directories under ./content.\n"
+        )
+
+    specs = (
+        ("DLDIR", "Where do you store your DOWNLOADS?", "/path/to/downloads"),
+        ("TVDIR", "Where do you store your TV media?", "/path/to/tv"),
+        ("MISCDIR", "Where do you store your MISC media?", "/path/to/misc"),
+        ("MOVIEDIR", "Where do you store your MOVIE media?", "/path/to/movies"),
+        ("MUSICDIR", "Where do you store your MUSIC media?", "/path/to/music"),
+        ("BOOKDIR", "Where do you store your BOOK media?", "/path/to/books"),
+        ("PODCASTDIR", "Where do you store your PODCAST media?", "/path/to/podcasts"),
+        ("PHOTODIR", "Where do you store your PHOTO media?", "/path/to/photos"),
     )
-    return {
-        "DLDIR": _prompt_text(
-            "Where do you store your DOWNLOADS? (full path - /path/to/downloads): "
-        ),
-        "TVDIR": _prompt_text("Where do you store your TV media? (full path - /path/to/tv): "),
-        "MISCDIR": _prompt_text(
-            "Where do you store your MISC media? (full path - /path/to/misc): "
-        ),
-        "MOVIEDIR": _prompt_text(
-            "Where do you store your MOVIE media? (full path - /path/to/movies): "
-        ),
-        "MUSICDIR": _prompt_text(
-            "Where do you store your MUSIC media? (full path - /path/to/music): "
-        ),
-        "BOOKDIR": _prompt_text(
-            "Where do you store your BOOK media? (full path - /path/to/books): "
-        ),
-        "PODCASTDIR": _prompt_text(
-            "Where do you store your PODCAST media? (full path - /path/to/podcasts): "
-        ),
-        "PHOTODIR": _prompt_text(
-            "Where do you store your PHOTO media? (full path - /path/to/photos): "
-        ),
-    }
+    resolved: dict[str, str] = {}
+    for key, question, example in specs:
+        prev = current.get(key, "").strip()
+        prompt = f"{question} [{prev}]: " if prev else f"{question} (full path - {example}): "
+        resolved[key] = _prompt_text(prompt, default=prev)
+    return resolved
 
 
 def _safe_mkdir(path: Path) -> None:
@@ -849,7 +850,7 @@ def main() -> int:
         app_key = env_lib.generate_app_key()
 
     if change_dirs:
-        dirs = _prompt_media_directories()
+        dirs = _prompt_media_directories(existing=dirs)
 
     if not daemonun or not daemonpass:
         daemonun, daemonpass = _prompt_deluge_credentials()

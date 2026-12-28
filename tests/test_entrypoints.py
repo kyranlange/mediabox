@@ -34,6 +34,48 @@ class TestMediaboxHelpers(unittest.TestCase):
         self.assertIn("cannot be empty", err.getvalue())
         self.assertIn("':'", err.getvalue())
 
+    def test_prompt_media_directories_defaults_to_existing_paths(self):
+        existing = {
+            "DLDIR": "/mnt/dl",
+            "TVDIR": "/mnt/tv",
+            "MISCDIR": "/mnt/misc",
+            "MOVIEDIR": "/mnt/movies",
+            "MUSICDIR": "/mnt/music",
+            "BOOKDIR": "/mnt/books",
+            "PODCASTDIR": "/mnt/podcasts",
+            "PHOTODIR": "",
+        }
+        # Press Enter for all existing dirs except MOVIEDIR; enter new path for blank PHOTODIR.
+        inputs = iter(["", "", "", "/mnt/movies-new", "", "", "", "/mnt/photos"])
+        prompts: list[str] = []
+
+        def fake_input(prompt: str = "") -> str:
+            prompts.append(prompt)
+            return next(inputs)
+
+        with (
+            mock.patch("builtins.input", side_effect=fake_input),
+            mock.patch("sys.stdout", io.StringIO()),
+        ):
+            result = mediabox._prompt_media_directories(existing=existing)
+
+        self.assertEqual(
+            result,
+            {
+                "DLDIR": "/mnt/dl",
+                "TVDIR": "/mnt/tv",
+                "MISCDIR": "/mnt/misc",
+                "MOVIEDIR": "/mnt/movies-new",
+                "MUSICDIR": "/mnt/music",
+                "BOOKDIR": "/mnt/books",
+                "PODCASTDIR": "/mnt/podcasts",
+                "PHOTODIR": "/mnt/photos",
+            },
+        )
+        self.assertIn("[/mnt/dl]", prompts[0])
+        self.assertIn("[/mnt/tv]", prompts[1])
+        self.assertNotIn("[]", prompts[7])
+
     def test_sync_homepage_configs_catches_oserror_and_runtime_error(self):
         err = io.StringIO()
         with (
