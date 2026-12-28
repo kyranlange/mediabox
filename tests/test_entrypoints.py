@@ -477,7 +477,8 @@ class TestMediaboxHelpers(unittest.TestCase):
                 uid=os.getuid(),
                 gid=os.getgid(),
                 photo_dir=root / "immich-managed",
-                immich_version="v4",
+                repo_root=root,
+                cli_version="latest",
             )
 
     def test_configure_post_launch_skips_immich_provisioning_when_key_already_present(self):
@@ -1205,7 +1206,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
     def test_main_import_immich_flag_imports_without_stopping_stack(self):
         env_path = self._seed_existing_env()
         env_path.write_text(
-            env_path.read_text(encoding="utf-8") + "IP_ADDRESS=192.168.1.50\nIMMICH_VERSION=v4\n",
+            env_path.read_text(encoding="utf-8") + "IP_ADDRESS=192.168.1.50\n",
             encoding="utf-8",
         )
         source_dir = self.root / "existing-photos"
@@ -1216,6 +1217,8 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             docker_calls.append(args)
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
+        # Invoking --import-immich . from an outside cwd resolves against caller cwd, not REPO_ROOT.
+        os.chdir(source_dir)
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch("mediabox.os.geteuid", return_value=1000),
@@ -1230,7 +1233,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             mock.patch("sys.stdout", io.StringIO()),
             mock.patch("sys.stderr", io.StringIO()),
         ):
-            rc = mediabox.main(["--import-immich", str(source_dir)])
+            rc = mediabox.main(["--import-immich", "."])
 
         self.assertEqual(rc, 0)
         self.assertNotIn(["docker", "compose", "stop"], docker_calls)
@@ -1238,12 +1241,80 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             "http://192.168.1.50:2283",
             "admin@example.com",
             "admin-pw",
-            source_dir,
+            source_dir.resolve(),
             uid=os.getuid(),
             gid=os.getgid(),
             photo_dir=Path("/tmp/photos"),
-            immich_version="v4",
+            repo_root=self.root,
+            cli_version="latest",
         )
+
+    def test_main_import_immich_error_paths_and_interactive_prompt(self):
+        # Missing .env -> exit 1
+        err = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("sys.stderr", err),
+        ):
+            self.assertEqual(mediabox.main(["--import-immich", "/tmp"]), 1)
+
+        # Missing PHOTODIR in .env -> exit 1 (never silently skips overlap check)
+        env_path = self.root / ".env"
+        env_path.write_text("IP_ADDRESS=192.168.1.50\n", encoding="utf-8")
+        err2 = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("sys.stderr", err2),
+        ):
+            self.assertEqual(mediabox.main(["--import-immich", "/tmp"]), 1)
+        self.assertIn("PHOTODIR", err2.getvalue())
+
+        # Malformed IP_ADDRESS -> clean error and exit 1 (no uncaught ValueError)
+        env_path.write_text("IP_ADDRESS=bad host\nPHOTODIR=/tmp/photos\n", encoding="utf-8")
+        err3 = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("sys.stderr", err3),
+        ):
+            self.assertEqual(mediabox.main(["--import-immich", "/tmp"]), 1)
+        self.assertIn("IP_ADDRESS", err3.getvalue())
+
+        # Interactive --import-immich (no PATH) prompts for path and returns 1 on import failure
+        env_path.write_text("IP_ADDRESS=192.168.1.50\nPHOTODIR=/tmp/photos\n", encoding="utf-8")
+        src = self.root / "interactive-photos"
+        src.mkdir()
+        inputs = iter([str(src), "admin@example.com"])
+        err4 = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch(
+                "mediabox.immich_lib.wait_for_immich_ready",
+                return_value={"isInitialized": True},
+            ),
+            mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+            mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
+            mock.patch(
+                "mediabox.immich_lib.import_directory_via_cli",
+                side_effect=RuntimeError("upload failed"),
+            ),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err4),
+        ):
+            self.assertEqual(mediabox.main(["--import-immich"]), 1)
+        self.assertIn("upload failed", err4.getvalue())
+
+    def test_docs_cover_immich_storage_template_lock_and_cli_exception(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=false", readme_text)
+        self.assertIn("Storage Template Migration", readme_text)
+        agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("IMMICH_CONFIG_STORAGE_TEMPLATE_", agents_text)
+        self.assertIn("immich-cli", agents_text)
 
     def test_upgrade_prompts_for_missing_photodir_and_preserves_immich_env(self):
         env_path = self._seed_existing_env()

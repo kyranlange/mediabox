@@ -356,12 +356,14 @@ def _prompt_immich_photo_import(
     locip: str,
     *,
     photo_dir: str,
-    immich_version: str = immich_lib.DEFAULT_IMMICH_VERSION,
+    cli_version: str = immich_lib.DEFAULT_IMMICH_CLI_VERSION,
     creds: dict[str, str] | None = None,
     source_path: str | None = None,
+    caller_cwd: Path | None = None,
 ) -> int:
     """Optionally import an existing photo directory into Immich via immich-cli."""
     base_url = f"http://{locip}:2283"
+    base_cwd = Path.cwd() if caller_cwd is None else caller_cwd
     try:
         if source_path is None:
             if not sys_lib.prompt_yes_no(
@@ -384,6 +386,10 @@ def _prompt_immich_photo_import(
                 if not source_raw:
                     return 0
 
+        resolved_source = Path(source_raw).expanduser()
+        if not resolved_source.is_absolute():
+            resolved_source = (base_cwd / resolved_source).resolve()
+
         if creds and creds.get("email") and creds.get("password"):
             email = creds["email"]
             password = creds["password"]
@@ -396,16 +402,19 @@ def _prompt_immich_photo_import(
             if not password:
                 return 0
 
-        print(f"Importing photos from '{source_raw}' into Immich via immich-cli...")
+        print(f"Importing photos from '{resolved_source}' into Immich via immich-cli...")
         immich_lib.import_directory_via_cli(
             base_url,
             email,
             password,
-            Path(source_raw),
+            resolved_source,
+            # Run ephemeral read-only immich-cli as the operator UID/GID so it can read
+            # operator-owned source archives without requiring chown to mediabox.
             uid=os.getuid(),
             gid=os.getgid(),
             photo_dir=Path(photo_dir) if photo_dir else None,
-            immich_version=immich_version,
+            repo_root=REPO_ROOT,
+            cli_version=cli_version,
         )
         print("Immich photo import complete.")
         return 0
@@ -436,7 +445,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _run_standalone_immich_import(source_arg: str) -> int:
+def _run_standalone_immich_import(source_arg: str, *, caller_cwd: Path) -> int:
     """Import photos into an already-running Immich instance without touching the stack."""
     env_path = Path(".env")
     if not env_path.is_file():
@@ -449,12 +458,21 @@ def _run_standalone_immich_import(source_arg: str) -> int:
         return 1
 
     photo_dir = (env_lib.read_env_var(env_path, "PHOTODIR") or "").strip()
-    immich_version = (
-        env_lib.read_env_var(env_path, "IMMICH_VERSION") or immich_lib.DEFAULT_IMMICH_VERSION
+    if not photo_dir:
+        print("PHOTODIR is missing from .env; run './mediabox.sh' first.", file=sys.stderr)
+        return 1
+
+    cli_version = (
+        env_lib.read_env_var(env_path, "IMMICH_CLI_VERSION")
+        or immich_lib.DEFAULT_IMMICH_CLI_VERSION
     ).strip()
 
     base_url = f"http://{locip}:2283"
-    cfg = immich_lib.wait_for_immich_ready(base_url, timeout=10.0)
+    try:
+        cfg = immich_lib.wait_for_immich_ready(base_url, timeout=10.0)
+    except ValueError as exc:
+        print(f"Invalid IP_ADDRESS in .env ({exc}).", file=sys.stderr)
+        return 1
     if cfg is None:
         print(
             f"Immich is not reachable at {base_url}. Ensure immich-server is running and try again.",
@@ -471,8 +489,9 @@ def _run_standalone_immich_import(source_arg: str) -> int:
     return _prompt_immich_photo_import(
         locip,
         photo_dir=photo_dir,
-        immich_version=immich_version,
+        cli_version=cli_version,
         source_path=source_arg,
+        caller_cwd=caller_cwd,
     )
 
 
@@ -619,7 +638,8 @@ def _configure_post_launch(
     plex_url: str = "",
     plex_is_https: bool = False,
     photo_dir: str = "",
-    immich_version: str = immich_lib.DEFAULT_IMMICH_VERSION,
+    cli_version: str = immich_lib.DEFAULT_IMMICH_CLI_VERSION,
+    caller_cwd: Path | None = None,
 ) -> int:
     print("Configuring Deluge and Jackett")
     print("This may take a few minutes...\n")
@@ -866,8 +886,9 @@ def _configure_post_launch(
         _prompt_immich_photo_import(
             locip,
             photo_dir=photo_dir,
-            immich_version=immich_version,
+            cli_version=cli_version,
             creds=immich_creds,
+            caller_cwd=caller_cwd,
         )
 
     stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
@@ -884,6 +905,7 @@ def _configure_post_launch(
 
 
 def main(argv: list[str] | None = None) -> int:
+    caller_cwd = Path.cwd()
     os.chdir(REPO_ROOT)
 
     if os.geteuid() == 0:
@@ -892,7 +914,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = _parse_args([] if argv is None else argv)
     if args.import_immich is not None:
-        return _run_standalone_immich_import(args.import_immich)
+        return _run_standalone_immich_import(args.import_immich, caller_cwd=caller_cwd)
 
     try:
         puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
@@ -1190,8 +1212,9 @@ def main(argv: list[str] | None = None) -> int:
             )
     print()
 
-    immich_version = (
-        env_lib.read_env_var(env_path, "IMMICH_VERSION") or immich_lib.DEFAULT_IMMICH_VERSION
+    cli_version = (
+        env_lib.read_env_var(env_path, "IMMICH_CLI_VERSION")
+        or immich_lib.DEFAULT_IMMICH_CLI_VERSION
     ).strip()
     rc = _configure_post_launch(
         locip,
@@ -1203,7 +1226,8 @@ def main(argv: list[str] | None = None) -> int:
         plex_url=plex_url,
         plex_is_https=plex_is_https,
         photo_dir=dirs["PHOTODIR"],
-        immich_version=immich_version,
+        cli_version=cli_version,
+        caller_cwd=caller_cwd,
     )
     if rc != 0:
         return rc

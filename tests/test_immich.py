@@ -343,13 +343,18 @@ class TestImmichClient(unittest.TestCase):
             captured_env_path: Path | None = None
 
             def api_handler(
-                method: str, path: str, _body: bytes | None, headers: dict[str, str]
+                method: str, path: str, body: bytes | None, headers: dict[str, str]
             ) -> _FakeResponse:
                 api_calls.append((method, path))
                 if path == "/api/auth/login":
                     return _FakeResponse(201, json.dumps({"accessToken": "tok-import-1"}))
                 if path == "/api/api-keys":
                     self.assertEqual(headers.get("Authorization"), "Bearer tok-import-1")
+                    payload = json.loads((body or b"{}").decode("utf-8"))
+                    self.assertEqual(
+                        payload,
+                        {"name": "Mediabox One-Time Import", "permissions": ["all"]},
+                    )
                     return _FakeResponse(
                         201,
                         json.dumps({"secret": "temp-upload-secret", "apiKey": {"id": "key-42"}}),
@@ -386,7 +391,6 @@ class TestImmichClient(unittest.TestCase):
                     uid=1000,
                     gid=1000,
                     photo_dir=photo_dir,
-                    immich_version="v4",
                     runner=fake_runner,
                 )
 
@@ -400,11 +404,12 @@ class TestImmichClient(unittest.TestCase):
                 ],
             )
             self.assertIn("--rm", captured_args)
+            self.assertIn("--name", captured_args)
             self.assertIn("--user", captured_args)
             self.assertIn("1000:1000", captured_args)
             self.assertIn("no-new-privileges:true", captured_args)
             self.assertIn(f"{source.resolve()}:/import:ro", captured_args)
-            self.assertIn("ghcr.io/immich-app/immich-cli:v4", captured_args)
+            self.assertIn("ghcr.io/immich-app/immich-cli:latest", captured_args)
             self.assertEqual(captured_args[-3:], ["upload", "--recursive", "/import"])
             # Secret is passed only via chmod-600 temp env file, never on argv, and removed afterwards.
             self.assertNotIn("temp-upload-secret", " ".join(captured_args))
@@ -450,17 +455,116 @@ class TestImmichClient(unittest.TestCase):
                 ],
             )
 
+            # Interruption mid-upload force-removes the named container and revokes key/session.
+            api_calls.clear()
+            runner_calls: list[list[str]] = []
+
+            def interrupted_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+                runner_calls.append(list(args))
+                if args[:2] == ["docker", "run"]:
+                    raise KeyboardInterrupt
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            with (
+                mock.patch(
+                    "lib.immich.http.client.HTTPConnection",
+                    side_effect=lambda host, port, timeout: _FakeConnection(
+                        api_handler, host, port, timeout
+                    ),
+                ),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                immich_lib.import_directory_via_cli(
+                    "http://192.168.1.50:2283",
+                    "admin@example.com",
+                    "pw-secret",
+                    source,
+                    uid=1000,
+                    gid=1000,
+                    photo_dir=photo_dir,
+                    runner=interrupted_runner,
+                )
+
+            name_idx = runner_calls[0].index("--name") + 1
+            cname = runner_calls[0][name_idx]
+            self.assertIn(["docker", "rm", "-f", cname], runner_calls)
+            self.assertEqual(
+                api_calls,
+                [
+                    ("POST", "/api/auth/login"),
+                    ("POST", "/api/api-keys"),
+                    ("DELETE", "/api/api-keys/key-42"),
+                    ("POST", "/api/auth/logout"),
+                ],
+            )
+
+            # Failed DELETE /api/api-keys/{id} emits a warning without leaking the token/secret.
+            def delete_fail_handler(
+                method: str, path: str, _body: bytes | None, _headers: dict[str, str]
+            ) -> _FakeResponse:
+                if path == "/api/auth/login":
+                    return _FakeResponse(201, json.dumps({"accessToken": "tok-del-fail"}))
+                if path == "/api/api-keys":
+                    return _FakeResponse(
+                        201,
+                        json.dumps({"secret": "sec-del-fail", "apiKey": {"id": "key-99"}}),
+                    )
+                if path == "/api/api-keys/key-99" and method == "DELETE":
+                    return _FakeResponse(500, json.dumps({"message": "db error"}))
+                if path == "/api/auth/logout":
+                    return _FakeResponse(200, json.dumps({"successful": True}))
+                raise AssertionError(f"Unexpected request {method} {path}")
+
+            warn = io.StringIO()
+            with mock.patch(
+                "lib.immich.http.client.HTTPConnection",
+                side_effect=lambda host, port, timeout: _FakeConnection(
+                    delete_fail_handler, host, port, timeout
+                ),
+            ):
+                immich_lib.import_directory_via_cli(
+                    "http://192.168.1.50:2283",
+                    "admin@example.com",
+                    "pw-secret",
+                    source,
+                    uid=1000,
+                    gid=1000,
+                    photo_dir=photo_dir,
+                    runner=fake_runner,
+                    warning_stream=warn,
+                )
+            self.assertIn("500", warn.getvalue())
+            self.assertNotIn("tok-del-fail", warn.getvalue())
+            self.assertNotIn("sec-del-fail", warn.getvalue())
+
     def test_import_directory_via_cli_rejects_missing_dir_and_photodir_overlap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             photo_dir = root / "immich-data"
             nested = photo_dir / "library"
             nested.mkdir(parents=True)
+            repo_dir = root / "mediabox-repo"
+            repo_dir.mkdir()
             missing = root / "does-not-exist"
             plain_file = root / "file.jpg"
             plain_file.write_text("x", encoding="utf-8")
+            link_to_photo = root / "link-to-photo"
+            link_to_photo.symlink_to(photo_dir)
+            colon_dir = root / "bad:colon"
+            colon_dir.mkdir()
 
-            for bad_src in (missing, plain_file, photo_dir, nested):
+            # Rejects missing, file, photo_dir, nested, parent-of-photo_dir (root),
+            # symlink to photo_dir, colon path, and repo_root itself.
+            for bad_src in (
+                missing,
+                plain_file,
+                photo_dir,
+                nested,
+                root,
+                link_to_photo,
+                colon_dir,
+                repo_dir,
+            ):
                 with self.assertRaises(ValueError):
                     immich_lib.import_directory_via_cli(
                         "http://192.168.1.50:2283",
@@ -470,6 +574,7 @@ class TestImmichClient(unittest.TestCase):
                         uid=os.getuid(),
                         gid=os.getgid(),
                         photo_dir=photo_dir,
+                        repo_root=repo_dir,
                     )
 
 

@@ -297,6 +297,10 @@ services:
             - IMMICH_MACHINE_LEARNING_URL=http://immich-machine-learning:3003
             # Organize managed uploads into library/<user>/YYYY/MM/<filename> so
             # originals stay cleanly browsable and one-way mirrorable (e.g. Syncthing).
+            # Locks these two fields read-only in Immich's Storage Template UI; disable
+            # via IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=false in .env or override the
+            # template in docker-compose.override.yml (Compose ${...:-...} stops at '}').
+            # Existing uploads in upload/ require Immich's Storage Template Migration job.
             - IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=${IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED:-true}
             - 'IMMICH_CONFIG_STORAGE_TEMPLATE_TEMPLATE={{y}}/{{MM}}/{{filename}}'
             - TZ=${TZ}

@@ -83,7 +83,12 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   `COMPOSE_FILE` in `.env` when `/dev/dri/renderD*` and `render`/`video` groups exist (preserving
   custom `COMPOSE_FILE` entries and `docker-compose.override.yml`), mounting `/dev/dri` with
   `RENDERGRP`/`VIDEOGRP` and enabling VAAPI via
-  `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`);
+  `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`; `immich-server` also sets
+  `IMMICH_CONFIG_STORAGE_TEMPLATE_*` with a hardcoded `'{{y}}/{{MM}}/{{filename}}'` template
+  because Compose `${...:-...}` interpolation breaks on `}`, locking those fields read-only in
+  Immich's UI; `mediabox.py --import-immich` runs ephemeral `ghcr.io/immich-app/immich-cli:latest`
+  with `/import:ro` and a `chmod 600` temp `--env-file` as operator `os.getuid():os.getgid()` so
+  it can read operator-owned source archives without changing host ownership);
   `wud` mounts `./docker-compose.yml`
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
   is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`), with

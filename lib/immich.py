@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
+import secrets
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -18,7 +22,7 @@ MAX_RESPONSE_BYTES = 65536
 HOMEPAGE_API_KEY_NAME = "Mediabox Homepage"
 HOMEPAGE_API_KEY_PERMISSIONS: tuple[str, ...] = ("server.statistics",)
 IMPORT_API_KEY_NAME = "Mediabox One-Time Import"
-DEFAULT_IMMICH_VERSION = "v4"
+DEFAULT_IMMICH_CLI_VERSION = "latest"
 IMMICH_CLI_IMAGE_PREFIX = "ghcr.io/immich-app/immich-cli"
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -202,8 +206,12 @@ def _default_cli_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, text=True, check=False)
 
 
-def _validate_import_source(source_dir: Path, photo_dir: Path | None) -> Path:
-    """Validate source_dir is an existing directory disjoint from Immich's PHOTODIR."""
+def _validate_import_source(
+    source_dir: Path,
+    photo_dir: Path | None,
+    repo_root: Path | None = None,
+) -> Path:
+    """Validate source_dir is an existing directory disjoint from PHOTODIR and REPO_ROOT."""
     if not source_dir.is_dir():
         raise ValueError(f"Import source directory does not exist: {source_dir}")
     resolved_src = source_dir.resolve()
@@ -221,6 +229,13 @@ def _validate_import_source(source_dir: Path, photo_dir: Path | None) -> Path:
                 f"Import source '{resolved_src}' overlaps Immich PHOTODIR '{resolved_photo}'; "
                 "use a separate PHOTODIR before importing."
             )
+    if repo_root is not None:
+        resolved_repo = repo_root.resolve()
+        if resolved_src == resolved_repo or resolved_repo.is_relative_to(resolved_src):
+            raise ValueError(
+                f"Refusing to mount Mediabox repository '{resolved_repo}' (which contains "
+                "secret .env files) into immich-cli."
+            )
     return resolved_src
 
 
@@ -233,26 +248,28 @@ def import_directory_via_cli(
     uid: int,
     gid: int,
     photo_dir: Path | None = None,
-    immich_version: str = DEFAULT_IMMICH_VERSION,
+    repo_root: Path | None = None,
+    cli_version: str = DEFAULT_IMMICH_CLI_VERSION,
     request_timeout: float = 10.0,
     runner: CommandRunner | None = None,
     warning_stream: TextIO | None = None,
 ) -> None:
     """Import an existing photo directory into Immich via containerised immich-cli.
 
-    Mounts source_dir read-only inside an ephemeral non-root immich-cli container,
-    passes a temporary API key via a chmod-600 env file (never on argv), and
-    deletes the env file, temporary API key, and login session in finally.
+    Mounts source_dir read-only inside a named ephemeral non-root immich-cli
+    container, passes a temporary API key via a chmod-600 env file (never on
+    argv), traps SIGTERM/SIGHUP so finally executes on disconnect, and cleans
+    up the container, env file, temporary API key, and login session in finally.
     """
     _parse_base_url(base_url)
     if not email.strip() or not password:
         raise ValueError("Immich login email and password must be non-empty.")
 
-    tag = immich_version.strip() or DEFAULT_IMMICH_VERSION
+    tag = cli_version.strip() or DEFAULT_IMMICH_CLI_VERSION
     if any(ch.isspace() or ord(ch) < 32 for ch in tag):
-        raise ValueError(f"Invalid Immich CLI version tag: {immich_version!r}")
+        raise ValueError(f"Invalid Immich CLI version tag: {cli_version!r}")
 
-    resolved_src = _validate_import_source(source_dir, photo_dir)
+    resolved_src = _validate_import_source(source_dir, photo_dir, repo_root=repo_root)
 
     login_status, login_data = _json_request(
         base_url,
@@ -272,6 +289,22 @@ def import_directory_via_cli(
     run = _default_cli_runner if runner is None else runner
     key_id: str | None = None
     tmp_env_path: Path | None = None
+    container_name = f"mediabox-immich-cli-{secrets.token_hex(6)}"
+    container_started = False
+    container_finished = False
+
+    # Trap SIGTERM/SIGHUP on the main thread so SSH disconnects still run finally cleanup.
+    prev_handlers: dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():
+
+        def _handle_term(signum: int, _frame: Any) -> None:
+            raise InterruptedError(f"Interrupted by signal {signum}")
+
+        for sig_name in ("SIGTERM", "SIGHUP"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _handle_term)
 
     try:
         # immich-cli requires full user-scoped permissions for asset hashing + upload;
@@ -287,19 +320,22 @@ def import_directory_via_cli(
         if not 200 <= key_status < 300 or not isinstance(key_data, dict):
             raise RuntimeError(f"Immich upload API key creation failed (HTTP {key_status}).")
 
-        secret = key_data.get("secret")
+        # Record key_id before validating secret so a malformed secret still revokes the key.
         api_key_obj = key_data.get("apiKey")
+        if isinstance(api_key_obj, dict) and isinstance(api_key_obj.get("id"), str):
+            candidate_id = api_key_obj["id"].strip()
+            if candidate_id:
+                key_id = candidate_id
+
+        secret = key_data.get("secret")
         if (
-            not isinstance(secret, str)
+            key_id is None
+            or not isinstance(secret, str)
             or not secret.strip()
             or "\n" in secret
             or "\r" in secret
-            or not isinstance(api_key_obj, dict)
-            or not isinstance(api_key_obj.get("id"), str)
-            or not api_key_obj["id"].strip()
         ):
             raise RuntimeError("Immich returned an invalid upload API key response.")
-        key_id = api_key_obj["id"].strip()
 
         fd, tmp_name = tempfile.mkstemp(prefix="mediabox-immich-cli.")
         tmp_env_path = Path(tmp_name)
@@ -318,6 +354,8 @@ def import_directory_via_cli(
             "docker",
             "run",
             "--rm",
+            "--name",
+            container_name,
             "--user",
             f"{uid}:{gid}",
             "--security-opt",
@@ -333,10 +371,18 @@ def import_directory_via_cli(
             "--recursive",
             "/import",
         ]
+        container_started = True
         proc = run(cmd)
+        container_finished = True
         if proc.returncode != 0:
             raise RuntimeError(f"Immich CLI upload exited with status {proc.returncode}.")
     finally:
+        for sig, handler in prev_handlers.items():
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(sig, handler)
+        if container_started and not container_finished:
+            with contextlib.suppress(OSError, RuntimeError):
+                run(["docker", "rm", "-f", container_name])
         if tmp_env_path is not None:
             tmp_env_path.unlink(missing_ok=True)
         if key_id is not None:
