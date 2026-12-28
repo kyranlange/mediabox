@@ -1,6 +1,7 @@
 """Unit tests for mediabox.py and change_vpn.py entrypoint orchestration."""
 
 import base64
+import errno
 import io
 import json
 import os
@@ -426,25 +427,140 @@ class TestMediaboxHelpers(unittest.TestCase):
 
     def test_resolve_compose_file_enables_vaapi_only_when_dri_and_groups_present(self):
         with tempfile.TemporaryDirectory() as tmp:
-            dri_dir = Path(tmp) / "dri"
-            dri_dir.mkdir()
-            missing_dri = Path(tmp) / "no-dri"
+            root = Path(tmp)
+            empty_dri = root / "dri-empty"
+            empty_dri.mkdir()
+            card_only_dri = root / "dri-card-only"
+            card_only_dri.mkdir()
+            (card_only_dri / "card0").write_text("", encoding="utf-8")
+            render_dri = root / "dri-render"
+            render_dri.mkdir()
+            (render_dri / "renderD128").write_text("", encoding="utf-8")
+            missing_dri = root / "no-dri"
+            override_missing = root / "no-override.yml"
+            override_present = root / "docker-compose.override.yml"
+            override_present.write_text("services: {}\n", encoding="utf-8")
+
+            # Empty /dev/dri or card0-only hosts must NOT enable VAAPI and must omit COMPOSE_FILE.
+            self.assertIsNone(
+                mediabox._resolve_compose_file(
+                    109, 44, dri_path=empty_dri, override_path=override_missing
+                )
+            )
+            self.assertIsNone(
+                mediabox._resolve_compose_file(
+                    109, 44, dri_path=card_only_dri, override_path=override_missing
+                )
+            )
+            self.assertIsNone(
+                mediabox._resolve_compose_file(
+                    None, 44, dri_path=render_dri, override_path=override_missing
+                )
+            )
+            self.assertIsNone(
+                mediabox._resolve_compose_file(
+                    109, None, dri_path=render_dri, override_path=override_missing
+                )
+            )
+            self.assertIsNone(
+                mediabox._resolve_compose_file(
+                    109, 44, dri_path=missing_dri, override_path=override_missing
+                )
+            )
+
+            # Host with renderD* + groups enables VAAPI (and preserves docker-compose.override.yml).
             self.assertEqual(
-                mediabox._resolve_compose_file(109, 44, dri_path=dri_dir),
+                mediabox._resolve_compose_file(
+                    109, 44, dri_path=render_dri, override_path=override_missing
+                ),
                 "docker-compose.yml:docker-compose.vaapi.yml",
             )
             self.assertEqual(
-                mediabox._resolve_compose_file(None, 44, dri_path=dri_dir),
-                "docker-compose.yml",
+                mediabox._resolve_compose_file(
+                    109, 44, dri_path=render_dri, override_path=override_present
+                ),
+                "docker-compose.yml:docker-compose.vaapi.yml:docker-compose.override.yml",
+            )
+
+            # Preserves custom COMPOSE_FILE or explicit opt-out on GPU hosts.
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    existing_compose_file="docker-compose.yml:docker-compose.custom.yml",
+                    dri_path=render_dri,
+                    override_path=override_missing,
+                ),
+                "docker-compose.yml:docker-compose.custom.yml",
             )
             self.assertEqual(
-                mediabox._resolve_compose_file(109, None, dri_path=dri_dir),
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    existing_compose_file="docker-compose.yml",
+                    dri_path=render_dri,
+                    override_path=override_missing,
+                ),
                 "docker-compose.yml",
+            )
+
+            # On headless hosts, strips only docker-compose.vaapi.yml while keeping custom files.
+            self.assertIsNone(
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    existing_compose_file="docker-compose.yml:docker-compose.vaapi.yml",
+                    dri_path=missing_dri,
+                    override_path=override_missing,
+                )
             )
             self.assertEqual(
-                mediabox._resolve_compose_file(109, 44, dri_path=missing_dri),
-                "docker-compose.yml",
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    existing_compose_file=(
+                        "docker-compose.yml:docker-compose.vaapi.yml:docker-compose.custom.yml"
+                    ),
+                    dri_path=missing_dri,
+                    override_path=override_missing,
+                ),
+                "docker-compose.yml:docker-compose.custom.yml",
             )
+
+    def test_safe_mkdir_and_warn_container_permissions_handle_non_permission_oserror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dangling = root / "broken-photos"
+            dangling.symlink_to(root / "nonexistent-target")
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                mediabox._safe_mkdir(dangling)
+            self.assertIn("Warning:", err.getvalue())
+
+            err2 = io.StringIO()
+            orig = Path.cwd()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(
+                        Path,
+                        "is_dir",
+                        side_effect=OSError(errno.ESTALE, "Stale file handle"),
+                    ),
+                    mock.patch("sys.stderr", err2),
+                ):
+                    mediabox._warn_container_permissions(112, 113, "/tmp/books", "/mnt/stale")
+            finally:
+                os.chdir(orig)
+            self.assertIn("Warning:", err2.getvalue())
+
+    def test_agents_setup_commands_include_vaapi_compose_file(self):
+        agents_text = (Path(__file__).resolve().parent.parent / "AGENTS.md").read_text(
+            encoding="utf-8"
+        )
+        setup_section = agents_text.split("## Setup", 1)[1]
+        self.assertIn('"docker-compose.vaapi.yml"', setup_section)
+        self.assertIn("-f docker-compose.yml -f docker-compose.vaapi.yml", setup_section)
 
     def test_configure_post_launch_persists_keys_and_recreates_homepage_on_immich_cancel(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -509,6 +625,45 @@ class TestMediaboxHelpers(unittest.TestCase):
                 hp_text = (root / "homepage" / ".env").read_text(encoding="utf-8")
                 self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY=radarr_keep_on_cancel", hp_text)
                 self.assertIn("HOMEPAGE_VAR_SPEEDTEST_API_KEY=st_tok_1", hp_text)
+                self.assertEqual(
+                    compose_calls.count(
+                        ["docker", "compose", "up", "-d", "--force-recreate", "homepage"]
+                    ),
+                    1,
+                )
+
+                # Ctrl-C during Immich readiness poll also preserves keys & recreates homepage
+                compose_calls.clear()
+                (root / "sonarr").mkdir()
+                (root / "sonarr" / "config.xml").write_text(
+                    "<Config><ApiKey>sonarr_keep_on_poll_cancel</ApiKey></Config>",
+                    encoding="utf-8",
+                )
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch("mediabox._docker_service_cmd"),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=("http://192.168.1.10:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.immich_lib.wait_for_immich_ready",
+                        side_effect=KeyboardInterrupt,
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    try:
+                        rc2 = mediabox._configure_post_launch(
+                            "192.168.1.10", "mediabox", "secret", False, 112, 113
+                        )
+                    except KeyboardInterrupt:
+                        self.fail("KeyboardInterrupt escaped wait_for_immich_ready")
+
+                self.assertEqual(rc2, 0)
                 self.assertEqual(
                     compose_calls.count(
                         ["docker", "compose", "up", "-d", "--force-recreate", "homepage"]

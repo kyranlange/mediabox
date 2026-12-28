@@ -80,8 +80,10 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   dedicated `immich` bridge network for service DNS and are excluded from WUD auto-recreate
   (`immich-postgres` keeps its upstream entrypoint for `initdb`, while the other three run as
   `user: "${PUID}:${PGID}"`; `mediabox.py` enables optional `docker-compose.vaapi.yml` via
-  `COMPOSE_FILE` in `.env` when `/dev/dri` and `render`/`video` groups exist, mounting `/dev/dri`
-  with `RENDERGRP`/`VIDEOGRP` and enabling VAAPI via `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`);
+  `COMPOSE_FILE` in `.env` when `/dev/dri/renderD*` and `render`/`video` groups exist (preserving
+  custom `COMPOSE_FILE` entries and `docker-compose.override.yml`), mounting `/dev/dri` with
+  `RENDERGRP`/`VIDEOGRP` and enabling VAAPI via
+  `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`);
   `wud` mounts `./docker-compose.yml`
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
   is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`), with
@@ -169,7 +171,7 @@ Validation commands safe to run in a checkout without starting the stack:
 - YAML syntax:
   ```bash
   python3 -c 'import glob, yaml
-  for p in ["docker-compose.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml"), "plex-meta-manager/config.yml.template"]:
+  for p in ["docker-compose.yml", "docker-compose.vaapi.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml"), "plex-meta-manager/config.yml.template"]:
       yaml.safe_load(open(p))'
   ```
 - Compose config validation (use a temporary env file outside the repo and remove any temporary
@@ -177,4 +179,5 @@ Validation commands safe to run in a checkout without starting the stack:
   afterwards if absent):
   ```bash
   docker compose --env-file /tmp/mediabox.env config -q
+  docker compose -f docker-compose.yml -f docker-compose.vaapi.yml --env-file /tmp/mediabox.env config -q
   ```

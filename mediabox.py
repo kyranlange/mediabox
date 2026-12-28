@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import os
 import shutil
@@ -107,9 +108,9 @@ def _prompt_media_directories() -> dict[str, str]:
 def _safe_mkdir(path: Path) -> None:
     try:
         path.mkdir(parents=True, exist_ok=True)
-    except PermissionError:
+    except OSError as exc:
         print(
-            f"Warning: could not create directory '{path}' (permission denied); "
+            f"Warning: could not create directory '{path}' ({exc}); "
             "ensure it exists and is writable by the 'mediabox' account.",
             file=sys.stderr,
         )
@@ -147,15 +148,56 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
     return resolved
 
 
+def _has_vaapi_render_node(dri_path: Path) -> bool:
+    """Return True when dri_path contains at least one DRM render node (/dev/dri/renderD*)."""
+    try:
+        return dri_path.is_dir() and any(
+            entry.name.startswith("renderD") for entry in dri_path.iterdir()
+        )
+    except OSError:
+        return False
+
+
 def _resolve_compose_file(
     render_grp: int | None,
     video_grp: int | None,
+    *,
+    existing_compose_file: str = "",
     dri_path: Path = Path("/dev/dri"),
-) -> str:
-    """Include docker-compose.vaapi.yml only when /dev/dri and render/video groups exist."""
-    if dri_path.is_dir() and render_grp is not None and video_grp is not None:
-        return "docker-compose.yml:docker-compose.vaapi.yml"
-    return "docker-compose.yml"
+    override_path: Path = Path("docker-compose.override.yml"),
+) -> str | None:
+    """Resolve COMPOSE_FILE for optional VAAPI without discarding user overrides.
+
+    Enables docker-compose.vaapi.yml only when a /dev/dri/renderD* node and
+    host render/video groups exist. Preserves existing custom COMPOSE_FILE
+    entries (including explicit VAAPI opt-outs), appends docker-compose.override.yml
+    when present if COMPOSE_FILE must be written, and returns None (omitting
+    COMPOSE_FILE from .env) when VAAPI is inactive and no custom entries remain.
+    """
+    vaapi_ready = (
+        render_grp is not None and video_grp is not None and _has_vaapi_render_node(dri_path)
+    )
+    existing_entries = [part.strip() for part in existing_compose_file.split(":") if part.strip()]
+
+    if existing_entries:
+        if vaapi_ready:
+            return ":".join(existing_entries)
+        remaining = [entry for entry in existing_entries if entry != "docker-compose.vaapi.yml"]
+        if not remaining or remaining in (
+            ["docker-compose.yml"],
+            ["docker-compose.yml", "docker-compose.override.yml"],
+        ):
+            return None
+        return ":".join(remaining)
+
+    if not vaapi_ready:
+        return None
+
+    entries = ["docker-compose.yml", "docker-compose.vaapi.yml"]
+    with contextlib.suppress(OSError):
+        if override_path.is_file():
+            entries.append(override_path.name)
+    return ":".join(entries)
 
 
 def _write_mediabox_env(
@@ -223,18 +265,18 @@ def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
 def _provision_immich_homepage_key(locip: str) -> str | None:
     """Optionally create the first Immich admin and mint a scoped Homepage API key."""
     base_url = f"http://{locip}:2283"
-    print("Checking Immich readiness for optional Homepage API key setup...")
-    cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
-    if cfg is None:
-        print(
-            "Warning: Immich did not respond in time; create HOMEPAGE_VAR_IMMICH_API_KEY "
-            f"later at {base_url}.",
-            file=sys.stderr,
-        )
-        return None
-
-    is_initialized = bool(cfg.get("isInitialized"))
     try:
+        print("Checking Immich readiness for optional Homepage API key setup...")
+        cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
+        if cfg is None:
+            print(
+                "Warning: Immich did not respond in time; create HOMEPAGE_VAR_IMMICH_API_KEY "
+                f"later at {base_url}.",
+                file=sys.stderr,
+            )
+            return None
+
+        is_initialized = bool(cfg.get("isInitialized"))
         if not is_initialized:
             if not sys_lib.prompt_yes_no(
                 "Immich has no administrator account yet. Create one and generate a "
@@ -307,7 +349,16 @@ def _warn_container_permissions(puid: int, pgid: int, book_dir: str, photo_dir: 
         (Path("immich/model-cache"), "immich-machine-learning"),
     )
     for path, service in targets:
-        if path.is_dir() and not migrate.check_dir_writable_by_ids(path, puid, pgid):
+        try:
+            is_dir = path.is_dir()
+            writable = migrate.check_dir_writable_by_ids(path, puid, pgid) if is_dir else True
+        except OSError as exc:
+            print(
+                f"Warning: could not check permissions on '{path}' for '{service}' ({exc}).",
+                file=sys.stderr,
+            )
+            continue
+        if is_dir and not writable:
             print(
                 f"Warning: '{path}' is not writable by '{LOCAL_USERNAME}' ({puid}:{pgid}), "
                 f"which '{service}' runs as. Fix with:\n"
@@ -714,6 +765,7 @@ def main() -> int:
 
     # Read existing values and preserve any manual/extra variables (e.g. LOG_LEVEL).
     extra_env_lines = env_lib.collect_extra_env_lines(env_path) if is_upgrade else []
+    existing_compose_file = env_lib.read_env_var(env_path, "COMPOSE_FILE") or ""
     daemonun = env_lib.read_env_var(env_path, "CPDAEMONUN") or ""
     daemonpass = env_lib.read_env_var(env_path, "CPDAEMONPASS") or ""
     piauname = env_lib.read_env_var(env_path, "PIAUNAME") or ""
@@ -895,34 +947,40 @@ def main() -> int:
             _safe_mkdir(Path(rel_dir))
 
         print("Creating the .env file with the values we have gathered\n")
-        compose_file = _resolve_compose_file(render_grp, video_grp)
-        managed_values = [
-            ("COMPOSE_FILE", compose_file),
-            ("HOSTNAME", thishost),
-            ("IP_ADDRESS", locip),
-            ("PUID", str(puid)),
-            ("PGID", str(pgid)),
-            ("DOCKERGRP", "" if docker_grp is None else str(docker_grp)),
-            ("RENDERGRP", "" if render_grp is None else str(render_grp)),
-            ("VIDEOGRP", "" if video_grp is None else str(video_grp)),
-            ("DLDIR", dirs["DLDIR"]),
-            ("TVDIR", dirs["TVDIR"]),
-            ("MISCDIR", dirs["MISCDIR"]),
-            ("MOVIEDIR", dirs["MOVIEDIR"]),
-            ("MUSICDIR", dirs["MUSICDIR"]),
-            ("BOOKDIR", dirs["BOOKDIR"]),
-            ("PODCASTDIR", dirs["PODCASTDIR"]),
-            ("PHOTODIR", dirs["PHOTODIR"]),
-            ("PIAUNAME", piauname),
-            ("PIAPASS", piapass),
-            ("CIDR_ADDRESS", lannet),
-            ("TZ", time_zone),
-            ("PMSTOKEN", pmstoken),
-            ("VPN_REGION", vpnregion),
-            ("CPDAEMONUN", daemonun),
-            ("CPDAEMONPASS", daemonpass),
-            ("APP_KEY", app_key),
-        ]
+        compose_file = _resolve_compose_file(
+            render_grp, video_grp, existing_compose_file=existing_compose_file
+        )
+        managed_values: list[tuple[str, str]] = []
+        if compose_file is not None:
+            managed_values.append(("COMPOSE_FILE", compose_file))
+        managed_values.extend(
+            [
+                ("HOSTNAME", thishost),
+                ("IP_ADDRESS", locip),
+                ("PUID", str(puid)),
+                ("PGID", str(pgid)),
+                ("DOCKERGRP", "" if docker_grp is None else str(docker_grp)),
+                ("RENDERGRP", "" if render_grp is None else str(render_grp)),
+                ("VIDEOGRP", "" if video_grp is None else str(video_grp)),
+                ("DLDIR", dirs["DLDIR"]),
+                ("TVDIR", dirs["TVDIR"]),
+                ("MISCDIR", dirs["MISCDIR"]),
+                ("MOVIEDIR", dirs["MOVIEDIR"]),
+                ("MUSICDIR", dirs["MUSICDIR"]),
+                ("BOOKDIR", dirs["BOOKDIR"]),
+                ("PODCASTDIR", dirs["PODCASTDIR"]),
+                ("PHOTODIR", dirs["PHOTODIR"]),
+                ("PIAUNAME", piauname),
+                ("PIAPASS", piapass),
+                ("CIDR_ADDRESS", lannet),
+                ("TZ", time_zone),
+                ("PMSTOKEN", pmstoken),
+                ("VPN_REGION", vpnregion),
+                ("CPDAEMONUN", daemonun),
+                ("CPDAEMONPASS", daemonpass),
+                ("APP_KEY", app_key),
+            ]
+        )
         _write_mediabox_env(env_path, managed_values, extra_env_lines)
         print(".env file creation complete\n")
 
