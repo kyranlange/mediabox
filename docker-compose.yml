@@ -300,6 +300,11 @@ services:
             - DB_HOSTNAME=immich-postgres
             - REDIS_HOSTNAME=immich-redis
             - IMMICH_MACHINE_LEARNING_URL=http://immich-machine-learning:3003
+            # Enable Intel/AMD VAAPI hardware transcoding via /dev/dri by default
+            # (locks these two fields read-only in Immich's Video Transcoding UI;
+            # override via .env if you want CPU or another backend).
+            - IMMICH_CONFIG_FFMPEG_ACCEL=${IMMICH_CONFIG_FFMPEG_ACCEL:-vaapi}
+            - IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=${IMMICH_CONFIG_FFMPEG_ACCEL_DECODE:-true}
             - TZ=${TZ}
         ports:
             - '${IP_ADDRESS}:2283:2283'

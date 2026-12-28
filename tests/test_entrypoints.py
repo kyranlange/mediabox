@@ -70,6 +70,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                 with (
                     mock.patch.object(mediabox, "REPO_ROOT", root),
                     mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch("mediabox._docker_service_cmd"),
                     mock.patch(
                         "mediabox.plex_lib.discover_plex_url",
@@ -129,6 +130,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                 with (
                     mock.patch.object(mediabox, "REPO_ROOT", root),
                     mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch("mediabox._docker_service_cmd"),
                     mock.patch("mediabox.subprocess.run", side_effect=fake_run),
                     mock.patch(
@@ -211,6 +213,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                 with (
                     mock.patch.object(mediabox, "REPO_ROOT", root),
                     mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch(
                         "mediabox._docker_service_cmd",
                         side_effect=lambda action, container: service_calls.append(
@@ -272,6 +275,145 @@ class TestMediaboxHelpers(unittest.TestCase):
             self.assertNotIn("speedtest_direct_secret", combined)
             self.assertNotIn("speedtest_vpn_secret", combined)
             self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY", out.getvalue())
+
+    def test_configure_post_launch_provisions_immich_admin_and_homepage_api_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}),
+                encoding="utf-8",
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.10:8191"}),
+                encoding="utf-8",
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+
+            compose_calls: list[list[str]] = []
+            out = io.StringIO()
+            err = io.StringIO()
+            inputs = iter(["admin@example.com", "Admin"])
+            passwords = iter(["immich-pw-123", "immich-pw-123"])
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                compose_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch("mediabox._docker_service_cmd"),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=("http://192.168.1.10:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.immich_lib.wait_for_immich_ready",
+                        return_value={"isInitialized": False},
+                    ),
+                    mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+                    mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
+                    mock.patch(
+                        "mediabox.getpass.getpass", side_effect=lambda _prompt="": next(passwords)
+                    ),
+                    mock.patch("mediabox.immich_lib.sign_up_admin") as sign_up,
+                    mock.patch(
+                        "mediabox.immich_lib.login_and_create_homepage_api_key",
+                        return_value="immich-hp-secret-key",
+                    ) as create_key,
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", err),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.10", "mediabox", "secret", False, 112, 113
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            sign_up.assert_called_once_with(
+                "http://192.168.1.10:2283", "admin@example.com", "immich-pw-123", "Admin"
+            )
+            create_key.assert_called_once_with(
+                "http://192.168.1.10:2283", "admin@example.com", "immich-pw-123"
+            )
+            hp_text = (root / "homepage" / ".env").read_text(encoding="utf-8")
+            self.assertIn("HOMEPAGE_VAR_IMMICH_API_KEY=immich-hp-secret-key", hp_text)
+            self.assertEqual(
+                compose_calls.count(
+                    ["docker", "compose", "up", "-d", "--force-recreate", "homepage"]
+                ),
+                1,
+            )
+            combined = out.getvalue() + err.getvalue()
+            self.assertNotIn("immich-pw-123", combined)
+            self.assertNotIn("immich-hp-secret-key", combined)
+
+    def test_configure_post_launch_skips_immich_provisioning_when_key_already_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}),
+                encoding="utf-8",
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.10:8191"}),
+                encoding="utf-8",
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            mediabox.homepage_lib.fill_homepage_env_keys(
+                root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-configured-key"}
+            )
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch("mediabox._docker_service_cmd"),
+                    mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=("http://192.168.1.10:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.immich_lib.wait_for_immich_ready",
+                        side_effect=AssertionError("must not poll Immich when key is set"),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.10", "mediabox", "secret", True, 112, 113
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+
+    def test_docker_compose_enables_immich_vaapi_defaults(self):
+        compose_text = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "IMMICH_CONFIG_FFMPEG_ACCEL=${IMMICH_CONFIG_FFMPEG_ACCEL:-vaapi}", compose_text
+        )
+        self.assertIn(
+            "IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=${IMMICH_CONFIG_FFMPEG_ACCEL_DECODE:-true}",
+            compose_text,
+        )
 
 
 class TestMediaboxMainOrchestration(unittest.TestCase):
@@ -351,6 +493,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
             mock.patch("mediabox.os.geteuid", return_value=1000),
             mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
             mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
@@ -425,6 +568,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
             mock.patch("mediabox.os.geteuid", return_value=1000),
             mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
             mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
@@ -578,6 +722,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
             mock.patch("mediabox.os.geteuid", return_value=1000),
             mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
             mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
@@ -688,6 +833,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
             mock.patch("mediabox.os.geteuid", return_value=1000),
             mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
             mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),

@@ -159,10 +159,10 @@ Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application da
 
 ### Immich
 
-Immich is available at `http://<IP_ADDRESS>:2283` and stores uploaded media in `${PHOTODIR}` and PostgreSQL/cache data locally under `immich/` (generated database credentials are in `immich/.env`, mode `600`). On first launch, create the initial administrator account in the web UI.
+Immich is available at `http://<IP_ADDRESS>:2283` and stores uploaded media in `${PHOTODIR}` and PostgreSQL/cache data locally under `immich/` (generated database credentials are in `immich/.env`, mode `600`). When the operator belongs to group `mediabox`, `mediabox.py` applies group-writable (`2775`) permissions to `${PHOTODIR}`, `immich/cache`, and `immich/model-cache` automatically.
 
-- **Homepage widget**: Create an API key under **Account Settings → API Keys** with the `server.statistics` permission, save it as `HOMEPAGE_VAR_IMMICH_API_KEY` in `homepage/.env`, and recreate Homepage (`docker compose up -d --force-recreate homepage`).
-- **Hardware transcoding**: `/dev/dri` is passed into `immich-server` with host `render` and `video` groups for Intel/AMD VAAPI; enable it under **Administration → Settings → Video Transcoding → Hardware Acceleration**.
+- **Admin & Homepage widget**: On post-launch, when `HOMEPAGE_VAR_IMMICH_API_KEY` is blank, `mediabox.py` optionally prompts to create the initial Immich administrator (or sign in as an existing admin), mints a `server.statistics`-only API key into `homepage/.env`, revokes the temporary session, and recreates Homepage without storing the admin password. You can also create a key manually under **Account Settings → API Keys**.
+- **Hardware transcoding**: `/dev/dri` is passed into `immich-server` with host `render` and `video` groups, and VAAPI transcoding and decoding are enabled by default via `IMMICH_CONFIG_FFMPEG_ACCEL` (`vaapi`) and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE` (`true`) — override either in `.env` if needed.
 - **Upgrades**: `immich-server` and `immich-machine-learning` are pinned to `${IMMICH_VERSION:-v4}` and excluded from WUD auto-recreate (along with `immich-postgres` and `immich-redis`) so server and ML stay version-matched and you can review [Immich release notes](https://github.com/immich-app/immich/releases) before upgrading:
 
   ```bash

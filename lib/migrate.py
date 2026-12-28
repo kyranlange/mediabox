@@ -211,6 +211,25 @@ def check_dir_writable_by_ids(path: Path, uid: int, gid: int) -> bool:
     return (mode & 0o007) == 0o007
 
 
+def ensure_dir_group_writable(path: Path, uid: int, gid: int) -> bool:
+    """Ensure a directory is writable by uid:gid via group ownership and setgid+g+rwx.
+
+    Avoids requiring sudo chown when the operator belongs to the container group
+    (mediabox). Never follows symlinks and never loosens permissions if chgrp fails.
+    """
+    if path.is_symlink() or not path.is_dir():
+        return False
+    if check_dir_writable_by_ids(path, uid, gid):
+        return True
+    try:
+        os.chown(path, -1, gid)
+        current_mode = stat.S_IMODE(path.stat().st_mode)
+        os.chmod(path, current_mode | 0o2070)
+    except PermissionError:
+        return False
+    return check_dir_writable_by_ids(path, uid, gid)
+
+
 _KOMETA_TOKEN_FIELDS: dict[str, str] = {
     "plex": "token",
     "tmdb": "apikey",

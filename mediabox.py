@@ -15,6 +15,7 @@ from pathlib import Path
 from lib import discovery, migrate
 from lib import env as env_lib
 from lib import homepage as homepage_lib
+from lib import immich as immich_lib
 from lib import plex as plex_lib
 from lib import speedtest as speedtest_lib
 from lib import system as sys_lib
@@ -23,6 +24,7 @@ from lib import vpn as vpn_lib
 REPO_ROOT = Path(__file__).resolve().parent
 LOCAL_USERNAME = "mediabox"
 API_DISCOVERY_WAIT_TIMEOUT = 20.0
+IMMICH_READY_WAIT_TIMEOUT = 30.0
 
 ENV_HEADER = """\
 ###  ------------------------------------------------
@@ -198,6 +200,77 @@ def _find_unwritable_paths(paths: tuple[Path, ...]) -> list[Path]:
         if not candidate.is_dir() or not os.access(candidate, os.W_OK | os.X_OK):
             unwritable.append(candidate)
     return unwritable
+
+
+def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
+    """Apply group-writable mediabox permissions on Immich bind mounts when permitted."""
+    for path in (Path(photo_dir), Path("immich/cache"), Path("immich/model-cache")):
+        migrate.ensure_dir_group_writable(path, puid, pgid)
+
+
+def _provision_immich_homepage_key(locip: str) -> str | None:
+    """Optionally create the first Immich admin and mint a scoped Homepage API key."""
+    base_url = f"http://{locip}:2283"
+    print("Checking Immich readiness for optional Homepage API key setup...")
+    cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
+    if cfg is None:
+        print(
+            "Warning: Immich did not respond in time; create HOMEPAGE_VAR_IMMICH_API_KEY "
+            f"later at {base_url}.",
+            file=sys.stderr,
+        )
+        return None
+
+    is_initialized = bool(cfg.get("isInitialized"))
+    if not is_initialized:
+        if not sys_lib.prompt_yes_no(
+            "Immich has no administrator account yet. Create one and generate a "
+            "Homepage API key now?",
+            default=True,
+        ):
+            return None
+        email = _prompt_text("  Immich admin email (press Enter to skip): ")
+        if not email:
+            return None
+        name = _prompt_text("  Immich admin display name [Admin]: ", default="Admin")
+        password = ""
+        while True:
+            password = getpass.getpass("  Immich admin password (Will not be echoed): ")
+            print()
+            if not password:
+                print("Immich admin password cannot be empty.", file=sys.stderr)
+                continue
+            confirm = getpass.getpass("  Confirm Immich admin password (Will not be echoed): ")
+            print()
+            if password != confirm:
+                print("Passwords did not match; please try again.", file=sys.stderr)
+                continue
+            break
+        try:
+            immich_lib.sign_up_admin(base_url, email, password, name)
+            return immich_lib.login_and_create_homepage_api_key(base_url, email, password)
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(f"Warning: could not provision Immich admin/API key ({exc}).", file=sys.stderr)
+            return None
+
+    if not sys_lib.prompt_yes_no(
+        "Immich is already initialized. Sign in as an admin to generate a "
+        "Homepage API key (server.statistics) now?",
+        default=False,
+    ):
+        return None
+    email = _prompt_text("  Immich admin email (press Enter to skip): ")
+    if not email:
+        return None
+    password = getpass.getpass("  Immich admin password (Will not be echoed): ")
+    print()
+    if not password:
+        return None
+    try:
+        return immich_lib.login_and_create_homepage_api_key(base_url, email, password)
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"Warning: could not generate Immich Homepage API key ({exc}).", file=sys.stderr)
+        return None
 
 
 def _warn_container_permissions(puid: int, pgid: int, book_dir: str, photo_dir: str) -> None:
@@ -528,6 +601,14 @@ def _configure_post_launch(
         if src.service in discovered_keys
     }
     hp_updates.update(speedtest_updates)
+
+    if IMMICH_READY_WAIT_TIMEOUT > 0 and homepage_lib.find_empty_homepage_vars(
+        Path("homepage"), ("HOMEPAGE_VAR_IMMICH_API_KEY",)
+    ):
+        immich_key = _provision_immich_homepage_key(locip)
+        if immich_key:
+            hp_updates["HOMEPAGE_VAR_IMMICH_API_KEY"] = immich_key
+
     if hp_updates:
         try:
             updated_hp = homepage_lib.fill_homepage_env_keys(Path("homepage"), hp_updates)
@@ -808,6 +889,7 @@ def main() -> int:
         print(".env file creation complete\n")
 
         _archive_legacy_backups()
+        _prepare_immich_permissions(puid, pgid, dirs["PHOTODIR"])
         _warn_container_permissions(puid, pgid, dirs["BOOKDIR"], dirs["PHOTODIR"])
         if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):
             print(f"Set homepage/.env HOMEPAGE_VAR_PLEX_URL to {plex_url}.")

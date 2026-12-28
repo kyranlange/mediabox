@@ -501,5 +501,39 @@ class TestFillKometaMissingTokens(unittest.TestCase):
             self.assertEqual(list(kdir.glob(".config.yml.tmp.*")), [])
 
 
+class TestEnsureDirGroupWritable(unittest.TestCase):
+    def test_sets_group_and_setgid_ignores_symlinks_and_handles_permission_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "cache"
+            target.mkdir()
+            os.chmod(target, 0o755)
+            my_uid = os.getuid()
+            my_gid = os.getgid()
+
+            # Already writable by owner uid -> True with no chown needed
+            self.assertTrue(migrate.ensure_dir_group_writable(target, my_uid, my_gid))
+
+            # Different container uid, same group -> adds setgid + group rwx (0o2775)
+            self.assertTrue(migrate.ensure_dir_group_writable(target, my_uid + 999, my_gid))
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o2775)
+            self.assertTrue(migrate.check_dir_writable_by_ids(target, my_uid + 999, my_gid))
+
+            # PermissionError on chown returns False without widening mode
+            denied = root / "denied"
+            denied.mkdir()
+            os.chmod(denied, 0o755)
+            with mock.patch("lib.migrate.os.chown", side_effect=PermissionError("not in group")):
+                self.assertFalse(
+                    migrate.ensure_dir_group_writable(denied, my_uid + 999, my_gid + 999)
+                )
+            self.assertEqual(stat.S_IMODE(denied.stat().st_mode), 0o755)
+
+            # Symlinks are never modified
+            link = root / "link"
+            link.symlink_to(denied)
+            self.assertFalse(migrate.ensure_dir_group_writable(link, my_uid + 999, my_gid))
+
+
 if __name__ == "__main__":
     unittest.main()
