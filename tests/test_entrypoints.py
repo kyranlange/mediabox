@@ -219,6 +219,13 @@ class TestMediaboxHelpers(unittest.TestCase):
                     ),
                     mock.patch("mediabox.subprocess.run", side_effect=fake_run),
                     mock.patch(
+                        "mediabox.speedtest_lib.create_read_results_token",
+                        side_effect=[
+                            "speedtest_direct_secret",
+                            "speedtest_vpn_secret",
+                        ],
+                    ) as create_speedtest_token,
+                    mock.patch(
                         "mediabox.plex_lib.discover_plex_url",
                         return_value=("http://192.168.1.10:32400", False),
                     ),
@@ -228,13 +235,27 @@ class TestMediaboxHelpers(unittest.TestCase):
                     rc = mediabox._configure_post_launch(
                         "192.168.1.10", "mediabox", "secret", False, 112, 113
                     )
+                    second_rc = mediabox._configure_post_launch(
+                        "192.168.1.10", "mediabox", "secret", True, 112, 113
+                    )
             finally:
                 os.chdir(orig)
 
             self.assertEqual(rc, 0)
+            self.assertEqual(second_rc, 0)
+            self.assertEqual(create_speedtest_token.call_count, 2)
             hp_text = (root / "homepage" / ".env").read_text(encoding="utf-8")
             self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY=radarr_secret_xyz", hp_text)
             self.assertIn("HOMEPAGE_VAR_SABNZBD_API_KEY=sab_secret_xyz", hp_text)
+            self.assertIn("HOMEPAGE_VAR_SPEEDTEST_API_KEY=speedtest_direct_secret", hp_text)
+            self.assertIn("HOMEPAGE_VAR_SPEEDTEST_VPN_API_KEY=speedtest_vpn_secret", hp_text)
+            self.assertEqual(
+                create_speedtest_token.call_args_list,
+                [
+                    mock.call("speedtest-tracker", 112, 113),
+                    mock.call("speedtest-tracker-vpn", 112, 113),
+                ],
+            )
             self.assertIn('  token: "radarr_secret_xyz"', kometa_cfg.read_text(encoding="utf-8"))
             # Recreates homepage once and restarts kometa
             self.assertEqual(
@@ -248,6 +269,8 @@ class TestMediaboxHelpers(unittest.TestCase):
             combined = out.getvalue() + err.getvalue()
             self.assertNotIn("radarr_secret_xyz", combined)
             self.assertNotIn("sab_secret_xyz", combined)
+            self.assertNotIn("speedtest_direct_secret", combined)
+            self.assertNotIn("speedtest_vpn_secret", combined)
             self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY", out.getvalue())
 
 

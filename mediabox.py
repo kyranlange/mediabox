@@ -16,6 +16,7 @@ from lib import discovery, migrate
 from lib import env as env_lib
 from lib import homepage as homepage_lib
 from lib import plex as plex_lib
+from lib import speedtest as speedtest_lib
 from lib import system as sys_lib
 from lib import vpn as vpn_lib
 
@@ -439,9 +440,31 @@ def _configure_post_launch(
 
     # Query only services that still have an empty homepage/.env var or blank
     # Kometa token so upgrades with populated keys skip disk and Docker work.
-    empty_hp_vars = homepage_lib.find_empty_homepage_vars(
-        Path("homepage"), (src.homepage_var for src in discovery.SERVICE_KEY_SOURCES)
+    speedtest_token_vars = (
+        ("speedtest", "speedtest-tracker", "HOMEPAGE_VAR_SPEEDTEST_API_KEY"),
+        ("speedtest-vpn", "speedtest-tracker-vpn", "HOMEPAGE_VAR_SPEEDTEST_VPN_API_KEY"),
     )
+    empty_hp_vars = homepage_lib.find_empty_homepage_vars(
+        Path("homepage"),
+        (
+            *(src.homepage_var for src in discovery.SERVICE_KEY_SOURCES),
+            *(homepage_var for _, _, homepage_var in speedtest_token_vars),
+        ),
+    )
+    speedtest_updates: dict[str, str] = {}
+    for service, container, homepage_var in speedtest_token_vars:
+        if homepage_var not in empty_hp_vars:
+            continue
+        try:
+            speedtest_updates[homepage_var] = speedtest_lib.create_read_results_token(
+                container, puid, pgid
+            )
+        except RuntimeError as exc:
+            print(
+                f"Warning: could not create the Homepage API token for {service} ({exc}).",
+                file=sys.stderr,
+            )
+
     kometa_cfg = Path("plex-meta-manager/config.yml")
     empty_kometa_sections = migrate.find_empty_kometa_sections(kometa_cfg)
     needed_services = {
@@ -450,6 +473,7 @@ def _configure_post_launch(
         if src.homepage_var in empty_hp_vars
         or (src.kometa_section is not None and src.kometa_section in empty_kometa_sections)
     }
+    discovered_keys: dict[str, str] = {}
     if needed_services:
         disc = discovery.discover_service_api_keys(
             REPO_ROOT,
@@ -459,26 +483,9 @@ def _configure_post_launch(
             wait_timeout=API_DISCOVERY_WAIT_TIMEOUT,
             status_stream=sys.stdout,
         )
+        discovered_keys = disc.keys
         for warning in disc.warnings:
             print(f"Warning: {warning}", file=sys.stderr)
-
-        hp_updates = {
-            src.homepage_var: disc.keys[src.service]
-            for src in discovery.SERVICE_KEY_SOURCES
-            if src.service in disc.keys
-        }
-        if hp_updates:
-            try:
-                updated_hp = homepage_lib.fill_homepage_env_keys(Path("homepage"), hp_updates)
-                if updated_hp:
-                    # Print variable names only; never echo discovered secret values.
-                    print(f"Auto-populated homepage/.env keys: {', '.join(updated_hp)}")
-                    homepage_env_changed = True
-            except (PermissionError, OSError, RuntimeError) as exc:
-                print(
-                    f"Warning: could not update homepage/.env with discovered keys ({exc}).",
-                    file=sys.stderr,
-                )
 
         kometa_updates = {
             src.kometa_section: disc.keys[src.service]
@@ -504,6 +511,25 @@ def _configure_post_launch(
                     f"Warning: could not update {kometa_cfg} ({exc}).",
                     file=sys.stderr,
                 )
+
+    hp_updates = {
+        src.homepage_var: discovered_keys[src.service]
+        for src in discovery.SERVICE_KEY_SOURCES
+        if src.service in discovered_keys
+    }
+    hp_updates.update(speedtest_updates)
+    if hp_updates:
+        try:
+            updated_hp = homepage_lib.fill_homepage_env_keys(Path("homepage"), hp_updates)
+            if updated_hp:
+                # Print variable names only; never echo discovered secret values.
+                print(f"Auto-populated homepage/.env keys: {', '.join(updated_hp)}")
+                homepage_env_changed = True
+        except (PermissionError, OSError, RuntimeError) as exc:
+            print(
+                f"Warning: could not update homepage/.env with discovered keys ({exc}).",
+                file=sys.stderr,
+            )
 
     if homepage_env_changed:
         recreate = subprocess.run(

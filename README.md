@@ -112,25 +112,17 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, and Plex without replacing existing values.
+Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, and Plex without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
 
-To enable the Speedtest widgets:
+If setup warns that it could not create a Speedtest token, create one with **Read Results** access at each tracker, then add it to `homepage/.env`:
 
-1. Create a separate API token with **Read Results** access on each tracker:
-   - Direct: `http://<IP_ADDRESS>:8765/admin/api-tokens`
-   - VPN: `http://<IP_ADDRESS>:8766/admin/api-tokens`
-2. Add the tokens to `homepage/.env`:
+- Direct: `http://<IP_ADDRESS>:8765/admin/api-tokens`
+- VPN: `http://<IP_ADDRESS>:8766/admin/api-tokens`
 
-   ```dotenv
-   HOMEPAGE_VAR_SPEEDTEST_API_KEY=<direct tracker token>
-   HOMEPAGE_VAR_SPEEDTEST_VPN_API_KEY=<VPN tracker token>
-   ```
-
-3. Recreate Homepage to load the tokens:
-
-   ```bash
-   docker compose up -d --force-recreate homepage
-   ```
+```dotenv
+HOMEPAGE_VAR_SPEEDTEST_API_KEY=<direct tracker token>
+HOMEPAGE_VAR_SPEEDTEST_VPN_API_KEY=<VPN tracker token>
+```
 
 `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge **Web UI** password, not necessarily its daemon RPC password. `mediabox.py` configures Tautulli to use Plex SSL when Plex has a `*.plex.direct` certificate; if your router blocks DNS rebinding, allow `plex.direct` so containers can resolve the LAN address. See the [Homepage widget documentation](https://gethomepage.dev/widgets/) for details.
 
