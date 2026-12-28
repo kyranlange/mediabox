@@ -400,6 +400,86 @@ class TestMediaboxHelpers(unittest.TestCase):
             self.assertNotIn("immich-pw-123", combined)
             self.assertNotIn("immich-hp-secret-key", combined)
 
+    def test_configure_post_launch_offers_optional_photo_import_reusing_admin_creds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}),
+                encoding="utf-8",
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.10:8191"}),
+                encoding="utf-8",
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            existing_photos = root / "old-archive"
+            existing_photos.mkdir()
+
+            inputs = iter(["admin@example.com", "Admin", str(existing_photos)])
+            passwords = iter(["immich-pw-123", "immich-pw-123"])
+            yes_no = iter([True, True])
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch("mediabox._docker_service_cmd"),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=("http://192.168.1.10:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.immich_lib.wait_for_immich_ready",
+                        return_value={"isInitialized": False},
+                    ),
+                    mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=yes_no),
+                    mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
+                    mock.patch(
+                        "mediabox.getpass.getpass", side_effect=lambda _prompt="": next(passwords)
+                    ),
+                    mock.patch("mediabox.immich_lib.sign_up_admin"),
+                    mock.patch(
+                        "mediabox.immich_lib.login_and_create_homepage_api_key",
+                        return_value="immich-hp-secret-key",
+                    ),
+                    mock.patch("mediabox.immich_lib.import_directory_via_cli") as import_cli,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.10",
+                        "mediabox",
+                        "secret",
+                        False,
+                        112,
+                        113,
+                        photo_dir=str(root / "immich-managed"),
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            import_cli.assert_called_once_with(
+                "http://192.168.1.10:2283",
+                "admin@example.com",
+                "immich-pw-123",
+                existing_photos,
+                uid=os.getuid(),
+                gid=os.getgid(),
+                photo_dir=root / "immich-managed",
+                immich_version="v4",
+            )
+
     def test_configure_post_launch_skips_immich_provisioning_when_key_already_present(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -465,6 +545,22 @@ class TestMediaboxHelpers(unittest.TestCase):
         self.assertIn(
             "IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=${IMMICH_CONFIG_FFMPEG_ACCEL_DECODE:-true}",
             vaapi_text,
+        )
+
+    def test_docker_compose_sets_immich_yyyy_mm_storage_template(self):
+        base_text = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text(
+            encoding="utf-8"
+        )
+        immich_server_block = base_text.split("    immich-server:\n", 1)[1].split(
+            "    # ----------------------------------------\n    # JACKETT", 1
+        )[0]
+        self.assertIn(
+            "IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=${IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED:-true}",
+            immich_server_block,
+        )
+        self.assertIn(
+            "IMMICH_CONFIG_STORAGE_TEMPLATE_TEMPLATE={{y}}/{{MM}}/{{filename}}",
+            immich_server_block,
         )
 
     def test_resolve_compose_file_enables_vaapi_only_when_dri_and_groups_present(self):
@@ -1105,6 +1201,49 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertNotIn(["docker", "compose", "stop"], docker_calls)
         self.assertIn("PIA authentication failed", err.getvalue())
+
+    def test_main_import_immich_flag_imports_without_stopping_stack(self):
+        env_path = self._seed_existing_env()
+        env_path.write_text(
+            env_path.read_text(encoding="utf-8") + "IP_ADDRESS=192.168.1.50\nIMMICH_VERSION=v4\n",
+            encoding="utf-8",
+        )
+        source_dir = self.root / "existing-photos"
+        source_dir.mkdir()
+        docker_calls: list[list[str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            docker_calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch(
+                "mediabox.immich_lib.wait_for_immich_ready",
+                return_value={"isInitialized": True},
+            ),
+            mock.patch("builtins.input", return_value="admin@example.com"),
+            mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
+            mock.patch("mediabox.immich_lib.import_directory_via_cli") as import_cli,
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox.main(["--import-immich", str(source_dir)])
+
+        self.assertEqual(rc, 0)
+        self.assertNotIn(["docker", "compose", "stop"], docker_calls)
+        import_cli.assert_called_once_with(
+            "http://192.168.1.50:2283",
+            "admin@example.com",
+            "admin-pw",
+            source_dir,
+            uid=os.getuid(),
+            gid=os.getgid(),
+            photo_dir=Path("/tmp/photos"),
+            immich_version="v4",
+        )
 
     def test_upgrade_prompts_for_missing_photodir_and_preserves_immich_env(self):
         env_path = self._seed_existing_env()

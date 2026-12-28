@@ -159,9 +159,16 @@ Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application da
 
 ### Immich
 
-Immich is available at `http://<IP_ADDRESS>:2283` and stores uploaded media in `${PHOTODIR}` and PostgreSQL/cache data locally under `immich/` (generated database credentials are in `immich/.env`, mode `600`). When the operator belongs to group `mediabox`, `mediabox.py` applies group-writable (`2775`) permissions to `${PHOTODIR}`, `immich/cache`, and `immich/model-cache` automatically.
+Immich is available at `http://<IP_ADDRESS>:2283` and stores managed media in `${PHOTODIR}` and PostgreSQL/cache data locally under `immich/` (generated database credentials are in `immich/.env`, mode `600`). Keep `${PHOTODIR}` separate from any pre-existing photo archive — Immich only tracks files uploaded through Immich (web UI, mobile app, or CLI). When the operator belongs to group `mediabox`, `mediabox.py` applies group-writable (`2775`) permissions to `${PHOTODIR}`, `immich/cache`, and `immich/model-cache` automatically.
 
 - **Admin & Homepage widget**: On post-launch, when `HOMEPAGE_VAR_IMMICH_API_KEY` is blank, `mediabox.py` optionally prompts to create the initial Immich administrator (or sign in as an existing admin), mints a `server.statistics`-only API key into `homepage/.env`, revokes the temporary session, and recreates Homepage without storing the admin password. You can also create a key manually under **Account Settings → API Keys**.
+- **Storage layout & importing existing photos**: Immich's storage template is enabled by default (`{{y}}/{{MM}}/{{filename}}`), organizing uploaded originals under `${PHOTODIR}/library/<storage_label>/YYYY/MM/<filename>` (set a readable **Storage Label** per user under **Administration → Users → Edit**). To import an existing photo directory into Immich's managed library non-destructively (read-only mount via containerised `ghcr.io/immich-app/immich-cli`, deleting the temporary upload API key afterwards), answer `y` at the post-launch import prompt or run anytime without stopping containers:
+
+  ```bash
+  ./mediabox.sh --import-immich /path/to/existing/photos
+  ```
+
+- **Phone backup & laptop mirror**: Use the Immich mobile app for automatic phone backups into the managed library. To mirror originals to a laptop (for example with Syncthing), sync `${PHOTODIR}/library/<storage_label>` as **Send-Only on the NAS → Receive-Only on the laptop** — never run two-way file sync against Immich's managed directory.
 - **Hardware transcoding**: When a `/dev/dri/renderD*` node and the host `render`/`video` groups exist, `mediabox.py` activates `docker-compose.vaapi.yml` via `COMPOSE_FILE` in `.env` (preserving any custom `COMPOSE_FILE` or `docker-compose.override.yml`) to pass `/dev/dri` into `immich-server` and enable VAAPI transcoding and decoding (`IMMICH_CONFIG_FFMPEG_ACCEL=vaapi`, `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=true`). On hosts without a render node, `mediabox.py` omits `COMPOSE_FILE` and falls back to CPU transcoding; on hosts whose render node lacks VAAPI support (for example NVIDIA), set `IMMICH_CONFIG_FFMPEG_ACCEL=disabled` and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=false` in `.env`.
 - **Upgrades**: `immich-server` and `immich-machine-learning` are pinned to `${IMMICH_VERSION:-v4}` and excluded from WUD auto-recreate (along with `immich-postgres` and `immich-redis`) so server and ML stay version-matched and you can review [Immich release notes](https://github.com/immich-app/immich/releases) before upgrading:
 

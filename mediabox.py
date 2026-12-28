@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import getpass
 import os
@@ -263,7 +264,11 @@ def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
         migrate.ensure_dir_group_writable(path, puid, pgid)
 
 
-def _provision_immich_homepage_key(locip: str) -> str | None:
+def _provision_immich_homepage_key(
+    locip: str,
+    *,
+    creds_out: dict[str, str] | None = None,
+) -> str | None:
     """Optionally create the first Immich admin and mint a scoped Homepage API key."""
     base_url = f"http://{locip}:2283"
     try:
@@ -305,7 +310,11 @@ def _provision_immich_homepage_key(locip: str) -> str | None:
                 break
             try:
                 immich_lib.sign_up_admin(base_url, email, password, name)
-                return immich_lib.login_and_create_homepage_api_key(base_url, email, password)
+                api_key = immich_lib.login_and_create_homepage_api_key(base_url, email, password)
+                if creds_out is not None:
+                    creds_out["email"] = email
+                    creds_out["password"] = password
+                return api_key
             except (RuntimeError, ValueError, OSError) as exc:
                 print(
                     f"Warning: could not provision Immich admin/API key ({exc}).",
@@ -327,7 +336,11 @@ def _provision_immich_homepage_key(locip: str) -> str | None:
         if not password:
             return None
         try:
-            return immich_lib.login_and_create_homepage_api_key(base_url, email, password)
+            api_key = immich_lib.login_and_create_homepage_api_key(base_url, email, password)
+            if creds_out is not None:
+                creds_out["email"] = email
+                creds_out["password"] = password
+            return api_key
         except (RuntimeError, ValueError, OSError) as exc:
             print(f"Warning: could not generate Immich Homepage API key ({exc}).", file=sys.stderr)
             return None
@@ -337,6 +350,130 @@ def _provision_immich_homepage_key(locip: str) -> str | None:
             file=sys.stderr,
         )
         return None
+
+
+def _prompt_immich_photo_import(
+    locip: str,
+    *,
+    photo_dir: str,
+    immich_version: str = immich_lib.DEFAULT_IMMICH_VERSION,
+    creds: dict[str, str] | None = None,
+    source_path: str | None = None,
+) -> int:
+    """Optionally import an existing photo directory into Immich via immich-cli."""
+    base_url = f"http://{locip}:2283"
+    try:
+        if source_path is None:
+            if not sys_lib.prompt_yes_no(
+                "Would you like to import photos from an existing directory into Immich now "
+                "(read-only copy; originals stay untouched)?",
+                default=False,
+            ):
+                return 0
+            source_raw = _prompt_text(
+                "  Existing photo directory to import (full path; press Enter to skip): "
+            )
+            if not source_raw:
+                return 0
+        else:
+            source_raw = source_path.strip()
+            if not source_raw:
+                source_raw = _prompt_text(
+                    "Existing photo directory to import (full path; press Enter to cancel): "
+                )
+                if not source_raw:
+                    return 0
+
+        if creds and creds.get("email") and creds.get("password"):
+            email = creds["email"]
+            password = creds["password"]
+        else:
+            email = _prompt_text("  Immich account email (press Enter to cancel): ")
+            if not email:
+                return 0
+            password = getpass.getpass("  Immich account password (Will not be echoed): ")
+            print()
+            if not password:
+                return 0
+
+        print(f"Importing photos from '{source_raw}' into Immich via immich-cli...")
+        immich_lib.import_directory_via_cli(
+            base_url,
+            email,
+            password,
+            Path(source_raw),
+            uid=os.getuid(),
+            gid=os.getgid(),
+            photo_dir=Path(photo_dir) if photo_dir else None,
+            immich_version=immich_version,
+        )
+        print("Immich photo import complete.")
+        return 0
+    except (KeyboardInterrupt, EOFError):
+        print("\nImmich photo import cancelled.", file=sys.stderr)
+        return 0 if source_path is None else 1
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"Warning: Immich photo import failed ({exc}).", file=sys.stderr)
+        return 0 if source_path is None else 1
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    """Parse optional CLI arguments for mediabox.py."""
+    parser = argparse.ArgumentParser(
+        description="Mediabox initial setup, upgrade runner, and Immich photo import helper."
+    )
+    parser.add_argument(
+        "--import-immich",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Import an existing photo directory into a running Immich instance via "
+            "immich-cli without stopping or reconfiguring containers."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def _run_standalone_immich_import(source_arg: str) -> int:
+    """Import photos into an already-running Immich instance without touching the stack."""
+    env_path = Path(".env")
+    if not env_path.is_file():
+        print("No .env found; run './mediabox.sh' first to initialize Mediabox.", file=sys.stderr)
+        return 1
+
+    locip = (env_lib.read_env_var(env_path, "IP_ADDRESS") or "").strip()
+    if not locip:
+        print("IP_ADDRESS is missing from .env; run './mediabox.sh' first.", file=sys.stderr)
+        return 1
+
+    photo_dir = (env_lib.read_env_var(env_path, "PHOTODIR") or "").strip()
+    immich_version = (
+        env_lib.read_env_var(env_path, "IMMICH_VERSION") or immich_lib.DEFAULT_IMMICH_VERSION
+    ).strip()
+
+    base_url = f"http://{locip}:2283"
+    cfg = immich_lib.wait_for_immich_ready(base_url, timeout=10.0)
+    if cfg is None:
+        print(
+            f"Immich is not reachable at {base_url}. Ensure immich-server is running and try again.",
+            file=sys.stderr,
+        )
+        return 1
+    if not cfg.get("isInitialized"):
+        print(
+            f"Immich has no administrator account yet; create one at {base_url} before importing.",
+            file=sys.stderr,
+        )
+        return 1
+
+    return _prompt_immich_photo_import(
+        locip,
+        photo_dir=photo_dir,
+        immich_version=immich_version,
+        source_path=source_arg,
+    )
 
 
 def _warn_container_permissions(puid: int, pgid: int, book_dir: str, photo_dir: str) -> None:
@@ -481,6 +618,8 @@ def _configure_post_launch(
     pgid: int,
     plex_url: str = "",
     plex_is_https: bool = False,
+    photo_dir: str = "",
+    immich_version: str = immich_lib.DEFAULT_IMMICH_VERSION,
 ) -> int:
     print("Configuring Deluge and Jackett")
     print("This may take a few minutes...\n")
@@ -692,10 +831,11 @@ def _configure_post_launch(
                 file=sys.stderr,
             )
 
+    immich_creds: dict[str, str] = {}
     if IMMICH_READY_WAIT_TIMEOUT > 0 and homepage_lib.find_empty_homepage_vars(
         Path("homepage"), ("HOMEPAGE_VAR_IMMICH_API_KEY",)
     ):
-        immich_key = _provision_immich_homepage_key(locip)
+        immich_key = _provision_immich_homepage_key(locip, creds_out=immich_creds)
         if immich_key:
             try:
                 updated_immich = homepage_lib.fill_homepage_env_keys(
@@ -722,6 +862,14 @@ def _configure_post_launch(
                 file=sys.stderr,
             )
 
+    if photo_dir and immich_creds:
+        _prompt_immich_photo_import(
+            locip,
+            photo_dir=photo_dir,
+            immich_version=immich_version,
+            creds=immich_creds,
+        )
+
     stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
     if stale_ovpn:
         print(
@@ -735,12 +883,16 @@ def _configure_post_launch(
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     os.chdir(REPO_ROOT)
 
     if os.geteuid() == 0:
         print("Please do not run this script as root or using sudo", file=sys.stderr)
         return 1
+
+    args = _parse_args([] if argv is None else argv)
+    if args.import_immich is not None:
+        return _run_standalone_immich_import(args.import_immich)
 
     try:
         puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
@@ -1038,6 +1190,9 @@ def main() -> int:
             )
     print()
 
+    immich_version = (
+        env_lib.read_env_var(env_path, "IMMICH_VERSION") or immich_lib.DEFAULT_IMMICH_VERSION
+    ).strip()
     rc = _configure_post_launch(
         locip,
         daemonun,
@@ -1047,6 +1202,8 @@ def main() -> int:
         pgid,
         plex_url=plex_url,
         plex_is_https=plex_is_https,
+        photo_dir=dirs["PHOTODIR"],
+        immich_version=immich_version,
     )
     if rc != 0:
         return rc
@@ -1058,7 +1215,7 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        raise SystemExit(main(sys.argv[1:]))
     except (KeyboardInterrupt, EOFError):
         print("\nAborted.", file=sys.stderr)
         raise SystemExit(1) from None

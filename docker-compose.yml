@@ -295,6 +295,10 @@ services:
             - DB_HOSTNAME=immich-postgres
             - REDIS_HOSTNAME=immich-redis
             - IMMICH_MACHINE_LEARNING_URL=http://immich-machine-learning:3003
+            # Organize managed uploads into library/<user>/YYYY/MM/<filename> so
+            # originals stay cleanly browsable and one-way mirrorable (e.g. Syncthing).
+            - IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=${IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED:-true}
+            - 'IMMICH_CONFIG_STORAGE_TEMPLATE_TEMPLATE={{y}}/{{MM}}/{{filename}}'
             - TZ=${TZ}
         ports:
             - '${IP_ADDRESS}:2283:2283'

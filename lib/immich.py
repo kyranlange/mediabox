@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TextIO
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 MAX_RESPONSE_BYTES = 65536
 HOMEPAGE_API_KEY_NAME = "Mediabox Homepage"
 HOMEPAGE_API_KEY_PERMISSIONS: tuple[str, ...] = ("server.statistics",)
+IMPORT_API_KEY_NAME = "Mediabox One-Time Import"
+DEFAULT_IMMICH_VERSION = "v4"
+IMMICH_CLI_IMAGE_PREFIX = "ghcr.io/immich-app/immich-cli"
+
+CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
 
 def _parse_base_url(base_url: str) -> tuple[str, str, int, str]:
@@ -184,5 +194,186 @@ def login_and_create_homepage_api_key(
         except (OSError, RuntimeError) as exc:
             warn.write(
                 f"Warning: Immich temporary admin session logout failed ({exc}); "
+                "revoke active sessions under Immich Account Settings.\n"
+            )
+
+
+def _default_cli_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, text=True, check=False)
+
+
+def _validate_import_source(source_dir: Path, photo_dir: Path | None) -> Path:
+    """Validate source_dir is an existing directory disjoint from Immich's PHOTODIR."""
+    if not source_dir.is_dir():
+        raise ValueError(f"Import source directory does not exist: {source_dir}")
+    resolved_src = source_dir.resolve()
+    src_str = str(resolved_src)
+    if any(ch in src_str for ch in (":", "\n", "\r")):
+        raise ValueError(f"Import source path cannot contain ':' or newlines: {resolved_src}")
+    if photo_dir is not None:
+        resolved_photo = photo_dir.resolve()
+        if (
+            resolved_src == resolved_photo
+            or resolved_src.is_relative_to(resolved_photo)
+            or resolved_photo.is_relative_to(resolved_src)
+        ):
+            raise ValueError(
+                f"Import source '{resolved_src}' overlaps Immich PHOTODIR '{resolved_photo}'; "
+                "use a separate PHOTODIR before importing."
+            )
+    return resolved_src
+
+
+def import_directory_via_cli(
+    base_url: str,
+    email: str,
+    password: str,
+    source_dir: Path,
+    *,
+    uid: int,
+    gid: int,
+    photo_dir: Path | None = None,
+    immich_version: str = DEFAULT_IMMICH_VERSION,
+    request_timeout: float = 10.0,
+    runner: CommandRunner | None = None,
+    warning_stream: TextIO | None = None,
+) -> None:
+    """Import an existing photo directory into Immich via containerised immich-cli.
+
+    Mounts source_dir read-only inside an ephemeral non-root immich-cli container,
+    passes a temporary API key via a chmod-600 env file (never on argv), and
+    deletes the env file, temporary API key, and login session in finally.
+    """
+    _parse_base_url(base_url)
+    if not email.strip() or not password:
+        raise ValueError("Immich login email and password must be non-empty.")
+
+    tag = immich_version.strip() or DEFAULT_IMMICH_VERSION
+    if any(ch.isspace() or ord(ch) < 32 for ch in tag):
+        raise ValueError(f"Invalid Immich CLI version tag: {immich_version!r}")
+
+    resolved_src = _validate_import_source(source_dir, photo_dir)
+
+    login_status, login_data = _json_request(
+        base_url,
+        "POST",
+        "/api/auth/login",
+        {"email": email.strip(), "password": password},
+        timeout=request_timeout,
+    )
+    if not 200 <= login_status < 300 or not isinstance(login_data, dict):
+        raise RuntimeError(f"Immich login failed (HTTP {login_status}).")
+
+    access_token = login_data.get("accessToken")
+    if not isinstance(access_token, str) or not access_token:
+        raise RuntimeError("Immich login response did not include an access token.")
+
+    warn = sys.stderr if warning_stream is None else warning_stream
+    run = _default_cli_runner if runner is None else runner
+    key_id: str | None = None
+    tmp_env_path: Path | None = None
+
+    try:
+        # immich-cli requires full user-scoped permissions for asset hashing + upload;
+        # the temporary key is deleted in finally immediately after upload finishes.
+        key_status, key_data = _json_request(
+            base_url,
+            "POST",
+            "/api/api-keys",
+            {"name": IMPORT_API_KEY_NAME, "permissions": ["all"]},
+            bearer_token=access_token,
+            timeout=request_timeout,
+        )
+        if not 200 <= key_status < 300 or not isinstance(key_data, dict):
+            raise RuntimeError(f"Immich upload API key creation failed (HTTP {key_status}).")
+
+        secret = key_data.get("secret")
+        api_key_obj = key_data.get("apiKey")
+        if (
+            not isinstance(secret, str)
+            or not secret.strip()
+            or "\n" in secret
+            or "\r" in secret
+            or not isinstance(api_key_obj, dict)
+            or not isinstance(api_key_obj.get("id"), str)
+            or not api_key_obj["id"].strip()
+        ):
+            raise RuntimeError("Immich returned an invalid upload API key response.")
+        key_id = api_key_obj["id"].strip()
+
+        fd, tmp_name = tempfile.mkstemp(prefix="mediabox-immich-cli.")
+        tmp_env_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                fd = -1
+                handle.write(f"IMMICH_INSTANCE_URL={base_url.rstrip('/')}/api\n")
+                handle.write(f"IMMICH_API_KEY={secret.strip()}\n")
+            os.chmod(tmp_env_path, 0o600)
+        except Exception:
+            if fd != -1:
+                os.close(fd)
+            raise
+
+        cmd = [
+            "docker",
+            "run",
+            "--rm",
+            "--user",
+            f"{uid}:{gid}",
+            "--security-opt",
+            "no-new-privileges:true",
+            "-e",
+            "HOME=/tmp",
+            "--env-file",
+            str(tmp_env_path),
+            "-v",
+            f"{resolved_src}:/import:ro",
+            f"{IMMICH_CLI_IMAGE_PREFIX}:{tag}",
+            "upload",
+            "--recursive",
+            "/import",
+        ]
+        proc = run(cmd)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Immich CLI upload exited with status {proc.returncode}.")
+    finally:
+        if tmp_env_path is not None:
+            tmp_env_path.unlink(missing_ok=True)
+        if key_id is not None:
+            try:
+                del_status, _del_data = _json_request(
+                    base_url,
+                    "DELETE",
+                    f"/api/api-keys/{quote(key_id, safe='')}",
+                    bearer_token=access_token,
+                    timeout=request_timeout,
+                )
+                if not 200 <= del_status < 300:
+                    warn.write(
+                        f"Warning: could not delete temporary Immich import API key "
+                        f"(HTTP {del_status}); revoke '{IMPORT_API_KEY_NAME}' under "
+                        "Immich Account Settings -> API Keys.\n"
+                    )
+            except (OSError, RuntimeError) as exc:
+                warn.write(
+                    f"Warning: could not delete temporary Immich import API key ({exc}); "
+                    f"revoke '{IMPORT_API_KEY_NAME}' under Immich Account Settings -> API Keys.\n"
+                )
+        try:
+            logout_status, _logout_data = _json_request(
+                base_url,
+                "POST",
+                "/api/auth/logout",
+                bearer_token=access_token,
+                timeout=request_timeout,
+            )
+            if not 200 <= logout_status < 300:
+                warn.write(
+                    f"Warning: Immich temporary session logout returned HTTP {logout_status}; "
+                    "revoke active sessions under Immich Account Settings.\n"
+                )
+        except (OSError, RuntimeError) as exc:
+            warn.write(
+                f"Warning: Immich temporary session logout failed ({exc}); "
                 "revoke active sessions under Immich Account Settings.\n"
             )
