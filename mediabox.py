@@ -129,29 +129,49 @@ def _prompt_media_dir_path(
             if chosen is None:
                 continue
             value = str(chosen)
-            print(f"  Selected: {value}")
+            print(f"  Selected: {sys_lib.sanitize_terminal_text(value)}")
+
+        if any(ch in value for ch in (":", "\n", "\r")):
+            print(
+                "Warning: directory path cannot contain ':', newlines, or carriage returns.",
+                file=sys.stderr,
+            )
+            continue
 
         candidate = Path(value).expanduser()
         if not candidate.is_absolute():
             print(
-                f"Warning: '{value}' is a relative path; enter an absolute path "
-                "(starting with '/' or '~/') so Docker mounts a host directory.",
+                f"Warning: '{sys_lib.sanitize_terminal_text(value)}' is a relative path; "
+                "enter an absolute path (starting with '/' or '~/') so Docker mounts a host "
+                "directory.",
                 file=sys.stderr,
             )
             continue
         normalized = str(candidate)
+        if candidate.is_symlink():
+            print(
+                f"Warning: '{sys_lib.sanitize_terminal_text(normalized)}' is a symlink; "
+                "enter the real target directory path instead.",
+                file=sys.stderr,
+            )
+            continue
         if candidate.is_dir():
             return normalized
         if candidate.exists():
-            print(f"Warning: '{normalized}' exists and is not a directory.", file=sys.stderr)
+            print(
+                f"Warning: '{sys_lib.sanitize_terminal_text(normalized)}' exists and is not "
+                "a directory.",
+                file=sys.stderr,
+            )
             if sys_lib.prompt_yes_no("Re-enter this path?", default=True):
                 continue
             return normalized
         unwritable = _find_unwritable_paths((candidate,))
         if unwritable:
             print(
-                f"Warning: '{normalized}' does not exist and cannot be created under "
-                f"'{unwritable[0]}' (permission denied — check for a typo).",
+                f"Warning: '{sys_lib.sanitize_terminal_text(normalized)}' does not exist and "
+                f"cannot be created under '{unwritable[0]}' "
+                "(permission denied — check for a typo).",
                 file=sys.stderr,
             )
             if sys_lib.prompt_yes_no("Re-enter this path?", default=True):
@@ -385,41 +405,56 @@ def _handle_immich_photodir_change(
     postgres_dir: Path = Path("immich/postgres"),
     puid: int,
     pgid: int,
-) -> None:
+) -> bool:
     """Migrate Immich's 6 system folders (or initialize markers) when PHOTODIR changes.
 
     Only runs when PHOTODIR explicitly changed on an already-initialized Immich
     database so Immich's anti-unmount safeguard remains intact if PHOTODIR is
-    unchanged and a drive fails to mount.
+    unchanged and a drive fails to mount. Returns True on success or no-op, and
+    False when migration failed so main() aborts before overwriting .env or
+    starting immich-server against unmigrated storage.
     """
     if not old_photo_dir.strip() or not new_photo_dir.strip():
-        return
+        return True
     if not _is_immich_db_initialized(postgres_dir):
-        return
-    old_path = Path(old_photo_dir).expanduser().resolve()
-    new_path = Path(new_photo_dir).expanduser().resolve()
-    if old_path == new_path:
-        return
-    if migrate.has_immich_storage_markers(new_path):
-        return
+        return True
 
-    try:
-        moved = migrate.migrate_immich_storage_folders(old_path, new_path, puid=puid, pgid=pgid)
-    except (PermissionError, RuntimeError, OSError) as exc:
+    old_raw = Path(old_photo_dir).expanduser()
+    new_raw = Path(new_photo_dir).expanduser()
+    if old_raw.is_symlink() or new_raw.is_symlink():
         print(
-            f"Warning: could not migrate Immich storage folders from '{old_path}' to "
-            f"'{new_path}' ({exc}). Move them manually or create the 6 '.immich' markers "
-            f"owned by {puid}:{pgid} before starting immich-server.",
+            "Error: refusing to migrate Immich storage across a symlinked PHOTODIR "
+            f"('{old_raw}' -> '{new_raw}'). Specify real directory paths.",
             file=sys.stderr,
         )
-        return
+        return False
+
+    if old_raw.resolve() == new_raw.resolve():
+        return True
+
+    try:
+        if migrate.has_immich_storage_markers(new_raw):
+            return True
+        moved = migrate.migrate_immich_storage_folders(old_raw, new_raw, puid=puid, pgid=pgid)
+    except (PermissionError, RuntimeError, OSError) as exc:
+        q_old = shlex.quote(str(old_raw))
+        q_new = shlex.quote(str(new_raw))
+        print(
+            f"Error: could not migrate Immich storage from {q_old} to {q_new} ({exc}).\n"
+            "Move Immich's folders manually (leaving .env unchanged until complete), then "
+            "re-run ./mediabox.sh:\n"
+            f"  sudo mkdir -p {q_new}\n"
+            f"  sudo mv {q_old}/{{backups,encoded-video,library,profile,thumbs,upload}} {q_new}/\n"
+            f"  sudo chown -R {puid}:{pgid} {q_new}",
+            file=sys.stderr,
+        )
+        return False
 
     if moved:
-        print(
-            f"Moved Immich storage folders from '{old_path}' to '{new_path}': {', '.join(moved)}."
-        )
+        print(f"Moved Immich storage folders from '{old_raw}' to '{new_raw}': {', '.join(moved)}.")
     else:
-        print(f"Initialized Immich storage folder markers in '{new_path}'.")
+        print(f"Initialized Immich storage folder markers in '{new_raw}'.")
+    return True
 
 
 def _prompt_storage_label(prompt_text: str) -> str | None:
@@ -461,7 +496,7 @@ def _prompt_immich_import_source(photo_dir: str, *, caller_cwd: Path) -> Path | 
             if chosen is None:
                 continue
             raw = str(chosen)
-            print(f"  Selected: {raw}")
+            print(f"  Selected: {sys_lib.sanitize_terminal_text(raw)}")
         candidate = Path(raw).expanduser()
         if not candidate.is_absolute():
             candidate = (caller_cwd / candidate).resolve()
@@ -475,6 +510,7 @@ def _provision_immich_homepage_key(
     locip: str,
     *,
     creds_out: dict[str, str] | None = None,
+    status_out: dict[str, bool] | None = None,
 ) -> str | None:
     """Optionally create the first Immich admin, set storageLabel, and mint a Homepage API key."""
     base_url = f"http://{locip}:2283"
@@ -482,6 +518,8 @@ def _provision_immich_homepage_key(
         print("Checking Immich readiness for optional Homepage API key setup...")
         cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
         if cfg is None:
+            if status_out is not None:
+                status_out["timed_out"] = True
             print(
                 "Warning: Immich did not respond in time (check 'docker compose logs "
                 f"immich-server'); create HOMEPAGE_VAR_IMMICH_API_KEY later at {base_url}.",
@@ -608,7 +646,7 @@ def _prompt_immich_photo_import(
                     if chosen is None:
                         continue
                     source_raw = str(chosen)
-                    print(f"  Selected: {source_raw}")
+                    print(f"  Selected: {sys_lib.sanitize_terminal_text(source_raw)}")
                 break
         else:
             source_raw = source_path.strip()
@@ -1126,10 +1164,13 @@ def _configure_post_launch(
             )
 
     immich_creds: dict[str, str] = {}
+    immich_status: dict[str, bool] = {}
     if IMMICH_READY_WAIT_TIMEOUT > 0 and homepage_lib.find_empty_homepage_vars(
         Path("homepage"), ("HOMEPAGE_VAR_IMMICH_API_KEY",)
     ):
-        immich_key = _provision_immich_homepage_key(locip, creds_out=immich_creds)
+        immich_key = _provision_immich_homepage_key(
+            locip, creds_out=immich_creds, status_out=immich_status
+        )
         if immich_key:
             try:
                 updated_immich = homepage_lib.fill_homepage_env_keys(
@@ -1160,33 +1201,44 @@ def _configure_post_launch(
         can_import = bool(immich_creds)
         if not can_import and IMMICH_READY_WAIT_TIMEOUT > 0:
             base_url = f"http://{locip}:2283"
-            print("Checking Immich readiness for photo import...")
-            try:
-                cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
-            except (KeyboardInterrupt, EOFError):
-                print("\nSkipping Immich photo import.", file=sys.stderr)
-            except ValueError as exc:
+            quoted_src = shlex.quote(str(import_source))
+            if immich_status.get("timed_out"):
                 print(
-                    f"Warning: invalid Immich URL ({exc}); skipping photo import.", file=sys.stderr
+                    "Skipping photo import because Immich did not respond in time; "
+                    "run once Immich is up:\n"
+                    f"  ./mediabox.sh --import-immich {quoted_src}",
+                    file=sys.stderr,
                 )
             else:
-                quoted_src = shlex.quote(str(import_source))
-                if cfg is None:
-                    print(
-                        "Warning: Immich did not respond in time "
-                        "(check 'docker compose logs immich-server'); run once Immich is up:\n"
-                        f"  ./mediabox.sh --import-immich {quoted_src}",
-                        file=sys.stderr,
+                print("Checking Immich readiness for photo import...")
+                try:
+                    cfg = immich_lib.wait_for_immich_ready(
+                        base_url, timeout=IMMICH_READY_WAIT_TIMEOUT
                     )
-                elif not cfg.get("isInitialized"):
+                except (KeyboardInterrupt, EOFError):
+                    print("\nSkipping Immich photo import.", file=sys.stderr)
+                except ValueError as exc:
                     print(
-                        f"Warning: Immich has no administrator account yet; create one at "
-                        f"{base_url} then run:\n"
-                        f"  ./mediabox.sh --import-immich {quoted_src}",
+                        f"Warning: invalid Immich URL ({exc}); skipping photo import.",
                         file=sys.stderr,
                     )
                 else:
-                    can_import = True
+                    if cfg is None:
+                        print(
+                            "Warning: Immich did not respond in time "
+                            "(check 'docker compose logs immich-server'); run once Immich is up:\n"
+                            f"  ./mediabox.sh --import-immich {quoted_src}",
+                            file=sys.stderr,
+                        )
+                    elif not cfg.get("isInitialized"):
+                        print(
+                            f"Warning: Immich has no administrator account yet; create one at "
+                            f"{base_url} then run:\n"
+                            f"  ./mediabox.sh --import-immich {quoted_src}",
+                            file=sys.stderr,
+                        )
+                    else:
+                        can_import = True
         if can_import:
             _prompt_immich_photo_import(
                 locip,
@@ -1445,6 +1497,14 @@ def main(argv: list[str] | None = None) -> int:
             shutil.copy2(env_path, backup_file)
             os.chmod(backup_file, 0o600)
 
+            # Migrate Immich storage before creating new PHOTODIR or overwriting .env so a
+            # failed move leaves .env retryable and does not launch immich-server broken.
+            target_photodir = dirs["PHOTODIR"] or str(REPO_ROOT / "content/photos")
+            if not _handle_immich_photodir_change(
+                previous_photodir, target_photodir, puid=puid, pgid=pgid
+            ):
+                return 1
+
         dirs = _resolve_media_directories(dirs)
         for rel_dir in SERVICE_DIRS:
             _safe_mkdir(Path(rel_dir))
@@ -1488,10 +1548,6 @@ def main(argv: list[str] | None = None) -> int:
         print(".env file creation complete\n")
 
         _archive_legacy_backups()
-        if is_upgrade:
-            _handle_immich_photodir_change(
-                previous_photodir, dirs["PHOTODIR"], puid=puid, pgid=pgid
-            )
         _prepare_immich_permissions(puid, pgid, dirs["PHOTODIR"])
         _warn_container_permissions(puid, pgid, dirs["BOOKDIR"], dirs["PHOTODIR"])
         if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):

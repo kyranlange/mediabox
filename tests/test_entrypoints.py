@@ -99,7 +99,11 @@ class TestMediaboxHelpers(unittest.TestCase):
             fake_home = Path(tmp)
             target = fake_home / "immich-data"
             target.mkdir()
-            inputs = iter(["relative_vol", "~/immich-data/"])
+            dangling_link = fake_home / "dangling-dir"
+            dangling_link.symlink_to(fake_home / "nowhere")
+            colon_dir = fake_home / "bad:colon"
+            colon_dir.mkdir()
+            inputs = iter(["relative_vol", str(dangling_link), str(colon_dir), "~/immich-data/"])
             err = io.StringIO()
             with (
                 mock.patch.dict(os.environ, {"HOME": str(fake_home)}),
@@ -109,7 +113,23 @@ class TestMediaboxHelpers(unittest.TestCase):
             ):
                 result = mediabox._prompt_media_dir_path("Dir: ")
             self.assertEqual(result, str(target))
-            self.assertIn("relative", err.getvalue().lower())
+            err_text = err.getvalue().lower()
+            self.assertIn("relative", err_text)
+            self.assertIn("symlink", err_text)
+            self.assertIn("':'", err_text)
+
+            # Selected browse output sanitizes terminal escape sequences before printing.
+            escape_dir = fake_home / "bad\x1b[31mfolder"
+            escape_dir.mkdir()
+            out_esc = io.StringIO()
+            with (
+                mock.patch("builtins.input", return_value="?"),
+                mock.patch("mediabox.sys_lib.browse_directory", return_value=escape_dir),
+                mock.patch("sys.stdout", out_esc),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                mediabox._prompt_media_dir_path("Dir: ")
+            self.assertNotIn("\x1b", out_esc.getvalue())
 
     def test_directory_prompts_support_interactive_browse_shortcut(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1818,6 +1838,137 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             finally:
                 os.chmod(locked_pg, 0o700)
             self.assertTrue(mediabox.migrate.has_immich_storage_markers(locked_new))
+
+            # Case 5: symlinked new_photo_dir (even dangling) is rejected rather than dereferenced.
+            dangling_new = root / "dangling-immich"
+            victim_target = root / "victim-target"
+            dangling_new.symlink_to(victim_target)
+            err_sym = io.StringIO()
+            with (
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err_sym),
+            ):
+                ok_sym = mediabox._handle_immich_photodir_change(
+                    str(empty_old),
+                    str(dangling_new),
+                    postgres_dir=pg_dir,
+                    puid=os.getuid(),
+                    pgid=os.getgid(),
+                )
+            self.assertFalse(ok_sym)
+            self.assertFalse(victim_target.exists())
+
+    def test_upgrade_aborts_before_overwriting_env_when_photodir_migration_fails(self):
+        env_path = self._seed_existing_env()
+        original_env = env_path.read_text(encoding="utf-8")
+        pg_dir = self.root / "immich" / "postgres"
+        pg_dir.mkdir(parents=True)
+        (pg_dir / "PG_VERSION").write_text("19\n", encoding="utf-8")
+        docker_calls: list[list[str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            docker_calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=[False, False, False, False, False],
+            ),
+            mock.patch(
+                "mediabox._prompt_media_directories",
+                return_value={
+                    "DLDIR": "/tmp/dl",
+                    "TVDIR": "/tmp/tv",
+                    "MISCDIR": "/tmp/misc",
+                    "MOVIEDIR": "/tmp/movies",
+                    "MUSICDIR": "/tmp/music",
+                    "BOOKDIR": "/tmp/books",
+                    "PODCASTDIR": "/tmp/podcasts",
+                    "PHOTODIR": str(self.root / "new-immich-data"),
+                },
+            ),
+            mock.patch(
+                "mediabox.migrate.migrate_immich_storage_folders",
+                side_effect=RuntimeError("different filesystems"),
+            ),
+            mock.patch("builtins.input", return_value=""),
+            mock.patch("mediabox._configure_post_launch", return_value=0),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 1)
+        # .env keeps previous PHOTODIR and containers are not started against unmigrated storage.
+        self.assertEqual(env_path.read_text(encoding="utf-8"), original_env)
+        self.assertNotIn(["docker", "compose", "up", "-d", "--remove-orphans"], docker_calls)
+
+    def test_configure_post_launch_skips_second_immich_timeout_poll_for_import(self):
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": ""}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+        (self.root / "homepage").mkdir()
+        mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+        import_src = self.root / "archive"
+        import_src.mkdir()
+        err = io.StringIO()
+        os.chdir(self.root)
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.immich_lib.wait_for_immich_ready",
+                return_value=None,
+            ) as wait_ready,
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                False,
+                112,
+                113,
+                photo_dir="/tmp/immich-data",
+                import_source=import_src,
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc, 0)
+        wait_ready.assert_called_once()
+        self.assertIn("--import-immich", err.getvalue())
 
     def test_upgrade_prompts_for_missing_photodir_and_preserves_immich_env(self):
         env_path = self._seed_existing_env()

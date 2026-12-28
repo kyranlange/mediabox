@@ -526,6 +526,21 @@ class TestSystemHelpers(unittest.TestCase):
             rendered = out.getvalue()
             self.assertNotIn("\x1b", rendered)
             self.assertNotIn("\r", rendered)
+            self.assertEqual(sys_lib.sanitize_terminal_text("a\x1b[31mb\x7fc"), "a?[31mb?c")
+
+            # browse_directory scans subdirectories via os.scandir rather than Path.iterdir.
+            with mock.patch.object(
+                Path, "iterdir", side_effect=AssertionError("browse_directory should use scandir")
+            ):
+                self.assertEqual(
+                    sys_lib.browse_directory(
+                        root,
+                        allow_new=False,
+                        input_stream=io.StringIO("0\n"),
+                        output_stream=io.StringIO(),
+                    ),
+                    root.resolve(),
+                )
 
 
 if __name__ == "__main__":

@@ -633,13 +633,15 @@ class TestImmichStorageMigration(unittest.TestCase):
                 (sub / ".immich").write_text("", encoding="utf-8")
             (old_dir / "library" / "pic.jpg").write_text("img", encoding="utf-8")
 
-            # Nested destination inside an Immich system folder fails before moving any folder.
+            # Nested destination inside an Immich system folder fails before moving any folder
+            # and without creating the rejected destination directory.
             nested_dst = old_dir / "library" / "nested"
             with self.assertRaises(RuntimeError):
                 migrate.migrate_immich_storage_folders(
                     old_dir, nested_dst, puid=os.getuid(), pgid=os.getgid()
                 )
             self.assertTrue((old_dir / "backups" / ".immich").is_file())
+            self.assertFalse(nested_dst.exists())
 
             # Non-empty colliding destination folder aborts before moving anything or stamping markers.
             colliding_dst = root / "colliding-dst"
@@ -673,9 +675,9 @@ class TestImmichStorageMigration(unittest.TestCase):
             self.assertIn("filesystem", str(cross_ctx.exception).lower())
             self.assertTrue((old_dir / "backups" / ".immich").is_file())
 
-            # Mid-move OSError rolls back already-renamed folders back into old_dir.
+            # Mid-move OSError rolls back already-renamed folders and preserves pre-existing empty dst.
             rollback_dst = root / "rollback-dst"
-            rollback_dst.mkdir()
+            (rollback_dst / "encoded-video").mkdir(parents=True)
             real_rename = os.rename
             rename_count = 0
 
@@ -695,6 +697,69 @@ class TestImmichStorageMigration(unittest.TestCase):
                 )
             self.assertTrue((old_dir / "backups" / ".immich").is_file())
             self.assertFalse((rollback_dst / "backups").exists())
+            self.assertTrue((rollback_dst / "encoded-video").is_dir())
+
+    def test_migrate_immich_storage_propagates_unreadable_source_nonwritable_dir_and_marker_rollback(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Unsearchable old_dir or subdir raises PermissionError instead of stamping empty markers.
+            locked_old = root / "locked-old"
+            (locked_old / "library").mkdir(parents=True)
+            (locked_old / "library" / ".immich").write_text("", encoding="utf-8")
+            locked_new = root / "locked-new"
+            os.chmod(locked_old / "library", 0o000)
+            try:
+                with self.assertRaises(PermissionError):
+                    migrate.migrate_immich_storage_folders(
+                        locked_old, locked_new, puid=os.getuid(), pgid=os.getgid()
+                    )
+                self.assertFalse(locked_new.exists())
+            finally:
+                os.chmod(locked_old / "library", 0o700)
+
+            os.chmod(locked_old, 0o000)
+            try:
+                with self.assertRaises(PermissionError):
+                    migrate.migrate_immich_storage_folders(
+                        locked_old, locked_new, puid=os.getuid(), pgid=os.getgid()
+                    )
+                self.assertFalse(locked_new.exists())
+            finally:
+                os.chmod(locked_old, 0o700)
+
+            # Non-writable source subdirectory (mode 0555) fails preflight before moving earlier dirs.
+            ro_old = root / "ro-old"
+            for name in ("backups", "library"):
+                (ro_old / name).mkdir(parents=True)
+                (ro_old / name / ".immich").write_text("", encoding="utf-8")
+            ro_new = root / "ro-new"
+            os.chmod(ro_old / "library", 0o555)
+            try:
+                with self.assertRaises(PermissionError):
+                    migrate.migrate_immich_storage_folders(
+                        ro_old, ro_new, puid=os.getuid(), pgid=os.getgid()
+                    )
+                self.assertTrue((ro_old / "backups" / ".immich").is_file())
+                self.assertFalse(ro_new.exists())
+            finally:
+                os.chmod(ro_old / "library", 0o700)
+
+            # Pre-existing symlinked .immich in an unmoved destination folder fails preflight
+            # without moving other folders (or rolls back if marker init raises).
+            src_partial = root / "src-partial"
+            (src_partial / "library").mkdir(parents=True)
+            (src_partial / "library" / ".immich").write_text("", encoding="utf-8")
+            dst_bad_marker = root / "dst-bad-marker"
+            (dst_bad_marker / "backups").mkdir(parents=True)
+            (dst_bad_marker / "backups" / ".immich").symlink_to(root / "outside-target")
+            with self.assertRaises(RuntimeError):
+                migrate.migrate_immich_storage_folders(
+                    src_partial, dst_bad_marker, puid=os.getuid(), pgid=os.getgid()
+                )
+            self.assertTrue((src_partial / "library" / ".immich").is_file())
+            self.assertFalse((dst_bad_marker / "library").exists())
 
 
 if __name__ == "__main__":

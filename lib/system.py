@@ -225,7 +225,7 @@ def _is_control_char(ch: str) -> bool:
     return code < 32 or 0x7F <= code <= 0x9F
 
 
-def _sanitize_terminal_text(text: str) -> str:
+def sanitize_terminal_text(text: str) -> str:
     """Replace C0, DEL, and C1 control characters before printing untrusted directory names."""
     return "".join("?" if _is_control_char(ch) else ch for ch in text)
 
@@ -342,30 +342,34 @@ def browse_directory(
         subdirs: list[Path] = []
         read_error: str | None = None
         try:
-            for entry in sorted(current.iterdir(), key=lambda p: p.name.lower()):
-                if entry.name.startswith("."):
-                    continue
-                with contextlib.suppress(OSError):
-                    if entry.is_dir():
-                        subdirs.append(entry)
+            names: list[str] = []
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if entry.name.startswith("."):
+                        continue
+                    with contextlib.suppress(OSError):
+                        if entry.is_dir():
+                            names.append(entry.name)
+            names.sort(key=str.lower)
+            subdirs = [current / name for name in names]
         except OSError as exc:
             read_error = str(exc)
 
-        safe_current = _sanitize_terminal_text(str(current))
+        safe_current = sanitize_terminal_text(str(current))
         out.write(f"\nBrowsing: {safe_current}\n")
         out.write(f"  [0] Select this directory ({safe_current})\n")
         if allow_new:
             out.write("  [n] Enter a new subfolder name here\n")
         if current != current.parent:
-            safe_parent = _sanitize_terminal_text(str(current.parent))
+            safe_parent = sanitize_terminal_text(str(current.parent))
             out.write(f"  [..] Parent directory ({safe_parent})\n")
         if read_error is not None:
-            out.write(f"  (cannot list subdirectories: {_sanitize_terminal_text(read_error)})\n")
+            out.write(f"  (cannot list subdirectories: {sanitize_terminal_text(read_error)})\n")
         elif not subdirs:
             out.write("  (no subdirectories)\n")
         else:
             for idx, sub in enumerate(subdirs, start=1):
-                out.write(f"  [{idx}] {_sanitize_terminal_text(sub.name)}/\n")
+                out.write(f"  [{idx}] {sanitize_terminal_text(sub.name)}/\n")
 
         actions = "number, .., n, or q to cancel" if allow_new else "number, .., or q to cancel"
         out.write(f"Choice ({actions}): ")
