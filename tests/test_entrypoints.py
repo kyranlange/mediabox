@@ -339,7 +339,7 @@ class TestMediaboxHelpers(unittest.TestCase):
             compose_calls: list[list[str]] = []
             out = io.StringIO()
             err = io.StringIO()
-            inputs = iter(["admin@example.com", "Admin"])
+            inputs = iter(["admin@example.com", "Admin", ""])
             passwords = iter(["immich-pw-123", "immich-pw-123"])
 
             def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
@@ -386,7 +386,10 @@ class TestMediaboxHelpers(unittest.TestCase):
                 "http://192.168.1.10:2283", "admin@example.com", "immich-pw-123", "Admin"
             )
             create_key.assert_called_once_with(
-                "http://192.168.1.10:2283", "admin@example.com", "immich-pw-123"
+                "http://192.168.1.10:2283",
+                "admin@example.com",
+                "immich-pw-123",
+                storage_label=None,
             )
             hp_text = (root / "homepage" / ".env").read_text(encoding="utf-8")
             self.assertIn("HOMEPAGE_VAR_IMMICH_API_KEY=immich-hp-secret-key", hp_text)
@@ -419,7 +422,7 @@ class TestMediaboxHelpers(unittest.TestCase):
             existing_photos = root / "old-archive"
             existing_photos.mkdir()
 
-            inputs = iter(["admin@example.com", "Admin", str(existing_photos)])
+            inputs = iter(["admin@example.com", "Admin", "", str(existing_photos)])
             passwords = iter(["immich-pw-123", "immich-pw-123"])
             yes_no = iter([True, True])
 
@@ -479,6 +482,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                 photo_dir=root / "immich-managed",
                 repo_root=root,
                 cli_version="latest",
+                resolve_storage_label=mock.ANY,
             )
 
     def test_configure_post_launch_skips_immich_provisioning_when_key_already_present(self):
@@ -915,7 +919,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=[True, False, False, False, False],
+            ),
             mock.patch("builtins.input", return_value=""),
             mock.patch(
                 "mediabox.plex_lib.discover_plex_url",
@@ -990,7 +997,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[False]),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[False, False]),
             mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
             mock.patch("mediabox.getpass.getpass", side_effect=lambda _prompt="": next(passwords)),
             mock.patch("mediabox.vpn_lib.select_vpn_region", return_value="AU Sydney"),
@@ -1048,7 +1055,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=[True, False, False, False, False],
+            ),
             mock.patch("builtins.input", side_effect=KeyboardInterrupt),
             mock.patch(
                 "mediabox.plex_lib.discover_plex_url",
@@ -1089,7 +1099,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=[True, False, False, False, False],
+            ),
             mock.patch(
                 "mediabox.plex_lib.discover_plex_url",
                 return_value=("http://192.168.1.50:32400", False),
@@ -1144,7 +1157,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False]),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
             mock.patch(
                 "mediabox.vpn_lib.select_vpn_region", return_value="Switzerland"
             ) as select_region,
@@ -1188,7 +1201,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=[True, False, False, False, False],
+            ),
             mock.patch(
                 "mediabox.vpn_lib.configure_pia_wireguard",
                 side_effect=RuntimeError("PIA authentication failed"),
@@ -1247,6 +1263,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             photo_dir=Path("/tmp/photos"),
             repo_root=self.root,
             cli_version="latest",
+            resolve_storage_label=mock.ANY,
         )
 
     def test_main_import_immich_error_paths_and_interactive_prompt(self):
@@ -1316,6 +1333,137 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertIn("IMMICH_CONFIG_STORAGE_TEMPLATE_", agents_text)
         self.assertIn("immich-cli", agents_text)
 
+    def test_provision_immich_admin_prompts_for_optional_storage_label(self):
+        inputs = iter(["admin@example.com", "Admin", "bad/label", "kyran"])
+        passwords = iter(["immich-pw-123", "immich-pw-123"])
+        err = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch(
+                "mediabox.immich_lib.wait_for_immich_ready",
+                return_value={"isInitialized": False},
+            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+            mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
+            mock.patch("mediabox.getpass.getpass", side_effect=lambda _prompt="": next(passwords)),
+            mock.patch("mediabox.immich_lib.sign_up_admin") as sign_up,
+            mock.patch(
+                "mediabox.immich_lib.login_and_create_homepage_api_key",
+                return_value="hp-key-lbl",
+            ) as create_key,
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err),
+        ):
+            key = mediabox._provision_immich_homepage_key("192.168.1.50")
+
+        self.assertEqual(key, "hp-key-lbl")
+        sign_up.assert_called_once_with(
+            "http://192.168.1.50:2283", "admin@example.com", "immich-pw-123", "Admin"
+        )
+        create_key.assert_called_once_with(
+            "http://192.168.1.50:2283",
+            "admin@example.com",
+            "immich-pw-123",
+            storage_label="kyran",
+        )
+        self.assertIn("bad/label", err.getvalue())
+
+    def test_main_setup_integrates_immich_import_and_storage_label_on_upgrade(self):
+        photo_dir = self.root / "immich-managed"
+        photo_dir.mkdir()
+        source_dir = self.root / "existing-photos"
+        source_dir.mkdir()
+        env_path = self._seed_existing_env()
+        env_path.write_text(
+            env_path.read_text(encoding="utf-8").replace(
+                "PHOTODIR=/tmp/photos\n", f"PHOTODIR={photo_dir}\n"
+            ),
+            encoding="utf-8",
+        )
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": "", "move_completed": True}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+        # Homepage Immich API key is ALREADY populated (typical existing NAS upgrade).
+        (self.root / "homepage").mkdir()
+        mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+        mediabox.homepage_lib.fill_homepage_env_keys(
+            self.root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-set-key"}
+        )
+
+        # Upfront: first path overlaps PHOTODIR (rejected before stop), second path is valid,
+        # Enter to launch containers; post-launch: Immich email + storage label.
+        inputs = iter([str(photo_dir), str(source_dir), "", "admin@example.com", "kyran"])
+        captured_kwargs: dict[str, object] = {}
+
+        def fake_import(*args, **kwargs):
+            captured_kwargs.update(kwargs)
+            resolver = kwargs.get("resolve_storage_label")
+            self.assertIsNotNone(resolver)
+            assert callable(resolver)
+            chosen = resolver(None, True)
+            captured_kwargs["resolved_label"] = chosen
+            return chosen
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            if args[:3] == ["docker", "ps", "-a"]:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        out = io.StringIO()
+        err = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            # dirs ok=True, change PIA=False, change VPN=False, Kometa tokens=False, import=True
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=[True, False, False, False, True],
+            ),
+            mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+            mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.immich_lib.wait_for_immich_ready",
+                return_value={"isInitialized": True},
+            ),
+            mock.patch(
+                "mediabox.immich_lib.import_directory_via_cli",
+                side_effect=fake_import,
+            ) as import_cli,
+            mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 0)
+        self.assertIn("overlaps", err.getvalue().lower())
+        import_cli.assert_called_once()
+        self.assertEqual(import_cli.call_args.args[3], source_dir.resolve())
+        self.assertEqual(captured_kwargs["resolved_label"], "kyran")
+        self.assertIn(f"{photo_dir}/library/kyran/YYYY/MM/", out.getvalue())
+
     def test_upgrade_prompts_for_missing_photodir_and_preserves_immich_env(self):
         env_path = self._seed_existing_env()
         env_path.write_text(
@@ -1368,7 +1516,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("192.168.1.50", "192.168.1.0/24"),
             ),
             mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=[True, False, False, False, False],
+            ),
             mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
             mock.patch(
                 "mediabox.plex_lib.discover_plex_url",

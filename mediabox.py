@@ -264,12 +264,52 @@ def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
         migrate.ensure_dir_group_writable(path, puid, pgid)
 
 
+def _prompt_storage_label(prompt_text: str) -> str | None:
+    """Prompt for an optional Immich storage label, validating safe folder characters."""
+    while True:
+        raw = _prompt_text(prompt_text)
+        if not raw:
+            return None
+        try:
+            return immich_lib.validate_storage_label(raw)
+        except ValueError as exc:
+            print(
+                f"Invalid storage label '{raw}' ({exc}); try again or press Enter to skip.",
+                file=sys.stderr,
+            )
+
+
+def _prompt_immich_import_source(photo_dir: str, *, caller_cwd: Path) -> Path | None:
+    """Optionally collect and validate an existing photo directory before stopping containers."""
+    if not sys_lib.prompt_yes_no(
+        "Would you like to import photos from an existing directory into Immich after startup "
+        "(read-only copy; originals stay untouched)?",
+        default=False,
+    ):
+        return None
+
+    photo_dir_path = Path(photo_dir).expanduser() if photo_dir else REPO_ROOT / "content/photos"
+    while True:
+        raw = _prompt_text(
+            "  Existing photo directory to import (full path; press Enter to skip): "
+        )
+        if not raw:
+            return None
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = (caller_cwd / candidate).resolve()
+        try:
+            return immich_lib.validate_import_source(candidate, photo_dir_path, repo_root=REPO_ROOT)
+        except ValueError as exc:
+            print(f"Invalid import source ({exc}). Please try another path.", file=sys.stderr)
+
+
 def _provision_immich_homepage_key(
     locip: str,
     *,
     creds_out: dict[str, str] | None = None,
 ) -> str | None:
-    """Optionally create the first Immich admin and mint a scoped Homepage API key."""
+    """Optionally create the first Immich admin, set storageLabel, and mint a Homepage API key."""
     base_url = f"http://{locip}:2283"
     try:
         print("Checking Immich readiness for optional Homepage API key setup...")
@@ -308,9 +348,18 @@ def _provision_immich_homepage_key(
                     print("Passwords did not match; please try again.", file=sys.stderr)
                     continue
                 break
+            storage_label = _prompt_storage_label(
+                "  Immich storage label for library/<label>/YYYY/MM "
+                "(optional, e.g. your name; Enter to skip): "
+            )
             try:
                 immich_lib.sign_up_admin(base_url, email, password, name)
-                api_key = immich_lib.login_and_create_homepage_api_key(base_url, email, password)
+                api_key = immich_lib.login_and_create_homepage_api_key(
+                    base_url,
+                    email,
+                    password,
+                    storage_label=storage_label,
+                )
                 if creds_out is not None:
                     creds_out["email"] = email
                     creds_out["password"] = password
@@ -360,10 +409,12 @@ def _prompt_immich_photo_import(
     creds: dict[str, str] | None = None,
     source_path: str | None = None,
     caller_cwd: Path | None = None,
+    fatal_on_error: bool | None = None,
 ) -> int:
     """Optionally import an existing photo directory into Immich via immich-cli."""
     base_url = f"http://{locip}:2283"
     base_cwd = Path.cwd() if caller_cwd is None else caller_cwd
+    fail_rc = (source_path is not None) if fatal_on_error is None else fatal_on_error
     try:
         if source_path is None:
             if not sys_lib.prompt_yes_no(
@@ -402,8 +453,25 @@ def _prompt_immich_photo_import(
             if not password:
                 return 0
 
+        def _resolve_label(current_label: str | None, is_admin: bool) -> str | None:
+            if current_label:
+                return None
+            if not is_admin:
+                print(
+                    "Note: this Immich account has no storage label and is not an administrator; "
+                    "an admin can set one under Administration -> Users -> Edit."
+                )
+                return None
+            print(
+                "Immich storage label is not set "
+                "(files would be stored under library/<user-uuid>/)."
+            )
+            return _prompt_storage_label(
+                "  Storage label for library/<label>/YYYY/MM (e.g. your name; Enter to keep UUID): "
+            )
+
         print(f"Importing photos from '{resolved_source}' into Immich via immich-cli...")
-        immich_lib.import_directory_via_cli(
+        active_label = immich_lib.import_directory_via_cli(
             base_url,
             email,
             password,
@@ -415,15 +483,22 @@ def _prompt_immich_photo_import(
             photo_dir=Path(photo_dir) if photo_dir else None,
             repo_root=REPO_ROOT,
             cli_version=cli_version,
+            resolve_storage_label=_resolve_label,
         )
-        print("Immich photo import complete.")
+        if active_label and photo_dir:
+            print(
+                f"Immich photo import complete "
+                f"(managed library: {photo_dir}/library/{active_label}/YYYY/MM/)."
+            )
+        else:
+            print("Immich photo import complete.")
         return 0
     except (KeyboardInterrupt, EOFError):
         print("\nImmich photo import cancelled.", file=sys.stderr)
-        return 0 if source_path is None else 1
+        return 1 if fail_rc else 0
     except (RuntimeError, ValueError, OSError) as exc:
         print(f"Warning: Immich photo import failed ({exc}).", file=sys.stderr)
-        return 0 if source_path is None else 1
+        return 1 if fail_rc else 0
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -640,6 +715,8 @@ def _configure_post_launch(
     photo_dir: str = "",
     cli_version: str = immich_lib.DEFAULT_IMMICH_CLI_VERSION,
     caller_cwd: Path | None = None,
+    import_source: Path | None = None,
+    prompt_import_if_unset: bool = True,
 ) -> int:
     print("Configuring Deluge and Jackett")
     print("This may take a few minutes...\n")
@@ -882,13 +959,55 @@ def _configure_post_launch(
                 file=sys.stderr,
             )
 
-    if photo_dir and immich_creds:
+    if photo_dir and import_source is not None:
+        can_import = bool(immich_creds)
+        if not can_import and IMMICH_READY_WAIT_TIMEOUT > 0:
+            base_url = f"http://{locip}:2283"
+            print("Checking Immich readiness for photo import...")
+            try:
+                cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
+            except (KeyboardInterrupt, EOFError):
+                print("\nSkipping Immich photo import.", file=sys.stderr)
+                cfg = None
+            except ValueError as exc:
+                print(
+                    f"Warning: invalid Immich URL ({exc}); skipping photo import.", file=sys.stderr
+                )
+                cfg = None
+            if cfg is None:
+                print(
+                    "Warning: Immich did not respond in time; run "
+                    f"'./mediabox.sh --import-immich {import_source}' once Immich is up.",
+                    file=sys.stderr,
+                )
+            elif not cfg.get("isInitialized"):
+                print(
+                    f"Warning: Immich has no administrator account yet; create one at {base_url} "
+                    f"then run './mediabox.sh --import-immich {import_source}'.",
+                    file=sys.stderr,
+                )
+            else:
+                can_import = True
+        if can_import:
+            _prompt_immich_photo_import(
+                locip,
+                photo_dir=photo_dir,
+                cli_version=cli_version,
+                creds=immich_creds,
+                source_path=str(import_source),
+                caller_cwd=caller_cwd,
+                fatal_on_error=False,
+            )
+    elif photo_dir and immich_creds and prompt_import_if_unset:
+        # Preserve interactive post-launch import prompt when _configure_post_launch is called
+        # directly without an upfront import_source decision from main().
         _prompt_immich_photo_import(
             locip,
             photo_dir=photo_dir,
             cli_version=cli_version,
             creds=immich_creds,
             caller_cwd=caller_cwd,
+            fatal_on_error=False,
         )
 
     stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
@@ -1032,6 +1151,8 @@ def main(argv: list[str] | None = None) -> int:
     kometa_tokens: dict[str, str] = {}
     if not Path("plex-meta-manager/config.yml").exists():
         kometa_tokens = _prompt_kometa_tokens()
+
+    import_source = _prompt_immich_import_source(dirs["PHOTODIR"], caller_cwd=caller_cwd)
 
     # Validate/create WUD, Immich, Gluetun, and Homepage secret files and resolve VPN region
     # BEFORE stopping the running stack or backing up .env so cancellation leaves state intact.
@@ -1228,6 +1349,8 @@ def main(argv: list[str] | None = None) -> int:
         photo_dir=dirs["PHOTODIR"],
         cli_version=cli_version,
         caller_cwd=caller_cwd,
+        import_source=import_source,
+        prompt_import_if_unset=False,
     )
     if rc != 0:
         return rc

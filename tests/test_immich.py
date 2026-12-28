@@ -577,6 +577,212 @@ class TestImmichClient(unittest.TestCase):
                         repo_root=repo_dir,
                     )
 
+    def test_validate_storage_label_accepts_safe_names_and_rejects_traversal(self) -> None:
+        self.assertEqual(immich_lib.validate_storage_label("  kyran  "), "kyran")
+        self.assertEqual(
+            immich_lib.validate_storage_label("family_photos-2026"), "family_photos-2026"
+        )
+        for bad in (
+            "",
+            "   ",
+            ".",
+            "..",
+            "-leading",
+            "_leading",
+            "a/b",
+            "a\\b",
+            "a.b",
+            "has space",
+            "a\nb",
+        ):
+            with self.assertRaises(ValueError, msg=f"expected rejection for {bad!r}"):
+                immich_lib.validate_storage_label(bad)
+
+    def test_login_and_create_homepage_api_key_sets_storage_label_with_put_fallback(self) -> None:
+        calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+        def fallback_handler(
+            method: str, path: str, body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            payload = json.loads(body.decode("utf-8")) if body else None
+            calls.append((method, path, payload))
+            if path == "/api/auth/login":
+                return _FakeResponse(201, json.dumps({"accessToken": "tok-lbl-1", "userId": "u-1"}))
+            if path == "/api/users/me":
+                return _FakeResponse(
+                    200,
+                    json.dumps({"id": "u-1", "isAdmin": True, "storageLabel": None}),
+                )
+            if path == "/api/admin/users/u-1" and method == "PATCH":
+                return _FakeResponse(404, json.dumps({"message": "Cannot PATCH"}))
+            if path == "/api/admin/users/u-1" and method == "PUT":
+                return _FakeResponse(200, json.dumps({"id": "u-1", "storageLabel": "kyran"}))
+            if path == "/api/api-keys":
+                return _FakeResponse(
+                    201,
+                    json.dumps({"secret": "hp-secret-1", "apiKey": {"id": "k1"}}),
+                )
+            if path == "/api/auth/logout":
+                return _FakeResponse(200, json.dumps({"successful": True}))
+            raise AssertionError(f"Unexpected {method} {path}")
+
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                fallback_handler, host, port, timeout
+            ),
+        ):
+            secret = immich_lib.login_and_create_homepage_api_key(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+                storage_label="kyran",
+            )
+
+        self.assertEqual(secret, "hp-secret-1")
+        self.assertEqual(
+            calls,
+            [
+                ("POST", "/api/auth/login", {"email": "admin@example.com", "password": "pw"}),
+                ("GET", "/api/users/me", None),
+                ("PATCH", "/api/admin/users/u-1", {"storageLabel": "kyran"}),
+                ("PUT", "/api/admin/users/u-1", {"storageLabel": "kyran"}),
+                (
+                    "POST",
+                    "/api/api-keys",
+                    {"name": "Mediabox Homepage", "permissions": ["server.statistics"]},
+                ),
+                ("POST", "/api/auth/logout", None),
+            ],
+        )
+
+    def test_import_directory_via_cli_sets_storage_label_before_upload_and_preserves_existing(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "old-photos"
+            source.mkdir()
+            photo_dir = root / "immich-data"
+            photo_dir.mkdir()
+
+            events: list[str] = []
+
+            def set_label_handler(
+                method: str, path: str, body: bytes | None, _headers: dict[str, str]
+            ) -> _FakeResponse:
+                events.append(f"{method} {path}")
+                if path == "/api/auth/login":
+                    return _FakeResponse(
+                        201, json.dumps({"accessToken": "tok-imp-lbl", "userId": "u-9"})
+                    )
+                if path == "/api/users/me":
+                    return _FakeResponse(
+                        200,
+                        json.dumps({"id": "u-9", "isAdmin": True, "storageLabel": ""}),
+                    )
+                if path == "/api/admin/users/u-9" and method == "PATCH":
+                    payload = json.loads((body or b"{}").decode("utf-8"))
+                    self.assertEqual(payload, {"storageLabel": "kyran"})
+                    return _FakeResponse(200, json.dumps({"id": "u-9", "storageLabel": "kyran"}))
+                if path == "/api/api-keys":
+                    return _FakeResponse(
+                        201,
+                        json.dumps({"secret": "sec-imp", "apiKey": {"id": "k-9"}}),
+                    )
+                if path == "/api/api-keys/k-9" and method == "DELETE":
+                    return _FakeResponse(204, "")
+                if path == "/api/auth/logout":
+                    return _FakeResponse(200, json.dumps({"successful": True}))
+                raise AssertionError(f"Unexpected {method} {path}")
+
+            def fake_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+                events.append("docker run")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            with mock.patch(
+                "lib.immich.http.client.HTTPConnection",
+                side_effect=lambda host, port, timeout: _FakeConnection(
+                    set_label_handler, host, port, timeout
+                ),
+            ):
+                active_label = immich_lib.import_directory_via_cli(
+                    "http://192.168.1.50:2283",
+                    "admin@example.com",
+                    "pw",
+                    source,
+                    uid=1000,
+                    gid=1000,
+                    photo_dir=photo_dir,
+                    resolve_storage_label=lambda cur, is_admin: (
+                        "kyran" if not cur and is_admin else None
+                    ),
+                    runner=fake_runner,
+                )
+
+            self.assertEqual(active_label, "kyran")
+            self.assertEqual(
+                events,
+                [
+                    "POST /api/auth/login",
+                    "GET /api/users/me",
+                    "PATCH /api/admin/users/u-9",
+                    "POST /api/api-keys",
+                    "docker run",
+                    "DELETE /api/api-keys/k-9",
+                    "POST /api/auth/logout",
+                ],
+            )
+
+            # Existing storageLabel is preserved without calling PATCH/PUT.
+            events.clear()
+
+            def existing_label_handler(
+                method: str, path: str, _body: bytes | None, _headers: dict[str, str]
+            ) -> _FakeResponse:
+                events.append(f"{method} {path}")
+                if path == "/api/auth/login":
+                    return _FakeResponse(
+                        201, json.dumps({"accessToken": "tok-keep", "userId": "u-9"})
+                    )
+                if path == "/api/users/me":
+                    return _FakeResponse(
+                        200,
+                        json.dumps({"id": "u-9", "isAdmin": True, "storageLabel": "existing_lbl"}),
+                    )
+                if path == "/api/api-keys":
+                    return _FakeResponse(
+                        201,
+                        json.dumps({"secret": "sec-keep", "apiKey": {"id": "k-10"}}),
+                    )
+                if path == "/api/api-keys/k-10" and method == "DELETE":
+                    return _FakeResponse(204, "")
+                if path == "/api/auth/logout":
+                    return _FakeResponse(200, json.dumps({"successful": True}))
+                raise AssertionError(f"Unexpected {method} {path}")
+
+            with mock.patch(
+                "lib.immich.http.client.HTTPConnection",
+                side_effect=lambda host, port, timeout: _FakeConnection(
+                    existing_label_handler, host, port, timeout
+                ),
+            ):
+                kept_label = immich_lib.import_directory_via_cli(
+                    "http://192.168.1.50:2283",
+                    "admin@example.com",
+                    "pw",
+                    source,
+                    uid=1000,
+                    gid=1000,
+                    photo_dir=photo_dir,
+                    resolve_storage_label=lambda _cur, _adm: self.fail("should not prompt"),
+                    runner=fake_runner,
+                )
+
+            self.assertEqual(kept_label, "existing_lbl")
+            self.assertNotIn("PATCH /api/admin/users/u-9", events)
+            self.assertNotIn("PUT /api/admin/users/u-9", events)
+
 
 if __name__ == "__main__":
     unittest.main()

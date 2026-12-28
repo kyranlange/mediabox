@@ -6,6 +6,7 @@ import contextlib
 import http.client
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -24,8 +25,133 @@ HOMEPAGE_API_KEY_PERMISSIONS: tuple[str, ...] = ("server.statistics",)
 IMPORT_API_KEY_NAME = "Mediabox One-Time Import"
 DEFAULT_IMMICH_CLI_VERSION = "latest"
 IMMICH_CLI_IMAGE_PREFIX = "ghcr.io/immich-app/immich-cli"
+_STORAGE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+StorageLabelResolver = Callable[[str | None, bool], str | None]
+
+
+def validate_storage_label(label: str) -> str:
+    """Validate and return a safe Immich storage label for library/<label>/ paths."""
+    cleaned = label.strip()
+    if not _STORAGE_LABEL_RE.fullmatch(cleaned):
+        raise ValueError(
+            "Storage label must start with a letter or digit and contain only "
+            "letters, digits, '-' or '_' (max 64 characters)."
+        )
+    return cleaned
+
+
+def _get_current_user(
+    base_url: str,
+    access_token: str,
+    *,
+    request_timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Fetch GET /api/users/me for the authenticated Immich session."""
+    status, data = _json_request(
+        base_url,
+        "GET",
+        "/api/users/me",
+        bearer_token=access_token,
+        timeout=request_timeout,
+    )
+    if not 200 <= status < 300 or not isinstance(data, dict):
+        raise RuntimeError(f"Immich current-user lookup failed (HTTP {status}).")
+    return data
+
+
+def _update_user_storage_label(
+    base_url: str,
+    access_token: str,
+    user_id: str,
+    storage_label: str,
+    *,
+    request_timeout: float = 10.0,
+) -> str:
+    """Set storageLabel via PATCH /api/admin/users/{id}, falling back to PUT on 404/405."""
+    cleaned = validate_storage_label(storage_label)
+    api_path = f"/api/admin/users/{quote(user_id, safe='')}"
+    payload = {"storageLabel": cleaned}
+    # Immich v4 uses PATCH /api/admin/users/:id; older releases use PUT.
+    status, data = _json_request(
+        base_url,
+        "PATCH",
+        api_path,
+        payload,
+        bearer_token=access_token,
+        timeout=request_timeout,
+    )
+    if status in (404, 405):
+        status, data = _json_request(
+            base_url,
+            "PUT",
+            api_path,
+            payload,
+            bearer_token=access_token,
+            timeout=request_timeout,
+        )
+    if not 200 <= status < 300:
+        raise RuntimeError(f"Immich storage label update failed (HTTP {status}).")
+    if isinstance(data, dict):
+        returned = data.get("storageLabel")
+        if isinstance(returned, str) and returned.strip():
+            return returned.strip()
+    return cleaned
+
+
+def _resolve_user_storage_label(
+    base_url: str,
+    access_token: str,
+    login_data: dict[str, Any],
+    *,
+    storage_label: str | None = None,
+    resolve_storage_label: StorageLabelResolver | None = None,
+    request_timeout: float = 10.0,
+    warning_stream: TextIO,
+) -> str | None:
+    """Inspect /api/users/me and set storageLabel when unset and authorized."""
+    me = _get_current_user(base_url, access_token, request_timeout=request_timeout)
+    raw_current = me.get("storageLabel")
+    current_label = (
+        raw_current.strip() if isinstance(raw_current, str) and raw_current.strip() else None
+    )
+    raw_id = me.get("id")
+    if not isinstance(raw_id, str) or not raw_id.strip():
+        raw_id = login_data.get("userId")
+    user_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
+    is_admin = bool(me.get("isAdmin"))
+
+    if current_label is not None:
+        if storage_label is not None and storage_label != current_label:
+            warning_stream.write(
+                f"Notice: keeping existing Immich storage label '{current_label}' "
+                f"(ignoring '{storage_label}' to avoid splitting library folders).\n"
+            )
+        return current_label
+
+    chosen_label = storage_label
+    if chosen_label is None and resolve_storage_label is not None:
+        raw_chosen = resolve_storage_label(None, is_admin)
+        if raw_chosen and raw_chosen.strip():
+            chosen_label = validate_storage_label(raw_chosen)
+
+    if chosen_label is None:
+        return None
+    if not is_admin or user_id is None:
+        warning_stream.write(
+            "Warning: only an Immich administrator can set a storage label; "
+            "set it under Immich Administration -> Users -> Edit.\n"
+        )
+        return None
+
+    return _update_user_storage_label(
+        base_url,
+        access_token,
+        user_id,
+        chosen_label,
+        request_timeout=request_timeout,
+    )
 
 
 def _parse_base_url(base_url: str) -> tuple[str, str, int, str]:
@@ -141,13 +267,19 @@ def login_and_create_homepage_api_key(
     password: str,
     *,
     key_name: str = HOMEPAGE_API_KEY_NAME,
+    storage_label: str | None = None,
     request_timeout: float = 10.0,
     warning_stream: TextIO | None = None,
 ) -> str:
-    """Sign into Immich, mint a server.statistics-only API key, and revoke the session."""
+    """Sign into Immich, optionally set storageLabel, mint a scoped API key, and log out."""
     _parse_base_url(base_url)
     if not email.strip() or not password:
         raise ValueError("Immich login email and password must be non-empty.")
+    cleaned_label = (
+        validate_storage_label(storage_label)
+        if storage_label is not None and storage_label.strip()
+        else None
+    )
 
     login_status, login_data = _json_request(
         base_url,
@@ -165,6 +297,21 @@ def login_and_create_homepage_api_key(
 
     warn = sys.stderr if warning_stream is None else warning_stream
     try:
+        if cleaned_label is not None:
+            try:
+                _resolve_user_storage_label(
+                    base_url,
+                    access_token,
+                    login_data,
+                    storage_label=cleaned_label,
+                    request_timeout=request_timeout,
+                    warning_stream=warn,
+                )
+            except (OSError, RuntimeError) as exc:
+                warn.write(
+                    f"Warning: could not set Immich storage label ({exc}); "
+                    "set it under Immich Administration -> Users -> Edit.\n"
+                )
         key_status, key_data = _json_request(
             base_url,
             "POST",
@@ -206,7 +353,7 @@ def _default_cli_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, text=True, check=False)
 
 
-def _validate_import_source(
+def validate_import_source(
     source_dir: Path,
     photo_dir: Path | None,
     repo_root: Path | None = None,
@@ -250,16 +397,21 @@ def import_directory_via_cli(
     photo_dir: Path | None = None,
     repo_root: Path | None = None,
     cli_version: str = DEFAULT_IMMICH_CLI_VERSION,
+    storage_label: str | None = None,
+    resolve_storage_label: StorageLabelResolver | None = None,
     request_timeout: float = 10.0,
     runner: CommandRunner | None = None,
     warning_stream: TextIO | None = None,
-) -> None:
+) -> str | None:
     """Import an existing photo directory into Immich via containerised immich-cli.
 
-    Mounts source_dir read-only inside a named ephemeral non-root immich-cli
-    container, passes a temporary API key via a chmod-600 env file (never on
-    argv), traps SIGTERM/SIGHUP so finally executes on disconnect, and cleans
-    up the container, env file, temporary API key, and login session in finally.
+    Optionally inspects /api/users/me and sets the user's storageLabel before
+    uploading (never overwriting an existing label). Mounts source_dir read-only
+    inside a named ephemeral non-root immich-cli container, passes a temporary
+    API key via a chmod-600 env file (never on argv), traps SIGTERM/SIGHUP so
+    finally executes on disconnect, and cleans up the container, env file,
+    temporary API key, and login session in finally. Returns the active storage
+    label (if known).
     """
     _parse_base_url(base_url)
     if not email.strip() or not password:
@@ -269,7 +421,12 @@ def import_directory_via_cli(
     if any(ch.isspace() or ord(ch) < 32 for ch in tag):
         raise ValueError(f"Invalid Immich CLI version tag: {cli_version!r}")
 
-    resolved_src = _validate_import_source(source_dir, photo_dir, repo_root=repo_root)
+    cleaned_label = (
+        validate_storage_label(storage_label)
+        if storage_label is not None and storage_label.strip()
+        else None
+    )
+    resolved_src = validate_import_source(source_dir, photo_dir, repo_root=repo_root)
 
     login_status, login_data = _json_request(
         base_url,
@@ -292,6 +449,7 @@ def import_directory_via_cli(
     container_name = f"mediabox-immich-cli-{secrets.token_hex(6)}"
     container_started = False
     container_finished = False
+    active_label: str | None = None
 
     # Trap SIGTERM/SIGHUP on the main thread so SSH disconnects still run finally cleanup.
     prev_handlers: dict[int, Any] = {}
@@ -307,6 +465,17 @@ def import_directory_via_cli(
                 signal.signal(sig, _handle_term)
 
     try:
+        if cleaned_label is not None or resolve_storage_label is not None:
+            active_label = _resolve_user_storage_label(
+                base_url,
+                access_token,
+                login_data,
+                storage_label=cleaned_label,
+                resolve_storage_label=resolve_storage_label,
+                request_timeout=request_timeout,
+                warning_stream=warn,
+            )
+
         # immich-cli requires full user-scoped permissions for asset hashing + upload;
         # the temporary key is deleted in finally immediately after upload finishes.
         key_status, key_data = _json_request(
@@ -376,6 +545,7 @@ def import_directory_via_cli(
         container_finished = True
         if proc.returncode != 0:
             raise RuntimeError(f"Immich CLI upload exited with status {proc.returncode}.")
+        return active_label
     finally:
         for sig, handler in prev_handlers.items():
             with contextlib.suppress(ValueError, OSError):
