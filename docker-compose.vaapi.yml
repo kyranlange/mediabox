@@ -1,0 +1,19 @@
+## Optional Docker Compose override for Intel/AMD VAAPI hardware video transcoding.
+## Activated automatically via COMPOSE_FILE in .env by mediabox.py when /dev/dri
+## and the host render and video groups exist.
+
+services:
+    immich-server:
+        group_add:
+            # Host GPU render/video groups allow non-root VAAPI transcoding via /dev/dri.
+            - "${RENDERGRP}"
+            - "${VIDEOGRP}"
+        devices:
+            - /dev/dri:/dev/dri
+        environment:
+            # Enable Intel/AMD VAAPI hardware transcoding via /dev/dri by default
+            # (locks these two fields read-only in Immich's Video Transcoding UI;
+            # override in .env with IMMICH_CONFIG_FFMPEG_ACCEL=disabled and
+            # IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=false if your GPU lacks VAAPI).
+            - IMMICH_CONFIG_FFMPEG_ACCEL=${IMMICH_CONFIG_FFMPEG_ACCEL:-vaapi}
+            - IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=${IMMICH_CONFIG_FFMPEG_ACCEL_DECODE:-true}

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import contextlib
 import http.client
 import json
+import sys
 import time
-from typing import Any
+from typing import Any, TextIO
 from urllib.parse import urlsplit
 
 MAX_RESPONSE_BYTES = 65536
@@ -57,6 +57,8 @@ def _json_request(
         if len(raw) > MAX_RESPONSE_BYTES:
             raise RuntimeError("Immich API response exceeded maximum allowed size.")
         status = resp.status
+    except http.client.HTTPException as exc:
+        raise RuntimeError(f"Immich HTTP request failed: {exc}") from exc
     finally:
         conn.close()
 
@@ -126,6 +128,7 @@ def login_and_create_homepage_api_key(
     *,
     key_name: str = HOMEPAGE_API_KEY_NAME,
     request_timeout: float = 10.0,
+    warning_stream: TextIO | None = None,
 ) -> str:
     """Sign into Immich, mint a server.statistics-only API key, and revoke the session."""
     _parse_base_url(base_url)
@@ -146,6 +149,7 @@ def login_and_create_homepage_api_key(
     if not isinstance(access_token, str) or not access_token:
         raise RuntimeError("Immich login response did not include an access token.")
 
+    warn = sys.stderr if warning_stream is None else warning_stream
     try:
         key_status, key_data = _json_request(
             base_url,
@@ -163,12 +167,22 @@ def login_and_create_homepage_api_key(
             raise RuntimeError("Immich returned an invalid API key secret.")
         return secret.strip()
     finally:
-        # Always revoke the temporary session token immediately after creating the key.
-        with contextlib.suppress(OSError, http.client.HTTPException, RuntimeError):
-            _json_request(
+        # Always attempt to revoke the temporary session token and warn on failure.
+        try:
+            logout_status, _logout_data = _json_request(
                 base_url,
                 "POST",
                 "/api/auth/logout",
                 bearer_token=access_token,
                 timeout=request_timeout,
+            )
+            if not 200 <= logout_status < 300:
+                warn.write(
+                    f"Warning: Immich temporary admin session logout returned HTTP {logout_status}; "
+                    "revoke active sessions under Immich Account Settings.\n"
+                )
+        except (OSError, RuntimeError) as exc:
+            warn.write(
+                f"Warning: Immich temporary admin session logout failed ({exc}); "
+                "revoke active sessions under Immich Account Settings.\n"
             )

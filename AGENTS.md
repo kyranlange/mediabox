@@ -79,8 +79,9 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   (`immich-machine-learning`, `immich-postgres`, `immich-redis`, `immich-server`) share the
   dedicated `immich` bridge network for service DNS and are excluded from WUD auto-recreate
   (`immich-postgres` keeps its upstream entrypoint for `initdb`, while the other three run as
-  `user: "${PUID}:${PGID}"` and `immich-server` mounts `/dev/dri` with `RENDERGRP`/`VIDEOGRP`
-  and enables VAAPI via `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`);
+  `user: "${PUID}:${PGID}"`; `mediabox.py` enables optional `docker-compose.vaapi.yml` via
+  `COMPOSE_FILE` in `.env` when `/dev/dri` and `render`/`video` groups exist, mounting `/dev/dri`
+  with `RENDERGRP`/`VIDEOGRP` and enabling VAAPI via `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`);
   `wud` mounts `./docker-compose.yml`
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
   is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`), with

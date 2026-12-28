@@ -1,5 +1,6 @@
 """Unit tests for Phase 2 migration, post-launch config, and permission helpers."""
 
+import errno
 import io
 import json
 import os
@@ -524,6 +525,16 @@ class TestEnsureDirGroupWritable(unittest.TestCase):
             denied.mkdir()
             os.chmod(denied, 0o755)
             with mock.patch("lib.migrate.os.chown", side_effect=PermissionError("not in group")):
+                self.assertFalse(
+                    migrate.ensure_dir_group_writable(denied, my_uid + 999, my_gid + 999)
+                )
+            self.assertEqual(stat.S_IMODE(denied.stat().st_mode), 0o755)
+
+            # Non-POSIX / read-only filesystem OSError (e.g. EOPNOTSUPP) returns False cleanly
+            with mock.patch(
+                "lib.migrate.os.chown",
+                side_effect=OSError(errno.EOPNOTSUPP, "Operation not supported"),
+            ):
                 self.assertFalse(
                     migrate.ensure_dir_group_writable(denied, my_uid + 999, my_gid + 999)
                 )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import unittest
 from typing import Any
@@ -248,6 +250,76 @@ class TestImmichClient(unittest.TestCase):
             self.assertRaises(RuntimeError),
         ):
             immich_lib.login_and_create_homepage_api_key("http://192.168.1.50:2283", "a@b.c", "pw")
+
+    def test_wraps_http_exception_as_runtime_error(self) -> None:
+        def incomplete_handler(
+            _method: str, _path: str, _body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            raise http.client.IncompleteRead(b"partial")
+
+        with (
+            mock.patch(
+                "lib.immich.http.client.HTTPConnection",
+                side_effect=lambda host, port, timeout: _FakeConnection(
+                    incomplete_handler, host, port, timeout
+                ),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            immich_lib.sign_up_admin("http://192.168.1.50:2283", "a@b.c", "secret-pw", "Admin")
+
+    def test_warns_when_logout_returns_non_2xx_or_errors_without_leaking_token(self) -> None:
+        def logout_500_handler(
+            _method: str, path: str, _body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            if path == "/api/auth/login":
+                return _FakeResponse(201, json.dumps({"accessToken": "tok-leak-check"}))
+            if path == "/api/api-keys":
+                return _FakeResponse(201, json.dumps({"secret": "key-ok"}))
+            if path == "/api/auth/logout":
+                return _FakeResponse(500, json.dumps({"message": "Internal error"}))
+            raise AssertionError(f"Unexpected path {path}")
+
+        warn = io.StringIO()
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                logout_500_handler, host, port, timeout
+            ),
+        ):
+            secret = immich_lib.login_and_create_homepage_api_key(
+                "http://192.168.1.50:2283", "a@b.c", "pw", warning_stream=warn
+            )
+
+        self.assertEqual(secret, "key-ok")
+        self.assertIn("500", warn.getvalue())
+        self.assertNotIn("tok-leak-check", warn.getvalue())
+
+        def logout_err_handler(
+            _method: str, path: str, _body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            if path == "/api/auth/login":
+                return _FakeResponse(201, json.dumps({"accessToken": "tok-leak-check-2"}))
+            if path == "/api/api-keys":
+                return _FakeResponse(201, json.dumps({"secret": "key-ok-2"}))
+            if path == "/api/auth/logout":
+                raise OSError("connection reset")
+            raise AssertionError(f"Unexpected path {path}")
+
+        warn2 = io.StringIO()
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                logout_err_handler, host, port, timeout
+            ),
+        ):
+            secret2 = immich_lib.login_and_create_homepage_api_key(
+                "http://192.168.1.50:2283", "a@b.c", "pw", warning_stream=warn2
+            )
+
+        self.assertEqual(secret2, "key-ok-2")
+        self.assertIn("Warning:", warn2.getvalue())
+        self.assertNotIn("tok-leak-check-2", warn2.getvalue())
 
 
 if __name__ == "__main__":

@@ -141,7 +141,8 @@ class Ci:
                     "-c",
                     (
                         "import glob, yaml\n"
-                        "files = ['docker-compose.yml', *glob.glob('prep/*.yaml'), "
+                        "files = ['docker-compose.yml', 'docker-compose.vaapi.yml', "
+                        "*glob.glob('prep/*.yaml'), "
                         "*glob.glob('plex-meta-manager/*.yml'), "
                         "'plex-meta-manager/config.yml.template']\n"
                         "for p in files:\n"
@@ -190,7 +191,13 @@ class Ci:
                         "VPN_REGION=AU Sydney\n"
                         "APP_KEY=base64:placeholder==\n"
                         "EOF\n"
-                        "docker compose --env-file /tmp/mediabox.env config -q"
+                        "docker compose --env-file /tmp/mediabox.env config -q && "
+                        "docker compose -f docker-compose.yml -f docker-compose.vaapi.yml "
+                        "--env-file /tmp/mediabox.env config -q && "
+                        "sed -e 's/^RENDERGRP=.*/RENDERGRP=/' -e 's/^VIDEOGRP=.*/VIDEOGRP=/' "
+                        "/tmp/mediabox.env > /tmp/mediabox-no-gpu.env && "
+                        "docker compose -f docker-compose.yml "
+                        "--env-file /tmp/mediabox-no-gpu.env config -q"
                     ),
                 ]
             )

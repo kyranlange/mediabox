@@ -404,16 +404,135 @@ class TestMediaboxHelpers(unittest.TestCase):
             self.assertEqual(rc, 0)
 
     def test_docker_compose_enables_immich_vaapi_defaults(self):
-        compose_text = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn(
-            "IMMICH_CONFIG_FFMPEG_ACCEL=${IMMICH_CONFIG_FFMPEG_ACCEL:-vaapi}", compose_text
-        )
+        repo_root = Path(__file__).resolve().parent.parent
+        base_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        immich_server_block = base_text.split("    immich-server:\n", 1)[1].split(
+            "    # ----------------------------------------\n    # JACKETT", 1
+        )[0]
+        self.assertNotIn("/dev/dri", immich_server_block)
+        self.assertNotIn("group_add:", immich_server_block)
+
+        vaapi_path = repo_root / "docker-compose.vaapi.yml"
+        self.assertTrue(vaapi_path.is_file(), "docker-compose.vaapi.yml missing")
+        vaapi_text = vaapi_path.read_text(encoding="utf-8")
+        self.assertIn("/dev/dri:/dev/dri", vaapi_text)
+        self.assertIn("${RENDERGRP}", vaapi_text)
+        self.assertIn("${VIDEOGRP}", vaapi_text)
+        self.assertIn("IMMICH_CONFIG_FFMPEG_ACCEL=${IMMICH_CONFIG_FFMPEG_ACCEL:-vaapi}", vaapi_text)
         self.assertIn(
             "IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=${IMMICH_CONFIG_FFMPEG_ACCEL_DECODE:-true}",
-            compose_text,
+            vaapi_text,
         )
+
+    def test_resolve_compose_file_enables_vaapi_only_when_dri_and_groups_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dri_dir = Path(tmp) / "dri"
+            dri_dir.mkdir()
+            missing_dri = Path(tmp) / "no-dri"
+            self.assertEqual(
+                mediabox._resolve_compose_file(109, 44, dri_path=dri_dir),
+                "docker-compose.yml:docker-compose.vaapi.yml",
+            )
+            self.assertEqual(
+                mediabox._resolve_compose_file(None, 44, dri_path=dri_dir),
+                "docker-compose.yml",
+            )
+            self.assertEqual(
+                mediabox._resolve_compose_file(109, None, dri_path=dri_dir),
+                "docker-compose.yml",
+            )
+            self.assertEqual(
+                mediabox._resolve_compose_file(109, 44, dri_path=missing_dri),
+                "docker-compose.yml",
+            )
+
+    def test_configure_post_launch_persists_keys_and_recreates_homepage_on_immich_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}),
+                encoding="utf-8",
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.10:8191"}),
+                encoding="utf-8",
+            )
+            (root / "radarr").mkdir()
+            (root / "radarr" / "config.xml").write_text(
+                "<Config><ApiKey>radarr_keep_on_cancel</ApiKey></Config>", encoding="utf-8"
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+
+            compose_calls: list[list[str]] = []
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                compose_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            os.chdir(root)
+            try:
+                # Ctrl-C during optional Immich prompt preserves Radarr/Speedtest keys & recreates homepage
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch("mediabox._docker_service_cmd"),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch(
+                        "mediabox.speedtest_lib.create_read_results_token",
+                        side_effect=["st_tok_1", "st_tok_2"],
+                    ),
+                    mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=("http://192.168.1.10:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.immich_lib.wait_for_immich_ready",
+                        return_value={"isInitialized": False},
+                    ),
+                    mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=KeyboardInterrupt),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    try:
+                        rc = mediabox._configure_post_launch(
+                            "192.168.1.10", "mediabox", "secret", False, 112, 113
+                        )
+                    except KeyboardInterrupt:
+                        self.fail("KeyboardInterrupt escaped _configure_post_launch")
+
+                self.assertEqual(rc, 0)
+                hp_text = (root / "homepage" / ".env").read_text(encoding="utf-8")
+                self.assertIn("HOMEPAGE_VAR_RADARR_API_KEY=radarr_keep_on_cancel", hp_text)
+                self.assertIn("HOMEPAGE_VAR_SPEEDTEST_API_KEY=st_tok_1", hp_text)
+                self.assertEqual(
+                    compose_calls.count(
+                        ["docker", "compose", "up", "-d", "--force-recreate", "homepage"]
+                    ),
+                    1,
+                )
+
+                # Pressing Enter on uninitialized Immich password prompt cancels cleanly (no infinite loop)
+                inputs = iter(["admin@example.com", "Admin"])
+                with (
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch(
+                        "mediabox.immich_lib.wait_for_immich_ready",
+                        return_value={"isInitialized": False},
+                    ),
+                    mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+                    mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
+                    mock.patch("mediabox.getpass.getpass", side_effect=[""]),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    self.assertIsNone(mediabox._provision_immich_homepage_key("192.168.1.10"))
+            finally:
+                os.chdir(orig)
 
 
 class TestMediaboxMainOrchestration(unittest.TestCase):
@@ -858,6 +977,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
 
         self.assertEqual(rc, 0)
         self.assertEqual(mediabox.env_lib.read_env_var(env_path, "PHOTODIR"), custom_photos)
+        self.assertTrue((self.root / "my-photos").is_dir())
         self.assertEqual(immich_env.read_text(encoding="utf-8"), original_immich_env)
         self.assertEqual(stat.S_IMODE(immich_env.stat().st_mode), 0o600)
 

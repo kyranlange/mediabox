@@ -140,10 +140,22 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
             _safe_mkdir(target)
             resolved[key] = str(target)
 
-    # Match docker-compose.yml's `${BOOKDIR}/Audio Books:/audiobooks` mount so
-    # Docker does not auto-create the directory owned by root:root.
+    # Match docker-compose.yml's `${BOOKDIR}/Audio Books:/audiobooks` and
+    # `${PHOTODIR}:/data` mounts so Docker does not auto-create them as root:root.
     _safe_mkdir(Path(resolved["BOOKDIR"], "Audio Books"))
+    _safe_mkdir(Path(resolved["PHOTODIR"]))
     return resolved
+
+
+def _resolve_compose_file(
+    render_grp: int | None,
+    video_grp: int | None,
+    dri_path: Path = Path("/dev/dri"),
+) -> str:
+    """Include docker-compose.vaapi.yml only when /dev/dri and render/video groups exist."""
+    if dri_path.is_dir() and render_grp is not None and video_grp is not None:
+        return "docker-compose.yml:docker-compose.vaapi.yml"
+    return "docker-compose.yml"
 
 
 def _write_mediabox_env(
@@ -222,54 +234,65 @@ def _provision_immich_homepage_key(locip: str) -> str | None:
         return None
 
     is_initialized = bool(cfg.get("isInitialized"))
-    if not is_initialized:
+    try:
+        if not is_initialized:
+            if not sys_lib.prompt_yes_no(
+                "Immich has no administrator account yet. Create one and generate a "
+                "Homepage API key now?",
+                default=True,
+            ):
+                return None
+            email = _prompt_text("  Immich admin email (press Enter to skip): ")
+            if not email:
+                return None
+            name = _prompt_text("  Immich admin display name [Admin]: ", default="Admin")
+            password = ""
+            while True:
+                password = getpass.getpass(
+                    "  Immich admin password (Will not be echoed; press Enter to skip): "
+                )
+                print()
+                if not password:
+                    return None
+                confirm = getpass.getpass("  Confirm Immich admin password (Will not be echoed): ")
+                print()
+                if password != confirm:
+                    print("Passwords did not match; please try again.", file=sys.stderr)
+                    continue
+                break
+            try:
+                immich_lib.sign_up_admin(base_url, email, password, name)
+                return immich_lib.login_and_create_homepage_api_key(base_url, email, password)
+            except (RuntimeError, ValueError, OSError) as exc:
+                print(
+                    f"Warning: could not provision Immich admin/API key ({exc}).",
+                    file=sys.stderr,
+                )
+                return None
+
         if not sys_lib.prompt_yes_no(
-            "Immich has no administrator account yet. Create one and generate a "
-            "Homepage API key now?",
-            default=True,
+            "Immich is already initialized. Sign in as an admin to generate a "
+            "Homepage API key (server.statistics) now?",
+            default=False,
         ):
             return None
         email = _prompt_text("  Immich admin email (press Enter to skip): ")
         if not email:
             return None
-        name = _prompt_text("  Immich admin display name [Admin]: ", default="Admin")
-        password = ""
-        while True:
-            password = getpass.getpass("  Immich admin password (Will not be echoed): ")
-            print()
-            if not password:
-                print("Immich admin password cannot be empty.", file=sys.stderr)
-                continue
-            confirm = getpass.getpass("  Confirm Immich admin password (Will not be echoed): ")
-            print()
-            if password != confirm:
-                print("Passwords did not match; please try again.", file=sys.stderr)
-                continue
-            break
+        password = getpass.getpass("  Immich admin password (Will not be echoed): ")
+        print()
+        if not password:
+            return None
         try:
-            immich_lib.sign_up_admin(base_url, email, password, name)
             return immich_lib.login_and_create_homepage_api_key(base_url, email, password)
         except (RuntimeError, ValueError, OSError) as exc:
-            print(f"Warning: could not provision Immich admin/API key ({exc}).", file=sys.stderr)
+            print(f"Warning: could not generate Immich Homepage API key ({exc}).", file=sys.stderr)
             return None
-
-    if not sys_lib.prompt_yes_no(
-        "Immich is already initialized. Sign in as an admin to generate a "
-        "Homepage API key (server.statistics) now?",
-        default=False,
-    ):
-        return None
-    email = _prompt_text("  Immich admin email (press Enter to skip): ")
-    if not email:
-        return None
-    password = getpass.getpass("  Immich admin password (Will not be echoed): ")
-    print()
-    if not password:
-        return None
-    try:
-        return immich_lib.login_and_create_homepage_api_key(base_url, email, password)
-    except (RuntimeError, ValueError, OSError) as exc:
-        print(f"Warning: could not generate Immich Homepage API key ({exc}).", file=sys.stderr)
+    except (KeyboardInterrupt, EOFError):
+        print(
+            "\nSkipping Immich setup; you can configure it later in the Immich web UI.",
+            file=sys.stderr,
+        )
         return None
 
 
@@ -602,13 +625,8 @@ def _configure_post_launch(
     }
     hp_updates.update(speedtest_updates)
 
-    if IMMICH_READY_WAIT_TIMEOUT > 0 and homepage_lib.find_empty_homepage_vars(
-        Path("homepage"), ("HOMEPAGE_VAR_IMMICH_API_KEY",)
-    ):
-        immich_key = _provision_immich_homepage_key(locip)
-        if immich_key:
-            hp_updates["HOMEPAGE_VAR_IMMICH_API_KEY"] = immich_key
-
+    # Persist discovered keys and minted Speedtest tokens before interactive Immich
+    # prompts so cancelling Immich setup never loses already-collected Homepage secrets.
     if hp_updates:
         try:
             updated_hp = homepage_lib.fill_homepage_env_keys(Path("homepage"), hp_updates)
@@ -621,6 +639,24 @@ def _configure_post_launch(
                 f"Warning: could not update homepage/.env with discovered keys ({exc}).",
                 file=sys.stderr,
             )
+
+    if IMMICH_READY_WAIT_TIMEOUT > 0 and homepage_lib.find_empty_homepage_vars(
+        Path("homepage"), ("HOMEPAGE_VAR_IMMICH_API_KEY",)
+    ):
+        immich_key = _provision_immich_homepage_key(locip)
+        if immich_key:
+            try:
+                updated_immich = homepage_lib.fill_homepage_env_keys(
+                    Path("homepage"), {"HOMEPAGE_VAR_IMMICH_API_KEY": immich_key}
+                )
+                if updated_immich:
+                    print("Auto-populated homepage/.env keys: HOMEPAGE_VAR_IMMICH_API_KEY")
+                    homepage_env_changed = True
+            except (PermissionError, OSError, RuntimeError) as exc:
+                print(
+                    f"Warning: could not save Immich API key to homepage/.env ({exc}).",
+                    file=sys.stderr,
+                )
 
     if homepage_env_changed:
         recreate = subprocess.run(
@@ -859,7 +895,9 @@ def main() -> int:
             _safe_mkdir(Path(rel_dir))
 
         print("Creating the .env file with the values we have gathered\n")
+        compose_file = _resolve_compose_file(render_grp, video_grp)
         managed_values = [
+            ("COMPOSE_FILE", compose_file),
             ("HOSTNAME", thishost),
             ("IP_ADDRESS", locip),
             ("PUID", str(puid)),

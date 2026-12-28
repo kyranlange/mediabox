@@ -147,8 +147,10 @@ class TestEnvHelpers(unittest.TestCase):
             "IP_ADDRESS=192.168.1.10\n"
             "VPN_REMOTE=sydney.privacy.network\n"
             "APP_KEY=base64:KeepMe123==\n"
+            "COMPOSE_FILE=docker-compose.yml:docker-compose.vaapi.yml\n"
             "PHOTODIR=/mnt/photos\n"
             "IMMICH_VERSION=v4.1.0\n"
+            "IMMICH_CONFIG_FFMPEG_ACCEL=disabled\n"
             "LOG_LEVEL=debug\n"
             "CUSTOM_SETTING=foo=bar\n"
             "\n"
@@ -161,6 +163,7 @@ class TestEnvHelpers(unittest.TestCase):
             extras,
             [
                 "IMMICH_VERSION=v4.1.0",
+                "IMMICH_CONFIG_FFMPEG_ACCEL=disabled",
                 "LOG_LEVEL=debug",
                 "CUSTOM_SETTING=foo=bar",
             ],

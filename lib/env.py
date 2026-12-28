@@ -12,6 +12,7 @@ from pathlib import Path
 from lib.system import write_secret_file
 
 MANAGED_ENV_KEYS: tuple[str, ...] = (
+    "COMPOSE_FILE",
     "HOSTNAME",
     "IP_ADDRESS",
     "PUID",

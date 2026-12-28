@@ -208,7 +208,8 @@ services:
             - wud.trigger.exclude=dockercompose.local
         environment:
             - TZ=${TZ}
-            # Keep ML caches inside the bind-mounted /cache directory for non-root execution.
+            # Keep ML caches and HOME inside the bind-mounted /cache directory for non-root execution.
+            - HOME=/cache
             - MACHINE_LEARNING_CACHE_FOLDER=/cache
             - HF_HOME=/cache/huggingface
             - MPLCONFIGDIR=/cache/matplotlib
@@ -281,14 +282,8 @@ services:
         networks:
             - immich
         user: "${PUID}:${PGID}"
-        group_add:
-            # Host GPU render/video groups allow non-root VAAPI hardware transcoding via /dev/dri.
-            - "${RENDERGRP}"
-            - "${VIDEOGRP}"
         security_opt:
             - no-new-privileges:true
-        devices:
-            - /dev/dri:/dev/dri
         labels:
             # Watch for updates in WUD, but skip auto-recreate so immich-server and
             # immich-machine-learning upgrade together after reviewing release notes.
@@ -300,11 +295,6 @@ services:
             - DB_HOSTNAME=immich-postgres
             - REDIS_HOSTNAME=immich-redis
             - IMMICH_MACHINE_LEARNING_URL=http://immich-machine-learning:3003
-            # Enable Intel/AMD VAAPI hardware transcoding via /dev/dri by default
-            # (locks these two fields read-only in Immich's Video Transcoding UI;
-            # override via .env if you want CPU or another backend).
-            - IMMICH_CONFIG_FFMPEG_ACCEL=${IMMICH_CONFIG_FFMPEG_ACCEL:-vaapi}
-            - IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=${IMMICH_CONFIG_FFMPEG_ACCEL_DECODE:-true}
             - TZ=${TZ}
         ports:
             - '${IP_ADDRESS}:2283:2283'
