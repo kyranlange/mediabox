@@ -147,6 +147,8 @@ class TestEnvHelpers(unittest.TestCase):
             "IP_ADDRESS=192.168.1.10\n"
             "VPN_REMOTE=sydney.privacy.network\n"
             "APP_KEY=base64:KeepMe123==\n"
+            "PHOTODIR=/mnt/photos\n"
+            "IMMICH_VERSION=v4.1.0\n"
             "LOG_LEVEL=debug\n"
             "CUSTOM_SETTING=foo=bar\n"
             "\n"
@@ -158,6 +160,7 @@ class TestEnvHelpers(unittest.TestCase):
         self.assertEqual(
             extras,
             [
+                "IMMICH_VERSION=v4.1.0",
                 "LOG_LEVEL=debug",
                 "CUSTOM_SETTING=foo=bar",
             ],
@@ -197,6 +200,51 @@ class TestEnvHelpers(unittest.TestCase):
         (bad_dir / ".env").mkdir(parents=True)
         with self.assertRaises(RuntimeError):
             env_lib.ensure_wud_env(bad_dir)
+
+    def test_ensure_immich_env(self):
+        idir = self.root / "immich"
+        env_lib.ensure_immich_env(idir)
+
+        immich_env = idir / ".env"
+        self.assertTrue(immich_env.is_file())
+        for sub in ("cache", "model-cache", "postgres"):
+            self.assertTrue((idir / sub).is_dir())
+        self.assertEqual(stat.S_IMODE(immich_env.stat().st_mode), 0o600)
+
+        kv = dict(
+            line.split("=", 1)
+            for line in immich_env.read_text(encoding="utf-8").splitlines()
+            if "=" in line and not line.startswith("#")
+        )
+        self.assertEqual(kv["DB_USERNAME"], "postgres")
+        self.assertEqual(kv["POSTGRES_USER"], "postgres")
+        self.assertEqual(kv["DB_DATABASE_NAME"], "immich")
+        self.assertEqual(kv["POSTGRES_DB"], "immich")
+        self.assertEqual(len(kv["DB_PASSWORD"]), 64)
+        self.assertTrue(all(ch in "0123456789abcdef" for ch in kv["DB_PASSWORD"]))
+        self.assertEqual(kv["POSTGRES_PASSWORD"], kv["DB_PASSWORD"])
+
+        # Re-running preserves existing DB password and restores mode 0600.
+        before = immich_env.read_text(encoding="utf-8")
+        os.chmod(immich_env, 0o644)
+        env_lib.ensure_immich_env(idir)
+        self.assertEqual(immich_env.read_text(encoding="utf-8"), before)
+        self.assertEqual(stat.S_IMODE(immich_env.stat().st_mode), 0o600)
+
+        # Rejects non-regular files (directories and symlinks).
+        bad_dir = self.root / "immich_bad"
+        (bad_dir / ".env").mkdir(parents=True)
+        with self.assertRaises(RuntimeError):
+            env_lib.ensure_immich_env(bad_dir)
+
+        link_dir = self.root / "immich_link"
+        link_dir.mkdir()
+        target = self.root / "outside.env"
+        target.write_text("KEEP=1\n", encoding="utf-8")
+        (link_dir / ".env").symlink_to(target)
+        with self.assertRaises(RuntimeError):
+            env_lib.ensure_immich_env(link_dir)
+        self.assertEqual(target.read_text(encoding="utf-8"), "KEEP=1\n")
 
 
 class TestSystemHelpers(unittest.TestCase):

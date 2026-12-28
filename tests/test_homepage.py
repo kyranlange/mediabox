@@ -41,6 +41,7 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn("HOMEPAGE_VAR_WUD_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_PLEX_TOKEN", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_PLEX_URL", homepage.HOMEPAGE_VAR_KEYS)
+        self.assertIn("HOMEPAGE_VAR_IMMICH_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
 
     def test_prep_services_placeholders_match_homepage_var_keys(self):
         services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
@@ -79,6 +80,21 @@ class TestEnsureHomepageEnv(unittest.TestCase):
                 self.assertIn("version: 2", match.group(1))
                 self.assertIn(f'key: "{{{{{token}}}}}"', match.group(1))
                 self.assertIn(token, homepage.HOMEPAGE_VAR_KEYS)
+
+    def test_immich_service_card_uses_v2_widget_and_api_key(self):
+        services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
+        text = services_yaml.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^    - Immich:\n(.*?)(?=^    - |\Z)", text)
+        self.assertIsNotNone(match, "Immich service card missing from prep/services.yaml")
+        assert match is not None
+        immich_block = match.group(1)
+        self.assertIn('icon: "immich.png"', immich_block)
+        self.assertIn("href: http://locip:2283", immich_block)
+        self.assertIn("container: immich-server", immich_block)
+        self.assertIn("type: immich", immich_block)
+        self.assertIn("url: http://locip:2283", immich_block)
+        self.assertIn('key: "{{HOMEPAGE_VAR_IMMICH_API_KEY}}"', immich_block)
+        self.assertIn("version: 2", immich_block)
 
     def test_set_homepage_plex_url_updates_defaults_but_preserves_custom_url(self):
         hdir = self.root / "homepage"

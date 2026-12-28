@@ -26,6 +26,7 @@ MANAGED_ENV_KEYS: tuple[str, ...] = (
     "MUSICDIR",
     "BOOKDIR",
     "PODCASTDIR",
+    "PHOTODIR",
     "PIAUNAME",
     "PIAPASS",
     "CIDR_ADDRESS",
@@ -213,5 +214,32 @@ def ensure_wud_env(wud_dir: Path = Path("wud")) -> None:
         "WUD_AUTH_ADMIN_USER=admin\n"
         f"WUD_AUTH_ADMIN_PASSWORD={admin_password}\n"
         f"WUD_AUTH_SESSION_SECRET={session_secret}\n"
+    )
+    write_secret_file(env_file, content, mode=0o600)
+
+
+def ensure_immich_env(immich_dir: Path = Path("immich")) -> None:
+    """Create Immich runtime dirs and a chmod-600 immich/.env if missing, preserving DB creds."""
+    env_file = immich_dir / ".env"
+
+    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
+        raise RuntimeError(f"{env_file} exists and is not a regular file.")
+
+    for sub in ("cache", "model-cache", "postgres"):
+        (immich_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    if env_file.is_file():
+        os.chmod(env_file, 0o600)
+        return
+
+    # Hex-only password satisfies Immich's alphanumeric-only DB_PASSWORD constraint.
+    db_password = secrets.token_hex(32)
+    content = (
+        "DB_USERNAME=postgres\n"
+        "DB_DATABASE_NAME=immich\n"
+        f"DB_PASSWORD={db_password}\n"
+        "POSTGRES_USER=postgres\n"
+        "POSTGRES_DB=immich\n"
+        f"POSTGRES_PASSWORD={db_password}\n"
     )
     write_secret_file(env_file, content, mode=0o600)

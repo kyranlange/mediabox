@@ -164,8 +164,8 @@ class Ci:
                     "sh",
                     "-ec",
                     (
-                        "mkdir -p wud gluetun homepage && "
-                        "touch wud/.env gluetun/.env gluetun/deluge.env homepage/.env && "
+                        "mkdir -p wud gluetun homepage immich && "
+                        "touch wud/.env gluetun/.env gluetun/deluge.env homepage/.env immich/.env && "
                         "cat <<'EOF' > /tmp/mediabox.env\n"
                         "HOSTNAME=mediabox-ci\n"
                         "IP_ADDRESS=192.168.1.10\n"
@@ -181,6 +181,7 @@ class Ci:
                         "MUSICDIR=/tmp/music\n"
                         "BOOKDIR=/tmp/books\n"
                         "PODCASTDIR=/tmp/podcasts\n"
+                        "PHOTODIR=/tmp/photos\n"
                         "PIAUNAME=p0000000\n"
                         "PIAPASS=placeholder\n"
                         "CIDR_ADDRESS=192.168.1.0/24\n"

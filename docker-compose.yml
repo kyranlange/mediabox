@@ -189,6 +189,133 @@ services:
             - './prep/icons:/app/public/icons:ro'
 
     # ----------------------------------------
+    # IMMICH MACHINE LEARNING
+    # ----------------------------------------
+    immich-machine-learning:
+        image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-v4}
+        container_name: immich-machine-learning
+        restart: unless-stopped
+        # Dedicated bridge network provides service DNS for Immich components.
+        networks:
+            - immich
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        labels:
+            # Watch for updates in WUD, but skip auto-recreate so immich-server and
+            # immich-machine-learning upgrade together after reviewing release notes.
+            - wud.watch=true
+            - wud.trigger.exclude=dockercompose.local
+        environment:
+            - TZ=${TZ}
+            # Keep ML caches inside the bind-mounted /cache directory for non-root execution.
+            - MACHINE_LEARNING_CACHE_FOLDER=/cache
+            - HF_HOME=/cache/huggingface
+            - MPLCONFIGDIR=/cache/matplotlib
+            - TORCH_HOME=/cache/torch
+            - XDG_CACHE_HOME=/cache
+            - XDG_CONFIG_HOME=/cache/config
+        volumes:
+            - './immich/model-cache:/cache'
+        healthcheck:
+            disable: false
+
+    # ----------------------------------------
+    # IMMICH POSTGRES (VectorChord database)
+    # ----------------------------------------
+    immich-postgres:
+        image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0
+        container_name: immich-postgres
+        restart: unless-stopped
+        # Dedicated bridge network isolates PostgreSQL from non-Immich services (no host ports).
+        networks:
+            - immich
+        # Runs upstream entrypoint (drops to internal postgres user) to avoid initdb permission failures.
+        labels:
+            # Pinned database image; skip WUD watching and auto-recreate to prevent
+            # unplanned major PostgreSQL or VectorChord migrations.
+            - wud.watch=false
+            - wud.trigger.exclude=dockercompose.local
+        env_file:
+            - './immich/.env'
+        environment:
+            - POSTGRES_INITDB_ARGS=--data-checksums
+        volumes:
+            # Local disk only; Immich does not support PostgreSQL data on network shares.
+            - './immich/postgres:/var/lib/postgresql/data'
+        shm_size: 128mb
+        healthcheck:
+            disable: false
+
+    # ----------------------------------------
+    # IMMICH REDIS (Valkey job queue and cache)
+    # ----------------------------------------
+    immich-redis:
+        image: docker.io/valkey/valkey:9
+        container_name: immich-redis
+        restart: unless-stopped
+        networks:
+            - immich
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        # Disable disk snapshots so non-root Valkey runs purely in memory without writing to /data.
+        command: ["valkey-server", "--save", "", "--appendonly", "no"]
+        labels:
+            # Pinned cache image; skip WUD watching and auto-recreate.
+            - wud.watch=false
+            - wud.trigger.exclude=dockercompose.local
+        healthcheck:
+            test: ["CMD", "valkey-cli", "ping"]
+            interval: 20s
+            timeout: 5s
+            retries: 5
+
+    # ----------------------------------------
+    # IMMICH SERVER
+    # ----------------------------------------
+    immich-server:
+        image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v4}
+        container_name: immich-server
+        restart: unless-stopped
+        networks:
+            - immich
+        user: "${PUID}:${PGID}"
+        group_add:
+            # Host GPU render/video groups allow non-root VAAPI hardware transcoding via /dev/dri.
+            - "${RENDERGRP}"
+            - "${VIDEOGRP}"
+        security_opt:
+            - no-new-privileges:true
+        devices:
+            - /dev/dri:/dev/dri
+        labels:
+            # Watch for updates in WUD, but skip auto-recreate so immich-server and
+            # immich-machine-learning upgrade together after reviewing release notes.
+            - wud.watch=true
+            - wud.trigger.exclude=dockercompose.local
+        env_file:
+            - './immich/.env'
+        environment:
+            - DB_HOSTNAME=immich-postgres
+            - REDIS_HOSTNAME=immich-redis
+            - IMMICH_MACHINE_LEARNING_URL=http://immich-machine-learning:3003
+            - TZ=${TZ}
+        ports:
+            - '${IP_ADDRESS}:2283:2283'
+        volumes:
+            - '${PHOTODIR}:/data'
+            - './immich/cache:/cache'
+            - '/etc/localtime:/etc/localtime:ro'
+        depends_on:
+            immich-postgres:
+                condition: service_healthy
+            immich-redis:
+                condition: service_healthy
+        healthcheck:
+            disable: false
+
+    # ----------------------------------------
     # JACKETT
     # ----------------------------------------
     jackett:
@@ -556,3 +683,8 @@ services:
             - './plex/Library/Application Support/Plex Media Server/Logs:/logs:ro'
         depends_on:
             - plex
+
+networks:
+    # Dedicated bridge network so Immich's four containers resolve each other by service name.
+    immich:
+        driver: bridge

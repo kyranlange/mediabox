@@ -223,3 +223,15 @@
             type: audiobookshelf
             url: http://locip:13378
             key: "{{HOMEPAGE_VAR_AUDIOBOOKSHELF_API_KEY}}"
+    - Immich:
+        href: http://locip:2283
+        ping: http://locip:2283
+        description: Photo and Video Library
+        icon: "immich.png"
+        server: my-docker
+        container: immich-server
+        widget:
+            type: immich
+            url: http://locip:2283
+            key: "{{HOMEPAGE_VAR_IMMICH_API_KEY}}"
+            version: 2

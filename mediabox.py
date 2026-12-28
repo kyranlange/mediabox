@@ -44,6 +44,9 @@ SERVICE_DIRS: tuple[str, ...] = (
     "flaresolverr",
     "historical/env_files",
     "homepage",
+    "immich/cache",
+    "immich/model-cache",
+    "immich/postgres",
     "jackett",
     "jellyfin",
     "kometa-quickstart",
@@ -93,6 +96,9 @@ def _prompt_media_directories() -> dict[str, str]:
         "PODCASTDIR": _prompt_text(
             "Where do you store your PODCAST media? (full path - /path/to/podcasts): "
         ),
+        "PHOTODIR": _prompt_text(
+            "Where do you store your PHOTO media? (full path - /path/to/photos): "
+        ),
     }
 
 
@@ -124,6 +130,7 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
         "MUSICDIR": "content/music",
         "BOOKDIR": "content/books",
         "PODCASTDIR": "content/podcasts",
+        "PHOTODIR": "content/photos",
     }
     for key, rel_path in defaults.items():
         if not resolved[key]:
@@ -193,12 +200,15 @@ def _find_unwritable_paths(paths: tuple[Path, ...]) -> list[Path]:
     return unwritable
 
 
-def _warn_container_permissions(puid: int, pgid: int, book_dir: str) -> None:
+def _warn_container_permissions(puid: int, pgid: int, book_dir: str, photo_dir: str) -> None:
     """Warn if directories mounted by non-root user-mapped containers lack mediabox write access."""
     targets = (
         (Path("metube"), "metube"),
         (Path("plex-meta-manager"), "kometa"),
         (Path(book_dir, "Audio Books"), "audiobookshelf"),
+        (Path(photo_dir), "immich-server"),
+        (Path("immich/cache"), "immich-server"),
+        (Path("immich/model-cache"), "immich-machine-learning"),
     )
     for path, service in targets:
         if path.is_dir() and not migrate.check_dir_writable_by_ids(path, puid, pgid):
@@ -597,7 +607,16 @@ def main() -> int:
     app_key = env_lib.read_env_var(env_path, "APP_KEY") or ""
     dirs = {
         key: env_lib.read_env_var(env_path, key) or ""
-        for key in ("DLDIR", "TVDIR", "MISCDIR", "MOVIEDIR", "MUSICDIR", "BOOKDIR", "PODCASTDIR")
+        for key in (
+            "DLDIR",
+            "TVDIR",
+            "MISCDIR",
+            "MOVIEDIR",
+            "MUSICDIR",
+            "BOOKDIR",
+            "PODCASTDIR",
+            "PHOTODIR",
+        )
     }
 
     change_dirs = not is_upgrade
@@ -614,7 +633,8 @@ def main() -> int:
         print(f"  MUSIC Directory:      {dirs['MUSICDIR']}")
         print(f"  BOOK Directory:       {dirs['BOOKDIR']}")
         print(f"  AUDIO BOOK Directory: {dirs['BOOKDIR']}/Audio Books")
-        print(f"  PODCAST Directory:    {dirs['PODCASTDIR']}\n")
+        print(f"  PODCAST Directory:    {dirs['PODCASTDIR']}")
+        print(f"  PHOTO Directory:      {dirs['PHOTODIR']}\n")
         change_dirs = not sys_lib.prompt_yes_no(
             "Are these directories still correct?", default=True
         )
@@ -623,6 +643,11 @@ def main() -> int:
             dirs["PODCASTDIR"] = _prompt_text(
                 "PODCASTDIR is not set. Where do you store your PODCAST media? "
                 "(full path, or press Enter for ./content/podcasts): "
+            )
+        if not change_dirs and not dirs["PHOTODIR"]:
+            dirs["PHOTODIR"] = _prompt_text(
+                "PHOTODIR is not set. Where do you store your PHOTO media? "
+                "(full path, or press Enter for ./content/photos): "
             )
 
         change_pia = sys_lib.prompt_yes_no(
@@ -664,10 +689,11 @@ def main() -> int:
     if not Path("plex-meta-manager/config.yml").exists():
         kometa_tokens = _prompt_kometa_tokens()
 
-    # Validate/create WUD, Gluetun, and Homepage secret files and resolve VPN region
+    # Validate/create WUD, Immich, Gluetun, and Homepage secret files and resolve VPN region
     # BEFORE stopping the running stack or backing up .env so cancellation leaves state intact.
     try:
         env_lib.ensure_wud_env(Path("wud"))
+        env_lib.ensure_immich_env(Path("immich"))
         vpn_lib.ensure_gluetun_env(Path("gluetun"))
         created_hp_env = homepage_lib.ensure_homepage_env(Path("homepage"))
     except (RuntimeError, OSError) as exc:
@@ -696,7 +722,9 @@ def main() -> int:
         return 1
 
     # Verify write access to repo root and backup dir BEFORE stopping containers.
-    unwritable = _find_unwritable_paths((Path("."), Path("historical/env_files"), Path("gluetun")))
+    unwritable = _find_unwritable_paths(
+        (Path("."), Path("historical/env_files"), Path("gluetun"), Path("immich"))
+    )
     if unwritable:
         listed = ", ".join(str(p) for p in unwritable)
         chown_targets = " ".join(str(p) for p in unwritable)
@@ -765,6 +793,7 @@ def main() -> int:
             ("MUSICDIR", dirs["MUSICDIR"]),
             ("BOOKDIR", dirs["BOOKDIR"]),
             ("PODCASTDIR", dirs["PODCASTDIR"]),
+            ("PHOTODIR", dirs["PHOTODIR"]),
             ("PIAUNAME", piauname),
             ("PIAPASS", piapass),
             ("CIDR_ADDRESS", lannet),
@@ -779,7 +808,7 @@ def main() -> int:
         print(".env file creation complete\n")
 
         _archive_legacy_backups()
-        _warn_container_permissions(puid, pgid, dirs["BOOKDIR"])
+        _warn_container_permissions(puid, pgid, dirs["BOOKDIR"], dirs["PHOTODIR"])
         if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):
             print(f"Set homepage/.env HOMEPAGE_VAR_PLEX_URL to {plex_url}.")
         _sync_homepage_configs(locip, thishost, puid, pgid)

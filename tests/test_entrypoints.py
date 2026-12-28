@@ -310,6 +310,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             "MUSICDIR=/tmp/music\n"
             "BOOKDIR=/tmp/books\n"
             "PODCASTDIR=/tmp/podcasts\n"
+            "PHOTODIR=/tmp/photos\n"
             "PIAUNAME=p1234567\n"
             "PIAPASS=secretpass\n"
             "PMSTAG=public\n"
@@ -412,8 +413,8 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Inputs: PIA username, Plex claim token, 7 empty media dirs, Deluge user, Enter to launch
-        inputs = iter(["p1234567", "claim-abc123", "", "", "", "", "", "", "", "mediabox", ""])
+        # Inputs: PIA username, Plex claim token, 8 empty media dirs, Deluge user, Enter to launch
+        inputs = iter(["p1234567", "claim-abc123", "", "", "", "", "", "", "", "", "mediabox", ""])
         passwords = iter(["piapass", "delugepass"])
 
         def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
@@ -457,6 +458,13 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         for dropped in ("LOCALUSER=", "PWD=", "PMSTAG="):
             self.assertNotIn(dropped, env_text)
         self.assertIn("PMSTOKEN=claim-abc123\n", env_text)
+        self.assertIn(f"PHOTODIR={self.root / 'content' / 'photos'}\n", env_text)
+        self.assertTrue((self.root / "content" / "photos").is_dir())
+        immich_env = self.root / "immich" / ".env"
+        self.assertTrue(immich_env.is_file())
+        self.assertEqual(stat.S_IMODE(immich_env.stat().st_mode), 0o600)
+        for sub in ("cache", "model-cache", "postgres"):
+            self.assertTrue((self.root / "immich" / sub).is_dir())
 
         app_key = mediabox.env_lib.read_env_var(env_path, "APP_KEY")
         self.assertIsNotNone(app_key)
@@ -636,6 +644,95 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertNotIn(["docker", "compose", "stop"], docker_calls)
         self.assertIn("PIA authentication failed", err.getvalue())
+
+    def test_upgrade_prompts_for_missing_photodir_and_preserves_immich_env(self):
+        env_path = self._seed_existing_env()
+        env_path.write_text(
+            env_path.read_text(encoding="utf-8").replace("PHOTODIR=/tmp/photos\n", ""),
+            encoding="utf-8",
+        )
+        immich_dir = self.root / "immich"
+        immich_dir.mkdir()
+        immich_env = immich_dir / ".env"
+        original_immich_env = (
+            "DB_USERNAME=postgres\n"
+            "DB_DATABASE_NAME=immich\n"
+            "DB_PASSWORD=keepexistingdbpass\n"
+            "POSTGRES_USER=postgres\n"
+            "POSTGRES_DB=immich\n"
+            "POSTGRES_PASSWORD=keepexistingdbpass\n"
+        )
+        immich_env.write_text(original_immich_env, encoding="utf-8")
+        os.chmod(immich_env, 0o644)
+
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": "", "move_completed": True}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+
+        # Inputs: missing PHOTODIR prompt, Enter to launch containers
+        custom_photos = str(self.root / "my-photos")
+        inputs = iter([custom_photos, ""])
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            if args[:3] == ["docker", "ps", "-a"]:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=[True, False, False, False]),
+            mock.patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(mediabox.env_lib.read_env_var(env_path, "PHOTODIR"), custom_photos)
+        self.assertEqual(immich_env.read_text(encoding="utf-8"), original_immich_env)
+        self.assertEqual(stat.S_IMODE(immich_env.stat().st_mode), 0o600)
+
+    def test_warn_container_permissions_checks_immich_directories(self):
+        err = io.StringIO()
+        (self.root / "photos").mkdir()
+        (self.root / "immich" / "cache").mkdir(parents=True)
+        (self.root / "immich" / "model-cache").mkdir(parents=True)
+        os.chdir(self.root)
+        with (
+            mock.patch("mediabox.migrate.check_dir_writable_by_ids", return_value=False),
+            mock.patch("sys.stderr", err),
+        ):
+            mediabox._warn_container_permissions(112, 113, "/tmp/books", str(self.root / "photos"))
+
+        output = err.getvalue()
+        self.assertIn("immich-server", output)
+        self.assertIn("immich-machine-learning", output)
+        self.assertIn(str(self.root / "photos"), output)
+        self.assertIn("immich/cache", output)
+        self.assertIn("immich/model-cache", output)
 
 
 class TestChangeVpnMain(unittest.TestCase):

@@ -40,11 +40,11 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   - Prefer `dockerproxy` (`locip:2375`, read-only) over mounting `/var/run/docker.sock`. Justify
     any direct Docker socket mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
-    `homepage/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`,
-    PIA/Deluge credentials, Homepage widget keys, Kometa tokens). Generated secret files (`.env`,
-    `historical/env_files/*.env`, `homepage/.env`, `wud/.env`, `gluetun/.env`,
-    `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be `chmod 600` (`wud` runs as root
-    inside its container, so `./.env:ro` stays readable). `plex-meta-manager/config.yml` is
+    `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
+    `gluetun/auth/config.toml`, PIA/Deluge credentials, Homepage widget keys, Kometa tokens).
+    Generated secret files (`.env`, `historical/env_files/*.env`, `homepage/.env`, `immich/.env`,
+    `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be
+    `chmod 600` (`wud` runs as root inside its container, so `./.env:ro` stays readable). `plex-meta-manager/config.yml` is
     created group `mediabox` `chmod 640` (falling back to `0644` with a warning if the operator is
     not in group `mediabox`).
   - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through Gluetun's custom PIA
@@ -75,7 +75,12 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   (`wud.trigger.exclude=dockercompose.local`) so `deluge`, `sabnzbd`, and `speedtest-vpn` are not
   orphaned on a dead network namespace; recreate all four together after Gluetun changes;
   `deluge` and `sabnzbd` intentionally keep `./delugevpn/config` and
-  `./sabnzbdvpn/config` host paths for zero-migration upgrades; `wud` mounts `./docker-compose.yml`
+  `./sabnzbdvpn/config` host paths for zero-migration upgrades; all four Immich services
+  (`immich-machine-learning`, `immich-postgres`, `immich-redis`, `immich-server`) share the
+  dedicated `immich` bridge network for service DNS and are excluded from WUD auto-recreate
+  (`immich-postgres` keeps its upstream entrypoint for `initdb`, while the other three run as
+  `user: "${PUID}:${PGID}"` and `immich-server` mounts `/dev/dri` with `RENDERGRP`/`VIDEOGRP`);
+  `wud` mounts `./docker-compose.yml`
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`
   is shared by `kometa` (`/config`) and `kometa-quickstart` (`/kometa-config`), with
   `plex-meta-manager/config.yml.template` tracked in Git and live `plex-meta-manager/config.yml`
@@ -110,8 +115,8 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   risk, naming the commits to review**:
   - **Always:** Docker socket mounts, Linux capabilities (`cap_add`), host networking or PID
     namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `speedtest-vpn`, `lib/vpn.py`), credential
-    handling (`.env`, `homepage/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
-    `gluetun/auth/config.toml`), destructive or state-migrating changes in
+    handling (`.env`, `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`,
+    `gluetun/deluge.env`, `gluetun/auth/config.toml`), destructive or state-migrating changes in
     `mediabox.py`/`change_vpn.py`, or a new container image or tool.
   - **Worth one:** WUD auto-update changes, or a change spanning `docker-compose.yml`,
     `mediabox.py`, and `prep/` across multiple services.
@@ -166,8 +171,8 @@ Validation commands safe to run in a checkout without starting the stack:
       yaml.safe_load(open(p))'
   ```
 - Compose config validation (use a temporary env file outside the repo and remove any temporary
-  `homepage/.env`, `wud/.env`, `gluetun/.env`, and `gluetun/deluge.env` placeholders afterwards if
-  absent):
+  `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`, and `gluetun/deluge.env` placeholders
+  afterwards if absent):
   ```bash
   docker compose --env-file /tmp/mediabox.env config -q
   ```

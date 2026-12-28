@@ -11,6 +11,7 @@ Components include:
 *   [Glances system monitoring](https://nicolargo.github.io/glances/)
 *   [Gluetun VPN client gateway](https://github.com/qdm12/gluetun)
 *   [Homepage - Server Dashboard](https://github.com/benphelps/homepage)
+*   [Immich Photo and Video Library](https://immich.app/)
 *   [Jackett Tracker API and Proxy](https://github.com/Jackett/Jackett)
 *   [Jellyfin Free Software Media System](https://github.com/jellyfin/jellyfin)
 *   [LazyLibrarian Book collection manager](https://lazylibrarian.gitlab.io/)
@@ -94,7 +95,7 @@ On first setup, `mediabox.py` prompts for:
 
 2.  An optional Plex Claim Token from [plex.tv/claim](https://www.plex.tv/claim) to claim a new server on first boot.
 
-3.  Paths for downloads, TV, miscellaneous files, movies, music, books, and podcasts. Press Enter to use directories created under the repository.
+3.  Paths for downloads, TV, miscellaneous files, movies, music, books, podcasts, and photos. Press Enter to use directories created under the repository.
 
 4.  A username and password for the Deluge daemon.
 
@@ -155,6 +156,18 @@ WUD checks container images every six hours and automatically updates Compose-ma
 ### Kometa Quickstart
 
 Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application data is stored in `kometa-quickstart/`; the existing Kometa configuration is mounted at `/kometa-config`. To work with the configuration used by the Kometa container, choose Quickstart's external/containerized config mode and set its config path to `/kometa-config`. Kometa continues to run in its separate container. Keep port 7171 on a trusted network; do not expose it directly to the internet.
+
+### Immich
+
+Immich is available at `http://<IP_ADDRESS>:2283` and stores uploaded media in `${PHOTODIR}` and PostgreSQL/cache data locally under `immich/` (generated database credentials are in `immich/.env`, mode `600`). On first launch, create the initial administrator account in the web UI.
+
+- **Homepage widget**: Create an API key under **Account Settings → API Keys** with the `server.statistics` permission, save it as `HOMEPAGE_VAR_IMMICH_API_KEY` in `homepage/.env`, and recreate Homepage (`docker compose up -d --force-recreate homepage`).
+- **Hardware transcoding**: `/dev/dri` is passed into `immich-server` with host `render` and `video` groups for Intel/AMD VAAPI; enable it under **Administration → Settings → Video Transcoding → Hardware Acceleration**.
+- **Upgrades**: `immich-server` and `immich-machine-learning` are pinned to `${IMMICH_VERSION:-v4}` and excluded from WUD auto-recreate (along with `immich-postgres` and `immich-redis`) so server and ML stay version-matched and you can review [Immich release notes](https://github.com/immich-app/immich/releases) before upgrading:
+
+  ```bash
+  docker compose pull immich-server immich-machine-learning && docker compose up -d immich-server immich-machine-learning
+  ```
 
 ## Upgrading
 
