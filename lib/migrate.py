@@ -482,32 +482,69 @@ def ensure_kometa_config(
     return True
 
 
+def _is_regular_non_symlink_file(path: Path) -> bool:
+    """Return True when path is an existing regular file and not a symlink."""
+    return not path.is_symlink() and path.is_file()
+
+
+def _is_real_non_symlink_dir(path: Path) -> bool:
+    """Return True when path is an existing directory and not a symlink."""
+    return not path.is_symlink() and path.is_dir()
+
+
 def has_immich_storage_markers(photo_dir: Path) -> bool:
-    """Return True when all 6 Immich system folders contain their .immich marker file."""
-    return all((photo_dir / name / ".immich").is_file() for name in IMMICH_SYSTEM_FOLDERS)
+    """Return True when all 6 Immich system folders contain non-symlink .immich markers."""
+    if not _is_real_non_symlink_dir(photo_dir):
+        return False
+    return all(
+        _is_real_non_symlink_dir(photo_dir / name)
+        and _is_regular_non_symlink_file(photo_dir / name / ".immich")
+        for name in IMMICH_SYSTEM_FOLDERS
+    )
 
 
 def find_immich_system_folders(photo_dir: Path) -> list[str]:
-    """Return sorted Immich system folder names present under photo_dir."""
-    if not photo_dir.is_dir():
+    """Return Immich system folder names present under photo_dir with a .immich marker."""
+    if not _is_real_non_symlink_dir(photo_dir):
         return []
-    return [name for name in IMMICH_SYSTEM_FOLDERS if (photo_dir / name).is_dir()]
+    return [
+        name
+        for name in IMMICH_SYSTEM_FOLDERS
+        if _is_real_non_symlink_dir(photo_dir / name)
+        and _is_regular_non_symlink_file(photo_dir / name / ".immich")
+    ]
 
 
 def init_immich_storage_markers(photo_dir: Path, *, puid: int, pgid: int) -> None:
-    """Create Immich's 6 system folders and .immich marker files with group-writable access."""
+    """Create Immich's 6 system folders and .immich markers safely without following symlinks."""
+    if photo_dir.is_symlink() or (photo_dir.exists() and not photo_dir.is_dir()):
+        raise RuntimeError(f"Refusing to initialize Immich markers at non-directory '{photo_dir}'.")
     photo_dir.mkdir(parents=True, exist_ok=True)
     ensure_dir_group_writable(photo_dir, puid, pgid)
+
     for name in IMMICH_SYSTEM_FOLDERS:
         sub = photo_dir / name
+        if sub.is_symlink() or (sub.exists() and not sub.is_dir()):
+            raise RuntimeError(f"Refusing to traverse symlink or non-directory '{sub}'.")
         sub.mkdir(parents=True, exist_ok=True)
         ensure_dir_group_writable(sub, puid, pgid)
         marker = sub / ".immich"
-        if not marker.exists():
-            marker.touch(exist_ok=True)
+        if marker.is_symlink():
+            raise RuntimeError(f"Refusing to follow symlinked Immich marker '{marker}'.")
+        if marker.exists():
+            if not marker.is_file():
+                raise RuntimeError(f"Immich marker '{marker}' exists and is not a regular file.")
+            continue
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(marker, flags, 0o664)
+        try:
             with contextlib.suppress(PermissionError, OSError):
-                os.chown(marker, -1, pgid)
-                os.chmod(marker, 0o664)
+                os.fchown(fd, -1, pgid)
+                os.fchmod(fd, 0o664)
+        finally:
+            os.close(fd)
 
 
 def migrate_immich_storage_folders(
@@ -517,27 +554,75 @@ def migrate_immich_storage_folders(
     puid: int,
     pgid: int,
 ) -> list[str]:
-    """Move existing Immich system folders from old_photo_dir and create any missing markers.
+    """Atomically move marked Immich system folders on the same filesystem and init markers.
 
-    Only moves Immich's 6 known system folders (leaving any unrelated user files
-    in old_photo_dir untouched), refuses to overwrite a non-empty destination
-    folder, and initializes any missing system folders and .immich marker files.
-    Returns the list of folder names moved from old_photo_dir.
+    Preflights symlink safety, destination collisions, nested overlap, and
+    same-filesystem device identity before moving anything. Uses atomic
+    os.rename with rollback on error so partial failures never split Immich's
+    storage across two directories. Refuses cross-filesystem moves so operator
+    copytree/rmtree cannot strip container permissions or leave duplicates.
     """
+    if old_photo_dir.is_symlink():
+        raise RuntimeError(f"Refusing to migrate from symlink '{old_photo_dir}'.")
+    if new_photo_dir.is_symlink() or (new_photo_dir.exists() and not new_photo_dir.is_dir()):
+        raise RuntimeError(f"Refusing to migrate into non-directory '{new_photo_dir}'.")
+
     new_photo_dir.mkdir(parents=True, exist_ok=True)
     ensure_dir_group_writable(new_photo_dir, puid, pgid)
-    moved: list[str] = []
 
-    for name in find_immich_system_folders(old_photo_dir):
-        src = old_photo_dir / name
+    to_move = find_immich_system_folders(old_photo_dir)
+    to_move_set = set(to_move)
+
+    # Preflight every destination path before moving any folder or creating any marker.
+    for name in IMMICH_SYSTEM_FOLDERS:
         dst = new_photo_dir / name
+        if dst.is_symlink():
+            raise RuntimeError(f"Refusing to overwrite symlink '{dst}'.")
         if dst.exists():
-            if dst.is_dir() and not any(dst.iterdir()):
-                dst.rmdir()
-            else:
-                continue
-        shutil.move(str(src), str(dst))
-        moved.append(name)
+            if not dst.is_dir():
+                raise RuntimeError(f"Destination '{dst}' exists and is not a directory.")
+            if name in to_move_set and any(dst.iterdir()):
+                raise RuntimeError(
+                    f"Destination '{dst}' is non-empty; resolve manually to avoid splitting "
+                    "Immich storage."
+                )
+
+    renamed: list[tuple[Path, Path, str]] = []
+    if to_move:
+        old_resolved = old_photo_dir.resolve()
+        new_resolved = new_photo_dir.resolve()
+        for name in to_move:
+            old_sub = old_resolved / name
+            if (
+                new_resolved == old_sub
+                or new_resolved.is_relative_to(old_sub)
+                or old_sub.is_relative_to(new_resolved)
+            ):
+                raise RuntimeError(
+                    f"Destination '{new_resolved}' overlaps Immich folder '{old_sub}'; "
+                    "choose a disjoint directory."
+                )
+
+        if old_photo_dir.stat().st_dev != new_photo_dir.stat().st_dev:
+            raise RuntimeError(
+                f"Cannot automatically move Immich storage across filesystems from "
+                f"'{old_photo_dir}' to '{new_photo_dir}'; copy manually with rsync -a and "
+                f"sudo chown -R {puid}:{pgid} before restarting immich-server."
+            )
+
+        try:
+            for name in to_move:
+                src = old_photo_dir / name
+                dst = new_photo_dir / name
+                if dst.exists():
+                    dst.rmdir()
+                os.rename(src, dst)
+                renamed.append((src, dst, name))
+        except OSError:
+            for src, dst, _ in reversed(renamed):
+                with contextlib.suppress(OSError):
+                    os.rename(dst, src)
+            raise
 
     init_immich_storage_markers(new_photo_dir, puid=puid, pgid=pgid)
-    return moved
+    return [name for _, _, name in renamed]

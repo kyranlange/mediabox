@@ -217,6 +217,19 @@ def get_group_gid(groupname: str) -> int | None:
         return None
 
 
+_COMPLETION_CACHE: tuple[str, Path | None, list[str]] | None = None
+
+
+def _is_control_char(ch: str) -> bool:
+    code = ord(ch)
+    return code < 32 or 0x7F <= code <= 0x9F
+
+
+def _sanitize_terminal_text(text: str) -> str:
+    """Replace C0, DEL, and C1 control characters before printing untrusted directory names."""
+    return "".join("?" if _is_control_char(ch) else ch for ch in text)
+
+
 def _nearest_existing_dir(path: Path | None) -> Path:
     """Walk up from path until an existing directory is found, defaulting to '/'."""
     candidate = Path("/") if path is None else path.expanduser()
@@ -225,41 +238,68 @@ def _nearest_existing_dir(path: Path | None) -> Path:
     return candidate if candidate.is_dir() else Path("/")
 
 
-def complete_directory_path(text: str, state: int) -> str | None:
-    """Readline completer returning matching subdirectory paths with trailing '/'."""
+def _scan_directory_matches(text: str, base_dir: Path | None) -> list[str]:
+    """Collect sorted subdirectory completion matches using os.scandir."""
+    if text == "~":
+        return [f"~{os.sep}"]
+
     expanded = os.path.expanduser(text)
     if text.endswith(os.sep):
         search_dir = Path(expanded) if expanded else Path("/")
+        if not search_dir.is_absolute() and base_dir is not None:
+            search_dir = base_dir / search_dir
         prefix = ""
         display_base = text
     elif os.sep in text:
         parent_str, prefix = text.rsplit(os.sep, 1)
         search_dir = Path(os.path.expanduser(parent_str or os.sep))
+        if not search_dir.is_absolute() and base_dir is not None:
+            search_dir = base_dir / search_dir
         display_base = f"{parent_str}{os.sep}"
     else:
-        search_dir = Path(".")
+        search_dir = Path(".") if base_dir is None else base_dir
         prefix = text
         display_base = ""
 
-    matches: list[str] = []
+    names: list[str] = []
     try:
-        entries = sorted(search_dir.iterdir(), key=lambda p: p.name.lower())
+        with os.scandir(search_dir) as entries:
+            for entry in entries:
+                name = entry.name
+                if name.startswith(".") and not prefix.startswith("."):
+                    continue
+                if not name.startswith(prefix):
+                    continue
+                with contextlib.suppress(OSError):
+                    if entry.is_dir():
+                        names.append(name)
     except OSError:
-        entries = []
-    for entry in entries:
-        name = entry.name
-        if name.startswith(".") and not prefix.startswith("."):
-            continue
-        if not name.startswith(prefix):
-            continue
-        with contextlib.suppress(OSError):
-            if entry.is_dir():
-                matches.append(f"{display_base}{name}{os.sep}")
+        return []
+
+    names.sort(key=str.lower)
+    return [f"{display_base}{name}{os.sep}" for name in names]
+
+
+def complete_directory_path(
+    text: str,
+    state: int,
+    *,
+    base_dir: Path | None = None,
+) -> str | None:
+    """Readline completer returning matching subdirectory paths with trailing '/'.
+
+    Caches the scan on state == 0 so repeated readline state lookups stay linear
+    instead of rescanning large directories per match.
+    """
+    global _COMPLETION_CACHE
+    if state == 0 or _COMPLETION_CACHE is None or _COMPLETION_CACHE[:2] != (text, base_dir):
+        _COMPLETION_CACHE = (text, base_dir, _scan_directory_matches(text, base_dir))
+    matches = _COMPLETION_CACHE[2]
     return matches[state] if state < len(matches) else None
 
 
 @contextlib.contextmanager
-def directory_tab_completion() -> Iterator[None]:
+def directory_tab_completion(base_dir: Path | None = None) -> Iterator[None]:
     """Enable readline directory Tab completion for interactive TTY input prompts."""
     if not sys.stdin.isatty():
         yield
@@ -270,12 +310,15 @@ def directory_tab_completion() -> Iterator[None]:
         yield
         return
 
+    def _completer(text: str, state: int) -> str | None:
+        return complete_directory_path(text, state, base_dir=base_dir)
+
     prev_completer = readline.get_completer()
     prev_delims = readline.get_completer_delims()
     try:
         # Keep spaces and path separators intact so paths like '/mnt/Family Photos' complete cleanly.
         readline.set_completer_delims("\t\n")
-        readline.set_completer(complete_directory_path)
+        readline.set_completer(_completer)
         readline.parse_and_bind("tab: complete")
         yield
     finally:
@@ -308,19 +351,21 @@ def browse_directory(
         except OSError as exc:
             read_error = str(exc)
 
-        out.write(f"\nBrowsing: {current}\n")
-        out.write(f"  [0] Select this directory ({current})\n")
+        safe_current = _sanitize_terminal_text(str(current))
+        out.write(f"\nBrowsing: {safe_current}\n")
+        out.write(f"  [0] Select this directory ({safe_current})\n")
         if allow_new:
             out.write("  [n] Enter a new subfolder name here\n")
         if current != current.parent:
-            out.write(f"  [..] Parent directory ({current.parent})\n")
+            safe_parent = _sanitize_terminal_text(str(current.parent))
+            out.write(f"  [..] Parent directory ({safe_parent})\n")
         if read_error is not None:
-            out.write(f"  (cannot list subdirectories: {read_error})\n")
+            out.write(f"  (cannot list subdirectories: {_sanitize_terminal_text(read_error)})\n")
         elif not subdirs:
             out.write("  (no subdirectories)\n")
         else:
             for idx, sub in enumerate(subdirs, start=1):
-                out.write(f"  [{idx}] {sub.name}/\n")
+                out.write(f"  [{idx}] {_sanitize_terminal_text(sub.name)}/\n")
 
         actions = "number, .., n, or q to cancel" if allow_new else "number, .., or q to cancel"
         out.write(f"Choice ({actions}): ")
@@ -340,7 +385,7 @@ def browse_directory(
             continue
         if lower == "n" and allow_new:
             while True:
-                out.write(f"  New subfolder name inside {current} (Enter to go back): ")
+                out.write(f"  New subfolder name inside {safe_current} (Enter to go back): ")
                 out.flush()
                 name_raw = inp.readline()
                 if name_raw == "":
@@ -352,7 +397,7 @@ def browse_directory(
                     name in (".", "..")
                     or "/" in name
                     or "\\" in name
-                    or any(ord(ch) < 32 for ch in name)
+                    or any(_is_control_char(ch) for ch in name)
                 ):
                     out.write("  Invalid folder name; enter a single subfolder name.\n")
                     continue

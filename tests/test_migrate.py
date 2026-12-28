@@ -588,6 +588,114 @@ class TestImmichStorageMigration(unittest.TestCase):
             migrate.init_immich_storage_markers(fresh_dir, puid=os.getuid(), pgid=os.getgid())
             self.assertTrue(migrate.has_immich_storage_markers(fresh_dir))
 
+    def test_immich_storage_helpers_reject_symlinks_and_leave_unmarked_user_dirs_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Dangling .immich symlink must be rejected rather than creating the symlink target.
+            sym_photo = root / "sym-photo"
+            (sym_photo / "library").mkdir(parents=True)
+            victim = root / "operator-secret-target"
+            (sym_photo / "library" / ".immich").symlink_to(victim)
+            with self.assertRaises(RuntimeError):
+                migrate.init_immich_storage_markers(sym_photo, puid=os.getuid(), pgid=os.getgid())
+            self.assertFalse(victim.exists())
+
+            # Unmarked user directories named backups/library must not be treated as Immich folders.
+            old_dir = root / "user-archive"
+            new_dir = root / "immich-managed"
+            old_dir.mkdir()
+            new_dir.mkdir()
+            user_backups = old_dir / "backups"
+            user_backups.mkdir()
+            (user_backups / "notes.txt").write_text("keep", encoding="utf-8")
+            # Symlinked system folder is also ignored by discovery.
+            real_ext = root / "ext-target"
+            real_ext.mkdir()
+            (real_ext / ".immich").write_text("", encoding="utf-8")
+            (old_dir / "upload").symlink_to(real_ext)
+
+            self.assertEqual(migrate.find_immich_system_folders(old_dir), [])
+            moved = migrate.migrate_immich_storage_folders(
+                old_dir, new_dir, puid=os.getuid(), pgid=os.getgid()
+            )
+            self.assertEqual(moved, [])
+            self.assertTrue((user_backups / "notes.txt").is_file())
+            self.assertTrue((old_dir / "upload").is_symlink())
+
+    def test_migrate_immich_storage_preflights_overlap_collisions_cross_fs_and_rolls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_dir = root / "old-immich"
+            old_dir.mkdir()
+            for name in ("backups", "encoded-video", "library", "profile", "thumbs", "upload"):
+                sub = old_dir / name
+                sub.mkdir()
+                (sub / ".immich").write_text("", encoding="utf-8")
+            (old_dir / "library" / "pic.jpg").write_text("img", encoding="utf-8")
+
+            # Nested destination inside an Immich system folder fails before moving any folder.
+            nested_dst = old_dir / "library" / "nested"
+            with self.assertRaises(RuntimeError):
+                migrate.migrate_immich_storage_folders(
+                    old_dir, nested_dst, puid=os.getuid(), pgid=os.getgid()
+                )
+            self.assertTrue((old_dir / "backups" / ".immich").is_file())
+
+            # Non-empty colliding destination folder aborts before moving anything or stamping markers.
+            colliding_dst = root / "colliding-dst"
+            (colliding_dst / "library").mkdir(parents=True)
+            (colliding_dst / "library" / "existing.jpg").write_text("keep", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                migrate.migrate_immich_storage_folders(
+                    old_dir, colliding_dst, puid=os.getuid(), pgid=os.getgid()
+                )
+            self.assertTrue((old_dir / "backups" / ".immich").is_file())
+            self.assertFalse((colliding_dst / "library" / ".immich").exists())
+
+            # Cross-filesystem move refuses automatic copytree+rmtree and leaves source intact.
+            cross_dst = root / "cross-dst"
+            cross_dst.mkdir()
+            orig_stat = Path.stat
+
+            def fake_stat(path_self: Path, *args, **kwargs):
+                st = orig_stat(path_self, *args, **kwargs)
+                if path_self == cross_dst:
+                    return mock.MagicMock(st_dev=st.st_dev + 999, st_mode=st.st_mode)
+                return st
+
+            with (
+                mock.patch.object(Path, "stat", fake_stat),
+                self.assertRaises(RuntimeError) as cross_ctx,
+            ):
+                migrate.migrate_immich_storage_folders(
+                    old_dir, cross_dst, puid=os.getuid(), pgid=os.getgid()
+                )
+            self.assertIn("filesystem", str(cross_ctx.exception).lower())
+            self.assertTrue((old_dir / "backups" / ".immich").is_file())
+
+            # Mid-move OSError rolls back already-renamed folders back into old_dir.
+            rollback_dst = root / "rollback-dst"
+            rollback_dst.mkdir()
+            real_rename = os.rename
+            rename_count = 0
+
+            def failing_rename(src: str | Path, dst: str | Path) -> None:
+                nonlocal rename_count
+                rename_count += 1
+                if rename_count == 2:
+                    raise OSError("simulated mid-move failure")
+                real_rename(src, dst)
+
+            with (
+                mock.patch("lib.migrate.os.rename", side_effect=failing_rename),
+                self.assertRaises(OSError),
+            ):
+                migrate.migrate_immich_storage_folders(
+                    old_dir, rollback_dst, puid=os.getuid(), pgid=os.getgid()
+                )
+            self.assertTrue((old_dir / "backups" / ".immich").is_file())
+            self.assertFalse((rollback_dst / "backups").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

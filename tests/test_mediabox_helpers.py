@@ -484,6 +484,49 @@ class TestSystemHelpers(unittest.TestCase):
                 f"{root}/.hidden/",
             )
 
+            # Bare '~' expands to '~/' and relative prefixes honour base_dir.
+            self.assertEqual(sys_lib.complete_directory_path("~", 0), "~/")
+            self.assertIsNone(sys_lib.complete_directory_path("~", 1))
+            self.assertEqual(
+                sys_lib.complete_directory_path("Pi", 0, base_dir=root),
+                "Pictures/",
+            )
+
+            # Repeated readline state lookups reuse cached scan results rather than rescanning.
+            scan_calls = 0
+            real_scandir = os.scandir
+
+            def counting_scandir(path):
+                nonlocal scan_calls
+                scan_calls += 1
+                return real_scandir(path)
+
+            with mock.patch("lib.system.os.scandir", side_effect=counting_scandir):
+                first = sys_lib.complete_directory_path(f"{root}/P", 0)
+                second = sys_lib.complete_directory_path(f"{root}/P", 1)
+                third = sys_lib.complete_directory_path(f"{root}/P", 2)
+            self.assertEqual(
+                (first, second, third), (f"{root}/Pictures/", f"{root}/Podcasts/", None)
+            )
+            self.assertEqual(scan_calls, 1)
+
+    def test_browse_directory_sanitizes_control_characters_and_rejects_del_in_new_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tricky = root / "bad\x1b[31m\rname"
+            tricky.mkdir()
+            out = io.StringIO()
+            selected = sys_lib.browse_directory(
+                root,
+                allow_new=True,
+                input_stream=io.StringIO("n\nbad\x7fname\nClean\n"),
+                output_stream=out,
+            )
+            self.assertEqual(selected, root / "Clean")
+            rendered = out.getvalue()
+            self.assertNotIn("\x1b", rendered)
+            self.assertNotIn("\r", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

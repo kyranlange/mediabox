@@ -94,6 +94,23 @@ class TestMediaboxHelpers(unittest.TestCase):
             reenter_prompt.assert_called_once()
             self.assertIn("/nonexistent-src-typo/Immich", err.getvalue())
 
+    def test_prompt_media_dir_path_expands_tilde_and_rejects_relative_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            target = fake_home / "immich-data"
+            target.mkdir()
+            inputs = iter(["relative_vol", "~/immich-data/"])
+            err = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"HOME": str(fake_home)}),
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                result = mediabox._prompt_media_dir_path("Dir: ")
+            self.assertEqual(result, str(target))
+            self.assertIn("relative", err.getvalue().lower())
+
     def test_directory_prompts_support_interactive_browse_shortcut(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -1775,6 +1792,32 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 pgid=os.getgid(),
             )
             self.assertFalse(mediabox.migrate.has_immich_storage_markers(unmounted))
+
+            # Case 4: unsearchable 0700 postgres_dir (as created by upstream postgres initdb
+            # under UID 999) still counts as initialized when PHOTODIR changes.
+            locked_pg = root / "locked-pg"
+            locked_pg.mkdir()
+            (locked_pg / "PG_VERSION").write_text("19\n", encoding="utf-8")
+            os.chmod(locked_pg, 0o000)
+            locked_old = root / "locked-old"
+            locked_new = root / "locked-new"
+            locked_old.mkdir()
+            locked_new.mkdir()
+            try:
+                with (
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    mediabox._handle_immich_photodir_change(
+                        str(locked_old),
+                        str(locked_new),
+                        postgres_dir=locked_pg,
+                        puid=os.getuid(),
+                        pgid=os.getgid(),
+                    )
+            finally:
+                os.chmod(locked_pg, 0o700)
+            self.assertTrue(mediabox.migrate.has_immich_storage_markers(locked_new))
 
     def test_upgrade_prompts_for_missing_photodir_and_preserves_immich_env(self):
         env_path = self._seed_existing_env()

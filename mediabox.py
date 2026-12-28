@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 from datetime import datetime
@@ -131,23 +132,31 @@ def _prompt_media_dir_path(
             print(f"  Selected: {value}")
 
         candidate = Path(value).expanduser()
+        if not candidate.is_absolute():
+            print(
+                f"Warning: '{value}' is a relative path; enter an absolute path "
+                "(starting with '/' or '~/') so Docker mounts a host directory.",
+                file=sys.stderr,
+            )
+            continue
+        normalized = str(candidate)
         if candidate.is_dir():
-            return value
+            return normalized
         if candidate.exists():
-            print(f"Warning: '{value}' exists and is not a directory.", file=sys.stderr)
+            print(f"Warning: '{normalized}' exists and is not a directory.", file=sys.stderr)
             if sys_lib.prompt_yes_no("Re-enter this path?", default=True):
                 continue
-            return value
+            return normalized
         unwritable = _find_unwritable_paths((candidate,))
         if unwritable:
             print(
-                f"Warning: '{value}' does not exist and cannot be created under "
+                f"Warning: '{normalized}' does not exist and cannot be created under "
                 f"'{unwritable[0]}' (permission denied — check for a typo).",
                 file=sys.stderr,
             )
             if sys_lib.prompt_yes_no("Re-enter this path?", default=True):
                 continue
-        return value
+        return normalized
 
 
 def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[str, str]:
@@ -347,6 +356,28 @@ def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
         migrate.ensure_dir_group_writable(path, puid, pgid)
 
 
+def _is_immich_db_initialized(postgres_dir: Path) -> bool:
+    """Return True when immich-postgres has initialized postgres_dir.
+
+    Upstream postgres initdb sets PGDATA to mode 0700 owned by container UID 999,
+    so non-root operators receive PermissionError when stat'ing PG_VERSION inside
+    an initialized directory; treat that PermissionError as initialized rather
+    than swallowing it via Path.is_file().
+    """
+    try:
+        dir_stat = postgres_dir.stat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(dir_stat.st_mode):
+        return False
+    try:
+        return stat.S_ISREG((postgres_dir / "PG_VERSION").stat().st_mode)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def _handle_immich_photodir_change(
     old_photo_dir: str,
     new_photo_dir: str,
@@ -363,7 +394,7 @@ def _handle_immich_photodir_change(
     """
     if not old_photo_dir.strip() or not new_photo_dir.strip():
         return
-    if not (postgres_dir / "PG_VERSION").is_file():
+    if not _is_immich_db_initialized(postgres_dir):
         return
     old_path = Path(old_photo_dir).expanduser().resolve()
     new_path = Path(new_photo_dir).expanduser().resolve()
@@ -374,7 +405,7 @@ def _handle_immich_photodir_change(
 
     try:
         moved = migrate.migrate_immich_storage_folders(old_path, new_path, puid=puid, pgid=pgid)
-    except (PermissionError, OSError) as exc:
+    except (PermissionError, RuntimeError, OSError) as exc:
         print(
             f"Warning: could not migrate Immich storage folders from '{old_path}' to "
             f"'{new_path}' ({exc}). Move them manually or create the 6 '.immich' markers "
@@ -418,7 +449,7 @@ def _prompt_immich_import_source(photo_dir: str, *, caller_cwd: Path) -> Path | 
     photo_dir_path = Path(photo_dir).expanduser() if photo_dir else REPO_ROOT / "content/photos"
     browse_start = photo_dir_path.parent if photo_dir_path.parent.is_dir() else caller_cwd
     while True:
-        with sys_lib.directory_tab_completion():
+        with sys_lib.directory_tab_completion(base_dir=caller_cwd):
             raw = _prompt_text(
                 "  Existing photo directory to import "
                 "(full path, Tab to complete, '?' to browse, Enter to skip): "
@@ -565,7 +596,7 @@ def _prompt_immich_photo_import(
                 else base_cwd
             )
             while True:
-                with sys_lib.directory_tab_completion():
+                with sys_lib.directory_tab_completion(base_dir=base_cwd):
                     source_raw = _prompt_text(
                         "  Existing photo directory to import "
                         "(full path, Tab to complete, '?' to browse, Enter to skip): "
@@ -588,7 +619,7 @@ def _prompt_immich_photo_import(
                     else base_cwd
                 )
                 while True:
-                    with sys_lib.directory_tab_completion():
+                    with sys_lib.directory_tab_completion(base_dir=base_cwd):
                         source_raw = _prompt_text(
                             "Existing photo directory to import "
                             "(full path, Tab to complete, '?' to browse, Enter to cancel): "
@@ -646,7 +677,7 @@ def _prompt_immich_photo_import(
             # operator-owned source archives without requiring chown to mediabox.
             uid=os.getuid(),
             gid=os.getgid(),
-            photo_dir=Path(photo_dir) if photo_dir else None,
+            photo_dir=Path(photo_dir).expanduser() if photo_dir else None,
             repo_root=REPO_ROOT,
             cli_version=cli_version,
             resolve_storage_label=_resolve_label,
