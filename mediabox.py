@@ -27,7 +27,7 @@ from lib import vpn as vpn_lib
 REPO_ROOT = Path(__file__).resolve().parent
 LOCAL_USERNAME = "mediabox"
 API_DISCOVERY_WAIT_TIMEOUT = 20.0
-IMMICH_READY_WAIT_TIMEOUT = 30.0
+IMMICH_READY_WAIT_TIMEOUT = 120.0
 
 ENV_HEADER = """\
 ###  ------------------------------------------------
@@ -76,6 +76,80 @@ def _prompt_text(prompt: str, default: str = "") -> str:
     return value if value else default
 
 
+def _infer_browse_start_dir(
+    current_value: str = "",
+    existing_dirs: dict[str, str] | None = None,
+    fallback: Path | None = None,
+) -> Path:
+    """Pick a sensible starting folder for interactive directory browsing."""
+    if current_value.strip():
+        candidate = Path(current_value.strip()).expanduser()
+        if candidate.is_dir():
+            return candidate
+        if candidate.parent.is_dir():
+            return candidate.parent
+
+    if existing_dirs:
+        parents: list[str] = []
+        for val in existing_dirs.values():
+            cleaned = val.strip()
+            if not cleaned:
+                continue
+            p = Path(cleaned).expanduser()
+            parent = p.parent if p.parent != p else p
+            if parent.is_dir():
+                parents.append(str(parent.resolve()))
+        if parents:
+            with contextlib.suppress(ValueError):
+                common = Path(os.path.commonpath(parents))
+                if common.is_dir():
+                    return common
+
+    if fallback is not None and fallback.is_dir():
+        return fallback
+    return Path("/")
+
+
+def _prompt_media_dir_path(
+    prompt: str,
+    *,
+    default: str = "",
+    browse_start: Path | None = None,
+    allow_new: bool = True,
+) -> str:
+    """Prompt for a directory path with Tab completion, '?' browsing, and unwritable-parent guard."""
+    while True:
+        with sys_lib.directory_tab_completion():
+            value = _prompt_text(prompt, default=default)
+        if not value:
+            return ""
+        if value == "?":
+            chosen = sys_lib.browse_directory(browse_start, allow_new=allow_new)
+            if chosen is None:
+                continue
+            value = str(chosen)
+            print(f"  Selected: {value}")
+
+        candidate = Path(value).expanduser()
+        if candidate.is_dir():
+            return value
+        if candidate.exists():
+            print(f"Warning: '{value}' exists and is not a directory.", file=sys.stderr)
+            if sys_lib.prompt_yes_no("Re-enter this path?", default=True):
+                continue
+            return value
+        unwritable = _find_unwritable_paths((candidate,))
+        if unwritable:
+            print(
+                f"Warning: '{value}' does not exist and cannot be created under "
+                f"'{unwritable[0]}' (permission denied — check for a typo).",
+                file=sys.stderr,
+            )
+            if sys_lib.prompt_yes_no("Re-enter this path?", default=True):
+                continue
+        return value
+
+
 def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[str, str]:
     current = existing or {}
     has_existing = any(current.values())
@@ -83,11 +157,13 @@ def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[st
         print(
             "\nEnter updated full paths for any media directories you want to change.\n"
             "Press Enter to keep the current path in [brackets] (or use ./content if unset).\n"
+            "Tip: press Tab to autocomplete paths, or enter '?' to browse folders.\n"
         )
     else:
         print(
             "\nIf you already have media directories you want to use, enter their full paths next.\n"
             "Press Enter to let Mediabox create default directories under ./content.\n"
+            "Tip: press Tab to autocomplete paths, or enter '?' to browse folders.\n"
         )
 
     specs = (
@@ -98,13 +174,19 @@ def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[st
         ("MUSICDIR", "Where do you store your MUSIC media?", "/path/to/music"),
         ("BOOKDIR", "Where do you store your BOOK media?", "/path/to/books"),
         ("PODCASTDIR", "Where do you store your PODCAST media?", "/path/to/podcasts"),
-        ("PHOTODIR", "Where do you store your PHOTO media?", "/path/to/photos"),
+        (
+            "PHOTODIR",
+            "Where should Immich (photo manager) store its managed photo data "
+            "(library, uploads, thumbnails; separate from existing photo archives)?",
+            "/path/to/immich-data",
+        ),
     )
     resolved: dict[str, str] = {}
     for key, question, example in specs:
         prev = current.get(key, "").strip()
         prompt = f"{question} [{prev}]: " if prev else f"{question} (full path - {example}): "
-        resolved[key] = _prompt_text(prompt, default=prev)
+        browse_start = _infer_browse_start_dir(prev, existing_dirs={**current, **resolved})
+        resolved[key] = _prompt_media_dir_path(prompt, default=prev, browse_start=browse_start)
     return resolved
 
 
@@ -265,6 +347,50 @@ def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
         migrate.ensure_dir_group_writable(path, puid, pgid)
 
 
+def _handle_immich_photodir_change(
+    old_photo_dir: str,
+    new_photo_dir: str,
+    *,
+    postgres_dir: Path = Path("immich/postgres"),
+    puid: int,
+    pgid: int,
+) -> None:
+    """Migrate Immich's 6 system folders (or initialize markers) when PHOTODIR changes.
+
+    Only runs when PHOTODIR explicitly changed on an already-initialized Immich
+    database so Immich's anti-unmount safeguard remains intact if PHOTODIR is
+    unchanged and a drive fails to mount.
+    """
+    if not old_photo_dir.strip() or not new_photo_dir.strip():
+        return
+    if not (postgres_dir / "PG_VERSION").is_file():
+        return
+    old_path = Path(old_photo_dir).expanduser().resolve()
+    new_path = Path(new_photo_dir).expanduser().resolve()
+    if old_path == new_path:
+        return
+    if migrate.has_immich_storage_markers(new_path):
+        return
+
+    try:
+        moved = migrate.migrate_immich_storage_folders(old_path, new_path, puid=puid, pgid=pgid)
+    except (PermissionError, OSError) as exc:
+        print(
+            f"Warning: could not migrate Immich storage folders from '{old_path}' to "
+            f"'{new_path}' ({exc}). Move them manually or create the 6 '.immich' markers "
+            f"owned by {puid}:{pgid} before starting immich-server.",
+            file=sys.stderr,
+        )
+        return
+
+    if moved:
+        print(
+            f"Moved Immich storage folders from '{old_path}' to '{new_path}': {', '.join(moved)}."
+        )
+    else:
+        print(f"Initialized Immich storage folder markers in '{new_path}'.")
+
+
 def _prompt_storage_label(prompt_text: str) -> str | None:
     """Prompt for an optional Immich storage label, validating safe folder characters."""
     while True:
@@ -283,19 +409,28 @@ def _prompt_storage_label(prompt_text: str) -> str | None:
 def _prompt_immich_import_source(photo_dir: str, *, caller_cwd: Path) -> Path | None:
     """Optionally collect and validate an existing photo directory before stopping containers."""
     if not sys_lib.prompt_yes_no(
-        "Would you like to import photos from an existing directory into Immich after startup "
-        "(read-only copy; originals stay untouched)?",
+        "Would you like to import photos from an existing directory into Immich (photo manager) "
+        "after startup (read-only copy; originals stay untouched)?",
         default=False,
     ):
         return None
 
     photo_dir_path = Path(photo_dir).expanduser() if photo_dir else REPO_ROOT / "content/photos"
+    browse_start = photo_dir_path.parent if photo_dir_path.parent.is_dir() else caller_cwd
     while True:
-        raw = _prompt_text(
-            "  Existing photo directory to import (full path; press Enter to skip): "
-        )
+        with sys_lib.directory_tab_completion():
+            raw = _prompt_text(
+                "  Existing photo directory to import "
+                "(full path, Tab to complete, '?' to browse, Enter to skip): "
+            )
         if not raw:
             return None
+        if raw == "?":
+            chosen = sys_lib.browse_directory(browse_start, allow_new=False)
+            if chosen is None:
+                continue
+            raw = str(chosen)
+            print(f"  Selected: {raw}")
         candidate = Path(raw).expanduser()
         if not candidate.is_absolute():
             candidate = (caller_cwd / candidate).resolve()
@@ -317,8 +452,8 @@ def _provision_immich_homepage_key(
         cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
         if cfg is None:
             print(
-                "Warning: Immich did not respond in time; create HOMEPAGE_VAR_IMMICH_API_KEY "
-                f"later at {base_url}.",
+                "Warning: Immich did not respond in time (check 'docker compose logs "
+                f"immich-server'); create HOMEPAGE_VAR_IMMICH_API_KEY later at {base_url}.",
                 file=sys.stderr,
             )
             return None
@@ -424,19 +559,49 @@ def _prompt_immich_photo_import(
                 default=False,
             ):
                 return 0
-            source_raw = _prompt_text(
-                "  Existing photo directory to import (full path; press Enter to skip): "
+            browse_start = (
+                Path(photo_dir).expanduser().parent
+                if photo_dir and Path(photo_dir).expanduser().parent.is_dir()
+                else base_cwd
             )
-            if not source_raw:
-                return 0
+            while True:
+                with sys_lib.directory_tab_completion():
+                    source_raw = _prompt_text(
+                        "  Existing photo directory to import "
+                        "(full path, Tab to complete, '?' to browse, Enter to skip): "
+                    )
+                if not source_raw:
+                    return 0
+                if source_raw == "?":
+                    chosen = sys_lib.browse_directory(browse_start, allow_new=False)
+                    if chosen is None:
+                        continue
+                    source_raw = str(chosen)
+                    print(f"  Selected: {source_raw}")
+                break
         else:
             source_raw = source_path.strip()
             if not source_raw:
-                source_raw = _prompt_text(
-                    "Existing photo directory to import (full path; press Enter to cancel): "
+                browse_start = (
+                    Path(photo_dir).expanduser().parent
+                    if photo_dir and Path(photo_dir).expanduser().parent.is_dir()
+                    else base_cwd
                 )
-                if not source_raw:
-                    return 0
+                while True:
+                    with sys_lib.directory_tab_completion():
+                        source_raw = _prompt_text(
+                            "Existing photo directory to import "
+                            "(full path, Tab to complete, '?' to browse, Enter to cancel): "
+                        )
+                    if not source_raw:
+                        return 0
+                    if source_raw == "?":
+                        chosen = sys_lib.browse_directory(browse_start, allow_new=False)
+                        if chosen is None:
+                            continue
+                        source_raw = str(chosen)
+                        print(f"  Selected: {source_raw}")
+                    break
 
         resolved_source = Path(source_raw).expanduser()
         if not resolved_source.is_absolute():
@@ -977,7 +1142,8 @@ def _configure_post_launch(
                 quoted_src = shlex.quote(str(import_source))
                 if cfg is None:
                     print(
-                        "Warning: Immich did not respond in time; run once Immich is up:\n"
+                        "Warning: Immich did not respond in time "
+                        "(check 'docker compose logs immich-server'); run once Immich is up:\n"
                         f"  ./mediabox.sh --import-immich {quoted_src}",
                         file=sys.stderr,
                     )
@@ -1084,6 +1250,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     }
 
+    previous_photodir = dirs["PHOTODIR"]
     change_dirs = not is_upgrade
     change_pia = not is_upgrade
     change_vpn = not is_upgrade
@@ -1091,29 +1258,36 @@ def main(argv: list[str] | None = None) -> int:
     if is_upgrade:
         print("Existing .env detected; reviewing current Mediabox configuration.\n")
         print("These are the Media Directory paths currently configured:")
-        print(f"  DOWNLOAD Directory:   {dirs['DLDIR']}")
-        print(f"  TV Directory:         {dirs['TVDIR']}")
-        print(f"  MISC Directory:       {dirs['MISCDIR']}")
-        print(f"  MOVIE Directory:      {dirs['MOVIEDIR']}")
-        print(f"  MUSIC Directory:      {dirs['MUSICDIR']}")
-        print(f"  BOOK Directory:       {dirs['BOOKDIR']}")
-        print(f"  AUDIO BOOK Directory: {dirs['BOOKDIR']}/Audio Books")
-        print(f"  PODCAST Directory:    {dirs['PODCASTDIR']}")
-        print(f"  PHOTO Directory:      {dirs['PHOTODIR']}\n")
+        print(f"  DOWNLOAD Directory:     {dirs['DLDIR']}")
+        print(f"  TV Directory:           {dirs['TVDIR']}")
+        print(f"  MISC Directory:         {dirs['MISCDIR']}")
+        print(f"  MOVIE Directory:        {dirs['MOVIEDIR']}")
+        print(f"  MUSIC Directory:        {dirs['MUSICDIR']}")
+        print(f"  BOOK Directory:         {dirs['BOOKDIR']}")
+        print(f"  AUDIO BOOK Directory:   {dirs['BOOKDIR']}/Audio Books")
+        print(f"  PODCAST Directory:      {dirs['PODCASTDIR']}")
+        print(f"  PHOTO DATA (Immich):    {dirs['PHOTODIR']}\n")
         change_dirs = not sys_lib.prompt_yes_no(
             "Are these directories still correct?", default=True
         )
 
-        if not change_dirs and not dirs["PODCASTDIR"]:
-            dirs["PODCASTDIR"] = _prompt_text(
-                "PODCASTDIR is not set. Where do you store your PODCAST media? "
-                "(full path, or press Enter for ./content/podcasts): "
-            )
-        if not change_dirs and not dirs["PHOTODIR"]:
-            dirs["PHOTODIR"] = _prompt_text(
-                "PHOTODIR is not set. Where do you store your PHOTO media? "
-                "(full path, or press Enter for ./content/photos): "
-            )
+        if change_dirs:
+            dirs = _prompt_media_directories(existing=dirs)
+            change_dirs = False
+        else:
+            if not dirs["PODCASTDIR"]:
+                dirs["PODCASTDIR"] = _prompt_media_dir_path(
+                    "PODCASTDIR is not set. Where do you store your PODCAST media? "
+                    "(full path, '?' to browse, or Enter for ./content/podcasts): ",
+                    browse_start=_infer_browse_start_dir(existing_dirs=dirs),
+                )
+            if not dirs["PHOTODIR"]:
+                dirs["PHOTODIR"] = _prompt_media_dir_path(
+                    "PHOTODIR is not set. Where should Immich (photo manager) store its managed "
+                    "photo data (separate from existing photo archives; full path, '?' to browse, "
+                    "or Enter for ./content/photos): ",
+                    browse_start=_infer_browse_start_dir(existing_dirs=dirs),
+                )
 
         change_pia = sys_lib.prompt_yes_no(
             "Do you need to change your PIA Credentials?", default=False
@@ -1283,6 +1457,10 @@ def main(argv: list[str] | None = None) -> int:
         print(".env file creation complete\n")
 
         _archive_legacy_backups()
+        if is_upgrade:
+            _handle_immich_photodir_change(
+                previous_photodir, dirs["PHOTODIR"], puid=puid, pgid=pgid
+            )
         _prepare_immich_permissions(puid, pgid, dirs["PHOTODIR"])
         _warn_container_permissions(puid, pgid, dirs["BOOKDIR"], dirs["PHOTODIR"])
         if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):

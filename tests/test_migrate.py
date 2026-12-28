@@ -546,5 +546,48 @@ class TestEnsureDirGroupWritable(unittest.TestCase):
             self.assertFalse(migrate.ensure_dir_group_writable(link, my_uid + 999, my_gid))
 
 
+class TestImmichStorageMigration(unittest.TestCase):
+    def test_migrate_and_init_immich_storage_folders_and_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_dir = root / "old-photos"
+            new_dir = root / "new-immich"
+            old_dir.mkdir()
+            new_dir.mkdir()
+            # Keep an unrelated user folder in old_dir to confirm it is never touched.
+            user_album = old_dir / "2024"
+            user_album.mkdir()
+            (user_album / "pic.jpg").write_text("jpg", encoding="utf-8")
+
+            for name in ("library", "upload", "thumbs"):
+                sub = old_dir / name
+                sub.mkdir()
+                (sub / ".immich").write_text("", encoding="utf-8")
+            (old_dir / "upload" / "existing.jpg").write_text("data", encoding="utf-8")
+
+            self.assertFalse(migrate.has_immich_storage_markers(new_dir))
+            self.assertEqual(
+                migrate.find_immich_system_folders(old_dir),
+                ["library", "thumbs", "upload"],
+            )
+
+            moved = migrate.migrate_immich_storage_folders(
+                old_dir, new_dir, puid=os.getuid(), pgid=os.getgid()
+            )
+            self.assertEqual(moved, ["library", "thumbs", "upload"])
+            self.assertTrue(migrate.has_immich_storage_markers(new_dir))
+            self.assertTrue((new_dir / "upload" / "existing.jpg").is_file())
+            self.assertFalse((old_dir / "upload").exists())
+            # Unrelated user photos in old_dir stay untouched.
+            self.assertTrue((user_album / "pic.jpg").is_file())
+
+            # Fresh target can be initialized with empty markers directly.
+            fresh_dir = root / "fresh-immich"
+            fresh_dir.mkdir()
+            self.assertFalse(migrate.has_immich_storage_markers(fresh_dir))
+            migrate.init_immich_storage_markers(fresh_dir, puid=os.getuid(), pgid=os.getgid())
+            self.assertTrue(migrate.has_immich_storage_markers(fresh_dir))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,46 +35,111 @@ class TestMediaboxHelpers(unittest.TestCase):
         self.assertIn("':'", err.getvalue())
 
     def test_prompt_media_directories_defaults_to_existing_paths(self):
-        existing = {
-            "DLDIR": "/mnt/dl",
-            "TVDIR": "/mnt/tv",
-            "MISCDIR": "/mnt/misc",
-            "MOVIEDIR": "/mnt/movies",
-            "MUSICDIR": "/mnt/music",
-            "BOOKDIR": "/mnt/books",
-            "PODCASTDIR": "/mnt/podcasts",
-            "PHOTODIR": "",
-        }
-        # Press Enter for all existing dirs except MOVIEDIR; enter new path for blank PHOTODIR.
-        inputs = iter(["", "", "", "/mnt/movies-new", "", "", "", "/mnt/photos"])
-        prompts: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            existing = {
+                "DLDIR": str(base / "dl"),
+                "TVDIR": str(base / "tv"),
+                "MISCDIR": str(base / "misc"),
+                "MOVIEDIR": str(base / "movies"),
+                "MUSICDIR": str(base / "music"),
+                "BOOKDIR": str(base / "books"),
+                "PODCASTDIR": str(base / "podcasts"),
+                "PHOTODIR": "",
+            }
+            for path_str in existing.values():
+                if path_str:
+                    Path(path_str).mkdir()
+            new_movies = str(base / "movies-new")
+            new_immich = str(base / "immich-data")
+            # Press Enter for all existing dirs except MOVIEDIR; enter a typo under an
+            # unwritable root parent for PHOTODIR first, then accept re-entry with a valid path.
+            inputs = iter(
+                ["", "", "", new_movies, "", "", "", "/nonexistent-src-typo/Immich", new_immich]
+            )
+            prompts: list[str] = []
+            err = io.StringIO()
 
-        def fake_input(prompt: str = "") -> str:
-            prompts.append(prompt)
-            return next(inputs)
+            def fake_input(prompt: str = "") -> str:
+                prompts.append(prompt)
+                return next(inputs)
 
-        with (
-            mock.patch("builtins.input", side_effect=fake_input),
-            mock.patch("sys.stdout", io.StringIO()),
-        ):
-            result = mediabox._prompt_media_directories(existing=existing)
+            with (
+                mock.patch("builtins.input", side_effect=fake_input),
+                mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True) as reenter_prompt,
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                result = mediabox._prompt_media_directories(existing=existing)
 
-        self.assertEqual(
-            result,
-            {
-                "DLDIR": "/mnt/dl",
-                "TVDIR": "/mnt/tv",
-                "MISCDIR": "/mnt/misc",
-                "MOVIEDIR": "/mnt/movies-new",
-                "MUSICDIR": "/mnt/music",
-                "BOOKDIR": "/mnt/books",
-                "PODCASTDIR": "/mnt/podcasts",
-                "PHOTODIR": "/mnt/photos",
-            },
-        )
-        self.assertIn("[/mnt/dl]", prompts[0])
-        self.assertIn("[/mnt/tv]", prompts[1])
-        self.assertNotIn("[]", prompts[7])
+            self.assertEqual(
+                result,
+                {
+                    "DLDIR": str(base / "dl"),
+                    "TVDIR": str(base / "tv"),
+                    "MISCDIR": str(base / "misc"),
+                    "MOVIEDIR": new_movies,
+                    "MUSICDIR": str(base / "music"),
+                    "BOOKDIR": str(base / "books"),
+                    "PODCASTDIR": str(base / "podcasts"),
+                    "PHOTODIR": new_immich,
+                },
+            )
+            self.assertIn(f"[{base / 'dl'}]", prompts[0])
+            self.assertIn(f"[{base / 'tv'}]", prompts[1])
+            self.assertNotIn("[]", prompts[7])
+            self.assertIn("Immich", prompts[7])
+            self.assertIn("photo", prompts[7].lower())
+            self.assertIn("data", prompts[7].lower())
+            reenter_prompt.assert_called_once()
+            self.assertIn("/nonexistent-src-typo/Immich", err.getvalue())
+
+    def test_directory_prompts_support_interactive_browse_shortcut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            movies = base / "Movies"
+            movies.mkdir()
+            immich_data = base / "Immich"
+            old_photos = base / "OldPhotos"
+            old_photos.mkdir()
+
+            existing = {
+                "DLDIR": str(movies),
+                "TVDIR": str(movies),
+                "MISCDIR": str(movies),
+                "MOVIEDIR": str(movies),
+                "MUSICDIR": str(movies),
+                "BOOKDIR": str(movies),
+                "PODCASTDIR": str(movies),
+                "PHOTODIR": "",
+            }
+            # Keep first 7 dirs via Enter; type '?' at PHOTODIR to open browser.
+            inputs = iter(["", "", "", "", "", "", "", "?"])
+            with (
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("mediabox.sys_lib.browse_directory", return_value=immich_data) as browse,
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                result = mediabox._prompt_media_directories(existing=existing)
+
+            self.assertEqual(result["PHOTODIR"], str(immich_data))
+            browse.assert_called_once_with(base, allow_new=True)
+
+            # Typing '?' at the Immich photo import prompt opens browser with allow_new=False.
+            with (
+                mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+                mock.patch("builtins.input", return_value="?"),
+                mock.patch(
+                    "mediabox.sys_lib.browse_directory", return_value=old_photos
+                ) as browse_import,
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                chosen = mediabox._prompt_immich_import_source(str(immich_data), caller_cwd=base)
+
+            self.assertEqual(chosen, old_photos.resolve())
+            browse_import.assert_called_once_with(base, allow_new=False)
 
     def test_sync_homepage_configs_catches_oserror_and_runtime_error(self):
         err = io.StringIO()
@@ -1580,6 +1645,136 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         setup_prompts = readme_text.split("### Setup prompts", 1)[1].split("### ", 1)[0]
         self.assertIn("Immich", setup_prompts)
         self.assertIn("existing admin", readme_text)
+
+    def test_upgrade_reprompts_directories_immediately_before_pia_questions(self):
+        self._seed_existing_env()
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": "", "move_completed": True}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+
+        events: list[str] = []
+        # dirs ok=False, change PIA=False, change VPN=False, Kometa tokens=False, import=False
+        answers = iter([False, False, False, False, False])
+
+        def track_yes_no(prompt: str, default: bool = False) -> bool:
+            events.append(f"yes_no:{prompt}")
+            return next(answers)
+
+        def track_prompt_dirs(existing: dict[str, str] | None = None) -> dict[str, str]:
+            events.append("prompt_media_directories")
+            updated = dict(existing or {})
+            updated["PHOTODIR"] = str(self.root / "immich-data-new")
+            return updated
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            if args[:3] == ["docker", "ps", "-a"]:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
+            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", side_effect=track_yes_no),
+            mock.patch(
+                "mediabox._prompt_media_directories", side_effect=track_prompt_dirs
+            ) as prompt_dirs,
+            mock.patch("builtins.input", return_value=""),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox.main()
+
+        self.assertEqual(rc, 0)
+        self.assertIn("PHOTO DATA (Immich):", out.getvalue())
+        prompt_dirs.assert_called_once()
+        dirs_prompt_idx = events.index("prompt_media_directories")
+        pia_prompt_idx = next(i for i, e in enumerate(events) if "PIA Credentials" in e)
+        self.assertLess(dirs_prompt_idx, pia_prompt_idx)
+
+    def test_handle_immich_photodir_change_moves_existing_or_initializes_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pg_dir = root / "immich" / "postgres"
+            pg_dir.mkdir(parents=True)
+            (pg_dir / "PG_VERSION").write_text("17\n", encoding="utf-8")
+
+            # Case 1: old PHOTODIR still has Immich folders -> moves them automatically and creates markers.
+            old_dir = root / "old-photos"
+            new_dir = root / "immich-data"
+            old_dir.mkdir()
+            new_dir.mkdir()
+            for name in ("backups", "encoded-video", "library", "profile", "thumbs", "upload"):
+                sub = old_dir / name
+                sub.mkdir()
+                (sub / ".immich").write_text("", encoding="utf-8")
+
+            with (
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                mediabox._handle_immich_photodir_change(
+                    str(old_dir),
+                    str(new_dir),
+                    postgres_dir=pg_dir,
+                    puid=os.getuid(),
+                    pgid=os.getgid(),
+                )
+            self.assertTrue(mediabox.migrate.has_immich_storage_markers(new_dir))
+            self.assertFalse((old_dir / "encoded-video").exists())
+
+            # Case 2: old Immich folders already deleted -> creates missing folders & markers automatically.
+            empty_old = root / "deleted-old"
+            empty_new = root / "empty-new"
+            empty_old.mkdir()
+            empty_new.mkdir()
+            with (
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                mediabox._handle_immich_photodir_change(
+                    str(empty_old),
+                    str(empty_new),
+                    postgres_dir=pg_dir,
+                    puid=os.getuid(),
+                    pgid=os.getgid(),
+                )
+            self.assertTrue(mediabox.migrate.has_immich_storage_markers(empty_new))
+
+            # Case 3: unchanged PHOTODIR missing markers -> never touches markers (anti-unmount guard).
+            unmounted = root / "unmounted-drive"
+            unmounted.mkdir()
+            mediabox._handle_immich_photodir_change(
+                str(unmounted),
+                str(unmounted),
+                postgres_dir=pg_dir,
+                puid=os.getuid(),
+                pgid=os.getgid(),
+            )
+            self.assertFalse(mediabox.migrate.has_immich_storage_markers(unmounted))
 
     def test_upgrade_prompts_for_missing_photodir_and_preserves_immich_env(self):
         env_path = self._seed_existing_env()

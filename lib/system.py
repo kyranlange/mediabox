@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import grp
 import ipaddress
 import json
@@ -9,6 +10,7 @@ import os
 import pwd
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TextIO
 
@@ -213,3 +215,152 @@ def get_group_gid(groupname: str) -> int | None:
         return grp.getgrnam(groupname).gr_gid
     except KeyError:
         return None
+
+
+def _nearest_existing_dir(path: Path | None) -> Path:
+    """Walk up from path until an existing directory is found, defaulting to '/'."""
+    candidate = Path("/") if path is None else path.expanduser()
+    while not candidate.is_dir() and candidate != candidate.parent:
+        candidate = candidate.parent
+    return candidate if candidate.is_dir() else Path("/")
+
+
+def complete_directory_path(text: str, state: int) -> str | None:
+    """Readline completer returning matching subdirectory paths with trailing '/'."""
+    expanded = os.path.expanduser(text)
+    if text.endswith(os.sep):
+        search_dir = Path(expanded) if expanded else Path("/")
+        prefix = ""
+        display_base = text
+    elif os.sep in text:
+        parent_str, prefix = text.rsplit(os.sep, 1)
+        search_dir = Path(os.path.expanduser(parent_str or os.sep))
+        display_base = f"{parent_str}{os.sep}"
+    else:
+        search_dir = Path(".")
+        prefix = text
+        display_base = ""
+
+    matches: list[str] = []
+    try:
+        entries = sorted(search_dir.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        entries = []
+    for entry in entries:
+        name = entry.name
+        if name.startswith(".") and not prefix.startswith("."):
+            continue
+        if not name.startswith(prefix):
+            continue
+        with contextlib.suppress(OSError):
+            if entry.is_dir():
+                matches.append(f"{display_base}{name}{os.sep}")
+    return matches[state] if state < len(matches) else None
+
+
+@contextlib.contextmanager
+def directory_tab_completion() -> Iterator[None]:
+    """Enable readline directory Tab completion for interactive TTY input prompts."""
+    if not sys.stdin.isatty():
+        yield
+        return
+    try:
+        import readline
+    except ImportError:
+        yield
+        return
+
+    prev_completer = readline.get_completer()
+    prev_delims = readline.get_completer_delims()
+    try:
+        # Keep spaces and path separators intact so paths like '/mnt/Family Photos' complete cleanly.
+        readline.set_completer_delims("\t\n")
+        readline.set_completer(complete_directory_path)
+        readline.parse_and_bind("tab: complete")
+        yield
+    finally:
+        readline.set_completer(prev_completer)
+        readline.set_completer_delims(prev_delims)
+
+
+def browse_directory(
+    start_dir: Path | None = None,
+    *,
+    allow_new: bool = True,
+    input_stream: TextIO | None = None,
+    output_stream: TextIO | None = None,
+) -> Path | None:
+    """Interactive stdlib numbered directory picker for headless terminals."""
+    inp = sys.stdin if input_stream is None else input_stream
+    out = sys.stdout if output_stream is None else output_stream
+    current = _nearest_existing_dir(start_dir).resolve()
+
+    while True:
+        subdirs: list[Path] = []
+        read_error: str | None = None
+        try:
+            for entry in sorted(current.iterdir(), key=lambda p: p.name.lower()):
+                if entry.name.startswith("."):
+                    continue
+                with contextlib.suppress(OSError):
+                    if entry.is_dir():
+                        subdirs.append(entry)
+        except OSError as exc:
+            read_error = str(exc)
+
+        out.write(f"\nBrowsing: {current}\n")
+        out.write(f"  [0] Select this directory ({current})\n")
+        if allow_new:
+            out.write("  [n] Enter a new subfolder name here\n")
+        if current != current.parent:
+            out.write(f"  [..] Parent directory ({current.parent})\n")
+        if read_error is not None:
+            out.write(f"  (cannot list subdirectories: {read_error})\n")
+        elif not subdirs:
+            out.write("  (no subdirectories)\n")
+        else:
+            for idx, sub in enumerate(subdirs, start=1):
+                out.write(f"  [{idx}] {sub.name}/\n")
+
+        actions = "number, .., n, or q to cancel" if allow_new else "number, .., or q to cancel"
+        out.write(f"Choice ({actions}): ")
+        out.flush()
+        raw = inp.readline()
+        if raw == "":
+            raise EOFError("Input closed while browsing directories.")
+        choice = raw.strip()
+        lower = choice.lower()
+
+        if lower in ("", "q", "quit"):
+            return None
+        if choice == "0":
+            return current
+        if choice == "..":
+            current = current.parent
+            continue
+        if lower == "n" and allow_new:
+            while True:
+                out.write(f"  New subfolder name inside {current} (Enter to go back): ")
+                out.flush()
+                name_raw = inp.readline()
+                if name_raw == "":
+                    raise EOFError("Input closed while entering subfolder name.")
+                name = name_raw.strip()
+                if not name:
+                    break
+                if (
+                    name in (".", "..")
+                    or "/" in name
+                    or "\\" in name
+                    or any(ord(ch) < 32 for ch in name)
+                ):
+                    out.write("  Invalid folder name; enter a single subfolder name.\n")
+                    continue
+                return current / name
+            continue
+        if choice.isascii() and choice.isdigit():
+            idx = int(choice)
+            if 1 <= idx <= len(subdirs):
+                current = subdirs[idx - 1]
+                continue
+        out.write("Invalid choice; try again.\n")

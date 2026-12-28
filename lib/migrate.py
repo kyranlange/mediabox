@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import os
@@ -22,6 +23,14 @@ LEGACY_CONTAINERS: tuple[str, ...] = (
     "homer",
     "ouroboros",
     "plex-meta-manager",
+)
+IMMICH_SYSTEM_FOLDERS: tuple[str, ...] = (
+    "backups",
+    "encoded-video",
+    "library",
+    "profile",
+    "thumbs",
+    "upload",
 )
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -471,3 +480,64 @@ def ensure_kometa_config(
         raise
 
     return True
+
+
+def has_immich_storage_markers(photo_dir: Path) -> bool:
+    """Return True when all 6 Immich system folders contain their .immich marker file."""
+    return all((photo_dir / name / ".immich").is_file() for name in IMMICH_SYSTEM_FOLDERS)
+
+
+def find_immich_system_folders(photo_dir: Path) -> list[str]:
+    """Return sorted Immich system folder names present under photo_dir."""
+    if not photo_dir.is_dir():
+        return []
+    return [name for name in IMMICH_SYSTEM_FOLDERS if (photo_dir / name).is_dir()]
+
+
+def init_immich_storage_markers(photo_dir: Path, *, puid: int, pgid: int) -> None:
+    """Create Immich's 6 system folders and .immich marker files with group-writable access."""
+    photo_dir.mkdir(parents=True, exist_ok=True)
+    ensure_dir_group_writable(photo_dir, puid, pgid)
+    for name in IMMICH_SYSTEM_FOLDERS:
+        sub = photo_dir / name
+        sub.mkdir(parents=True, exist_ok=True)
+        ensure_dir_group_writable(sub, puid, pgid)
+        marker = sub / ".immich"
+        if not marker.exists():
+            marker.touch(exist_ok=True)
+            with contextlib.suppress(PermissionError, OSError):
+                os.chown(marker, -1, pgid)
+                os.chmod(marker, 0o664)
+
+
+def migrate_immich_storage_folders(
+    old_photo_dir: Path,
+    new_photo_dir: Path,
+    *,
+    puid: int,
+    pgid: int,
+) -> list[str]:
+    """Move existing Immich system folders from old_photo_dir and create any missing markers.
+
+    Only moves Immich's 6 known system folders (leaving any unrelated user files
+    in old_photo_dir untouched), refuses to overwrite a non-empty destination
+    folder, and initializes any missing system folders and .immich marker files.
+    Returns the list of folder names moved from old_photo_dir.
+    """
+    new_photo_dir.mkdir(parents=True, exist_ok=True)
+    ensure_dir_group_writable(new_photo_dir, puid, pgid)
+    moved: list[str] = []
+
+    for name in find_immich_system_folders(old_photo_dir):
+        src = old_photo_dir / name
+        dst = new_photo_dir / name
+        if dst.exists():
+            if dst.is_dir() and not any(dst.iterdir()):
+                dst.rmdir()
+            else:
+                continue
+        shutil.move(str(src), str(dst))
+        moved.append(name)
+
+    init_immich_storage_markers(new_photo_dir, puid=puid, pgid=pgid)
+    return moved

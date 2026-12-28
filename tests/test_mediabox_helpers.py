@@ -417,6 +417,73 @@ class TestSystemHelpers(unittest.TestCase):
             sys_lib.prompt_yes_no("Change?", False, io.StringIO(""), out)
         self.assertIsNone(sys_lib.get_group_gid("mediabox-nonexistent-group-xyz"))
 
+    def test_browse_directory_navigates_creates_subfolder_and_cancels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            movies = root / "Movies"
+            pictures = root / "Pictures"
+            photos = pictures / "Photos"
+            movies.mkdir()
+            photos.mkdir(parents=True)
+            (root / ".hidden").mkdir()
+            (root / "readme.txt").write_text("hi", encoding="utf-8")
+
+            # Descend into Pictures (2), descend into Photos (1), go up (..),
+            # choose new subfolder (n), reject traversal name, enter Immich.
+            out = io.StringIO()
+            selected = sys_lib.browse_directory(
+                root,
+                allow_new=True,
+                input_stream=io.StringIO("2\n1\n..\nn\n../bad\nImmich\n"),
+                output_stream=out,
+            )
+            self.assertEqual(selected, pictures / "Immich")
+            self.assertNotIn(".hidden", out.getvalue())
+            self.assertNotIn("readme.txt", out.getvalue())
+
+            # Select existing directory directly with allow_new=False (n is rejected).
+            out2 = io.StringIO()
+            selected2 = sys_lib.browse_directory(
+                pictures,
+                allow_new=False,
+                input_stream=io.StringIO("n\n1\n0\n"),
+                output_stream=out2,
+            )
+            self.assertEqual(selected2, photos)
+
+            # Cancel with q returns None.
+            self.assertIsNone(
+                sys_lib.browse_directory(
+                    root,
+                    input_stream=io.StringIO("q\n"),
+                    output_stream=io.StringIO(),
+                )
+            )
+
+    def test_complete_directory_path_matches_directories_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Pictures").mkdir()
+            (root / "Podcasts").mkdir()
+            (root / ".hidden").mkdir()
+            (root / "PlainFile.txt").write_text("x", encoding="utf-8")
+
+            matches: list[str] = []
+            state = 0
+            while True:
+                item = sys_lib.complete_directory_path(f"{root}/P", state)
+                if item is None:
+                    break
+                matches.append(item)
+                state += 1
+            self.assertEqual(matches, [f"{root}/Pictures/", f"{root}/Podcasts/"])
+
+            # Hidden directories are only completed when the typed prefix starts with '.'.
+            self.assertEqual(
+                sys_lib.complete_directory_path(f"{root}/.", 0),
+                f"{root}/.hidden/",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
