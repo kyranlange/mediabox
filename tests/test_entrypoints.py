@@ -953,13 +953,13 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         for dropped in ("LOCALUSER=", "PWD=", "PMSTAG="):
             self.assertNotIn(dropped, env_text)
 
-        # Verify .env and its backup are both 0600 (c4)
+        # Verify .env and its backup are restricted to owner read/write (0600)
         self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
         backups = list((self.root / "historical" / "env_files").glob("*.env"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
 
-        # Verify Kometa config was created with 0640 group ownership (f4)
+        # Verify Kometa config is created group-readable (0640) for the mediabox group
         kometa_cfg = self.root / "plex-meta-manager" / "config.yml"
         self.assertTrue(kometa_cfg.is_file())
         self.assertEqual(stat.S_IMODE(kometa_cfg.stat().st_mode), 0o640)
@@ -1369,20 +1369,111 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertIn("bad/label", err.getvalue())
 
     def test_main_setup_integrates_immich_import_and_storage_label_on_upgrade(self):
-        photo_dir = self.root / "immich-managed"
-        photo_dir.mkdir()
-        source_dir = self.root / "existing-photos"
-        source_dir.mkdir()
-        env_path = self._seed_existing_env()
-        env_path.write_text(
-            env_path.read_text(encoding="utf-8").replace(
-                "PHOTODIR=/tmp/photos\n", f"PHOTODIR={photo_dir}\n"
-            ),
-            encoding="utf-8",
-        )
+        with tempfile.TemporaryDirectory() as media_tmp:
+            media_root = Path(media_tmp)
+            photo_dir = media_root / "immich-managed"
+            photo_dir.mkdir()
+            source_dir = media_root / "existing-photos"
+            source_dir.mkdir()
+            env_path = self._seed_existing_env()
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8").replace(
+                    "PHOTODIR=/tmp/photos\n", f"PHOTODIR={photo_dir}\n"
+                ),
+                encoding="utf-8",
+            )
+            (self.root / "delugevpn" / "config").mkdir(parents=True)
+            (self.root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": "", "move_completed": True}),
+                encoding="utf-8",
+            )
+            (self.root / "jackett" / "Jackett").mkdir(parents=True)
+            (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+                encoding="utf-8",
+            )
+            # Homepage Immich API key is ALREADY populated (typical existing NAS upgrade).
+            (self.root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+            mediabox.homepage_lib.fill_homepage_env_keys(
+                self.root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-set-key"}
+            )
+
+            # Upfront: first path overlaps PHOTODIR (rejected before stop), second path is valid,
+            # Enter to launch containers; post-launch: Immich email + storage label.
+            inputs = iter([str(photo_dir), str(source_dir), "", "admin@example.com", "kyran"])
+            captured_kwargs: dict[str, object] = {}
+
+            def fake_import(*args, **kwargs):
+                captured_kwargs.update(kwargs)
+                resolver = kwargs.get("resolve_storage_label")
+                self.assertIsNotNone(resolver)
+                assert callable(resolver)
+                chosen = resolver(None, True)
+                captured_kwargs["resolved_label"] = chosen
+                return chosen
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                if args[:3] == ["docker", "ps", "-a"]:
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            out = io.StringIO()
+            err = io.StringIO()
+            with (
+                mock.patch.object(mediabox, "REPO_ROOT", self.root),
+                mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                mock.patch("mediabox.os.geteuid", return_value=1000),
+                mock.patch(
+                    "mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())
+                ),
+                mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+                mock.patch(
+                    "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                    return_value=("192.168.1.50", "192.168.1.0/24"),
+                ),
+                mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                # dirs ok=True, change PIA=False, change VPN=False, Kometa tokens=False, import=True
+                mock.patch(
+                    "mediabox.sys_lib.prompt_yes_no",
+                    side_effect=[True, False, False, False, True],
+                ),
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
+                mock.patch(
+                    "mediabox.plex_lib.discover_plex_url",
+                    return_value=("http://192.168.1.50:32400", False),
+                ),
+                mock.patch(
+                    "mediabox.immich_lib.wait_for_immich_ready",
+                    return_value={"isInitialized": True},
+                ),
+                mock.patch(
+                    "mediabox.immich_lib.import_directory_via_cli",
+                    side_effect=fake_import,
+                ) as import_cli,
+                mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+                mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+                mock.patch("sys.stdout", out),
+                mock.patch("sys.stderr", err),
+            ):
+                rc = mediabox.main()
+
+            self.assertEqual(rc, 0)
+            self.assertIn("overlaps", err.getvalue().lower())
+            import_cli.assert_called_once()
+            self.assertEqual(import_cli.call_args.args[3], source_dir.resolve())
+            self.assertEqual(captured_kwargs["resolved_label"], "kyran")
+            self.assertIn(f"{photo_dir}/library/kyran/YYYY/MM/", out.getvalue())
+
+    def test_post_launch_import_edge_cases_quotes_fallback_no_dup_warning_and_propagates_sigterm(
+        self,
+    ):
         (self.root / "delugevpn" / "config").mkdir(parents=True)
         (self.root / "delugevpn" / "config" / "core.conf").write_text(
-            json.dumps({"allow_remote": True, "listen_interface": "", "move_completed": True}),
+            json.dumps({"allow_remote": True, "listen_interface": ""}),
             encoding="utf-8",
         )
         (self.root / "jackett" / "Jackett").mkdir(parents=True)
@@ -1390,79 +1481,105 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
             encoding="utf-8",
         )
-        # Homepage Immich API key is ALREADY populated (typical existing NAS upgrade).
         (self.root / "homepage").mkdir()
         mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
         mediabox.homepage_lib.fill_homepage_env_keys(
             self.root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-set-key"}
         )
 
-        # Upfront: first path overlaps PHOTODIR (rejected before stop), second path is valid,
-        # Enter to launch containers; post-launch: Immich email + storage label.
-        inputs = iter([str(photo_dir), str(source_dir), "", "admin@example.com", "kyran"])
-        captured_kwargs: dict[str, object] = {}
+        spaced_source = self.root / "Family Photos"
+        spaced_source.mkdir()
 
-        def fake_import(*args, **kwargs):
-            captured_kwargs.update(kwargs)
-            resolver = kwargs.get("resolve_storage_label")
-            self.assertIsNotNone(resolver)
-            assert callable(resolver)
-            chosen = resolver(None, True)
-            captured_kwargs["resolved_label"] = chosen
-            return chosen
-
-        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
-            if args[:3] == ["docker", "ps", "-a"]:
-                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-        out = io.StringIO()
-        err = io.StringIO()
+        os.chdir(self.root)
+        # Cancelling wait_for_immich_ready must not fall through to the timeout warning.
+        err_cancel = io.StringIO()
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
             mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
-            mock.patch("mediabox.os.geteuid", return_value=1000),
-            mock.patch("mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())),
-            mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
-            mock.patch(
-                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
-                return_value=("192.168.1.50", "192.168.1.0/24"),
-            ),
-            mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
-            # dirs ok=True, change PIA=False, change VPN=False, Kometa tokens=False, import=True
-            mock.patch(
-                "mediabox.sys_lib.prompt_yes_no",
-                side_effect=[True, False, False, False, True],
-            ),
-            mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
-            mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
+            mock.patch("mediabox._docker_service_cmd"),
             mock.patch(
                 "mediabox.plex_lib.discover_plex_url",
                 return_value=("http://192.168.1.50:32400", False),
             ),
             mock.patch(
                 "mediabox.immich_lib.wait_for_immich_ready",
-                return_value={"isInitialized": True},
+                side_effect=KeyboardInterrupt,
             ),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err_cancel),
+        ):
+            rc = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                True,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                import_source=spaced_source,
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("Skipping Immich photo import", err_cancel.getvalue())
+        self.assertNotIn("did not respond in time", err_cancel.getvalue())
+
+        # Timeout fallback must shell-quote paths with spaces without colliding outer quotes.
+        err_timeout = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch("mediabox.immich_lib.wait_for_immich_ready", return_value=None),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err_timeout),
+        ):
+            mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                True,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                import_source=spaced_source,
+                prompt_import_if_unset=False,
+            )
+        self.assertIn(f"./mediabox.sh --import-immich '{spaced_source}'", err_timeout.getvalue())
+        self.assertNotIn("'./mediabox.sh --import-immich", err_timeout.getvalue())
+
+        # SIGTERM during import raises SystemExit(143), which must propagate rather than return 0.
+        with (
+            mock.patch("builtins.input", return_value="admin@example.com"),
+            mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
             mock.patch(
                 "mediabox.immich_lib.import_directory_via_cli",
-                side_effect=fake_import,
-            ) as import_cli,
-            mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
-            mock.patch("mediabox.subprocess.run", side_effect=fake_run),
-            mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
-            mock.patch("sys.stdout", out),
-            mock.patch("sys.stderr", err),
+                side_effect=SystemExit(143),
+            ),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as exit_ctx,
         ):
-            rc = mediabox.main()
+            mediabox._prompt_immich_photo_import(
+                "192.168.1.50",
+                photo_dir=str(self.root / "immich-managed"),
+                source_path=str(spaced_source),
+                fatal_on_error=False,
+            )
+        self.assertEqual(exit_ctx.exception.code, 143)
 
-        self.assertEqual(rc, 0)
-        self.assertIn("overlaps", err.getvalue().lower())
-        import_cli.assert_called_once()
-        self.assertEqual(import_cli.call_args.args[3], source_dir.resolve())
-        self.assertEqual(captured_kwargs["resolved_label"], "kyran")
-        self.assertIn(f"{photo_dir}/library/kyran/YYYY/MM/", out.getvalue())
+    def test_readme_documents_upfront_immich_import_prompt_and_existing_admin_signin(self):
+        readme_text = (Path(__file__).resolve().parent.parent / "README.md").read_text(
+            encoding="utf-8"
+        )
+        setup_prompts = readme_text.split("### Setup prompts", 1)[1].split("### ", 1)[0]
+        self.assertIn("Immich", setup_prompts)
+        self.assertIn("existing admin", readme_text)
 
     def test_upgrade_prompts_for_missing_photodir_and_preserves_immich_env(self):
         env_path = self._seed_existing_env()

@@ -21,7 +21,8 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   PEP 257 docstring, and add short inline `#` comments on non-obvious blocks (and non-obvious
   Compose or YAML settings) noting why, dependencies, assumptions, and side-effects (for example,
   security invariants, file-permission constraints, or why a service needs `cap_add` or
-  `network_mode: host`). Never restate obvious syntax.
+  `network_mode: host`). Never restate obvious syntax, and never reference ephemeral review or
+  ticket IDs (such as `f3` or `c1`) — comments must stand alone far into the future.
 - **Do not install any executables** (binaries, CLIs, packages, or other runnable tools), and never
   download them to do so. Give the user copy-pasteable installation instructions; prefer running
   tooling inside a container. `mediabox.py` must never install or update Docker Engine or Docker
@@ -87,7 +88,8 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   `IMMICH_CONFIG_STORAGE_TEMPLATE_*` with a hardcoded `'{{y}}/{{MM}}/{{filename}}'` template
   because Compose `${...:-...}` interpolation breaks on `}`, locking those fields read-only in
   Immich's UI; `mediabox.py --import-immich` runs ephemeral `ghcr.io/immich-app/immich-cli:latest`
-  with `/import:ro` and a `chmod 600` temp `--env-file` as operator `os.getuid():os.getgid()` so
+  with `/import:ro` and a `chmod 600` temp `auth.yml` mounted via `IMMICH_CONFIG_DIR` (keeping
+  `IMMICH_API_KEY` out of Docker `Config.Env`) as operator `os.getuid():os.getgid()` so
   it can read operator-owned source archives without changing host ownership);
   `wud` mounts `./docker-compose.yml`
   at `/opt/mediabox/docker-compose.yml:rw` and writes `docker-compose.yml.back`; `plex-meta-manager/`

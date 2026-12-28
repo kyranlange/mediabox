@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import signal
 import stat
 import subprocess
 import tempfile
@@ -338,9 +339,9 @@ class TestImmichClient(unittest.TestCase):
 
             api_calls: list[tuple[str, str]] = []
             captured_args: list[str] = []
-            captured_env_text = ""
-            captured_env_mode = 0
-            captured_env_path: Path | None = None
+            captured_auth_text = ""
+            captured_auth_mode = 0
+            captured_cfg_dir: Path | None = None
 
             def api_handler(
                 method: str, path: str, body: bytes | None, headers: dict[str, str]
@@ -369,12 +370,19 @@ class TestImmichClient(unittest.TestCase):
                 raise AssertionError(f"Unexpected request {method} {path}")
 
             def fake_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
-                nonlocal captured_args, captured_env_text, captured_env_mode, captured_env_path
+                nonlocal captured_args, captured_auth_text, captured_auth_mode, captured_cfg_dir
                 captured_args = list(args)
-                env_idx = args.index("--env-file") + 1
-                captured_env_path = Path(args[env_idx])
-                captured_env_text = captured_env_path.read_text(encoding="utf-8")
-                captured_env_mode = stat.S_IMODE(captured_env_path.stat().st_mode)
+                for idx, arg in enumerate(args):
+                    if (
+                        arg == "-v"
+                        and idx + 1 < len(args)
+                        and args[idx + 1].endswith(":/tmp/immich-cfg:ro")
+                    ):
+                        captured_cfg_dir = Path(args[idx + 1].removesuffix(":/tmp/immich-cfg:ro"))
+                assert captured_cfg_dir is not None
+                auth_path = captured_cfg_dir / "auth.yml"
+                captured_auth_text = auth_path.read_text(encoding="utf-8")
+                captured_auth_mode = stat.S_IMODE(auth_path.stat().st_mode)
                 return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
             with mock.patch(
@@ -411,13 +419,14 @@ class TestImmichClient(unittest.TestCase):
             self.assertIn(f"{source.resolve()}:/import:ro", captured_args)
             self.assertIn("ghcr.io/immich-app/immich-cli:latest", captured_args)
             self.assertEqual(captured_args[-3:], ["upload", "--recursive", "/import"])
-            # Secret is passed only via chmod-600 temp env file, never on argv, and removed afterwards.
+            # Credentials are passed via a chmod-600 auth.yml mount, never on argv or in Config.Env.
+            self.assertNotIn("--env-file", captured_args)
             self.assertNotIn("temp-upload-secret", " ".join(captured_args))
-            self.assertEqual(captured_env_mode, 0o600)
-            self.assertIn("IMMICH_INSTANCE_URL=http://192.168.1.50:2283/api", captured_env_text)
-            self.assertIn("IMMICH_API_KEY=temp-upload-secret", captured_env_text)
-            assert captured_env_path is not None
-            self.assertFalse(captured_env_path.exists())
+            self.assertEqual(captured_auth_mode, 0o600)
+            self.assertIn("http://192.168.1.50:2283/api", captured_auth_text)
+            self.assertIn("temp-upload-secret", captured_auth_text)
+            assert captured_cfg_dir is not None
+            self.assertFalse(captured_cfg_dir.exists())
 
             # Failure in docker run still revokes the temporary API key and session.
             api_calls.clear()
@@ -782,6 +791,168 @@ class TestImmichClient(unittest.TestCase):
             self.assertEqual(kept_label, "existing_lbl")
             self.assertNotIn("PATCH /api/admin/users/u-9", events)
             self.assertNotIn("PUT /api/admin/users/u-9", events)
+
+    def test_validate_import_source_rejects_repo_subdirectories_and_repo_only_ancestors(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            photo_dir = root / "photos-root" / "immich"
+            photo_dir.mkdir(parents=True)
+            repo_parent = root / "opt"
+            repo_dir = repo_parent / "mediabox"
+            repo_secret_subdir = repo_dir / "gluetun"
+            repo_secret_subdir.mkdir(parents=True)
+            link_to_secret = root / "link-gluetun"
+            link_to_secret.symlink_to(repo_secret_subdir)
+
+            for bad_src in (repo_dir, repo_secret_subdir, link_to_secret, repo_parent):
+                with self.assertRaises(ValueError) as ctx:
+                    immich_lib.validate_import_source(bad_src, photo_dir, repo_root=repo_dir)
+                self.assertIn("Mediabox repository", str(ctx.exception))
+
+    def test_import_cli_uses_mounted_auth_yml_shields_signals_and_propagates_sigterm(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "old-photos"
+            source.mkdir()
+            photo_dir = root / "immich-data"
+            photo_dir.mkdir()
+
+            api_calls: list[tuple[str, str]] = []
+            captured_args: list[str] = []
+            captured_cfg_dir: Path | None = None
+            captured_cfg_dir_mode = 0
+            captured_auth_mode = 0
+            captured_auth_text = ""
+
+            def api_handler(
+                method: str, path: str, _body: bytes | None, _headers: dict[str, str]
+            ) -> _FakeResponse:
+                api_calls.append((method, path))
+                if path == "/api/auth/login":
+                    return _FakeResponse(201, json.dumps({"accessToken": "tok-c1"}))
+                if path == "/api/api-keys":
+                    return _FakeResponse(
+                        201,
+                        json.dumps({"secret": "secret-not-in-env", "apiKey": {"id": "k-c1"}}),
+                    )
+                if path == "/api/api-keys/k-c1" and method == "DELETE":
+                    return _FakeResponse(204, "")
+                if path == "/api/auth/logout":
+                    return _FakeResponse(200, json.dumps({"successful": True}))
+                raise AssertionError(f"Unexpected {method} {path}")
+
+            def inspect_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+                nonlocal captured_args, captured_cfg_dir, captured_cfg_dir_mode
+                nonlocal captured_auth_mode, captured_auth_text
+                captured_args = list(args)
+                for idx, arg in enumerate(args):
+                    if (
+                        arg == "-v"
+                        and idx + 1 < len(args)
+                        and args[idx + 1].endswith(":/tmp/immich-cfg:ro")
+                    ):
+                        captured_cfg_dir = Path(args[idx + 1].removesuffix(":/tmp/immich-cfg:ro"))
+                if captured_cfg_dir is not None:
+                    captured_cfg_dir_mode = stat.S_IMODE(captured_cfg_dir.stat().st_mode)
+                    auth_file = captured_cfg_dir / "auth.yml"
+                    captured_auth_mode = stat.S_IMODE(auth_file.stat().st_mode)
+                    captured_auth_text = auth_file.read_text(encoding="utf-8")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            # Credentials are passed via a chmod-600 auth.yml mount (IMMICH_CONFIG_DIR), never
+            # via --env-file, so IMMICH_API_KEY stays out of Docker Config.Env.
+            with mock.patch(
+                "lib.immich.http.client.HTTPConnection",
+                side_effect=lambda host, port, timeout: _FakeConnection(
+                    api_handler, host, port, timeout
+                ),
+            ):
+                immich_lib.import_directory_via_cli(
+                    "http://192.168.1.50:2283",
+                    "admin@example.com",
+                    "pw",
+                    source,
+                    uid=1000,
+                    gid=1000,
+                    photo_dir=photo_dir,
+                    runner=inspect_runner,
+                )
+
+            self.assertNotIn("--env-file", captured_args)
+            self.assertIn("IMMICH_CONFIG_DIR=/tmp/immich-cfg", captured_args)
+            self.assertIsNotNone(captured_cfg_dir)
+            assert captured_cfg_dir is not None
+            self.assertEqual(captured_cfg_dir_mode, 0o700)
+            self.assertEqual(captured_auth_mode, 0o600)
+            self.assertIn("instanceUrl:", captured_auth_text)
+            self.assertIn("http://192.168.1.50:2283/api", captured_auth_text)
+            self.assertIn("apiKey:", captured_auth_text)
+            self.assertIn("secret-not-in-env", captured_auth_text)
+            self.assertFalse(captured_cfg_dir.exists())
+
+            # SIGTERM raises SystemExit(128 + SIGTERM) so callers cannot swallow it as OSError;
+            # cleanup shields signals, removes temp auth.yml before docker rm -f, and still
+            # revokes the temporary key and session if docker rm -f is interrupted.
+            api_calls.clear()
+            cfg_removed_before_rm = False
+            sigterm_ignored_during_rm = False
+            rm_cfg_dir: Path | None = None
+
+            def sigterm_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+                nonlocal cfg_removed_before_rm, sigterm_ignored_during_rm, rm_cfg_dir
+                if args[:2] == ["docker", "run"]:
+                    for idx, arg in enumerate(args):
+                        if (
+                            arg == "-v"
+                            and idx + 1 < len(args)
+                            and args[idx + 1].endswith(":/tmp/immich-cfg:ro")
+                        ):
+                            rm_cfg_dir = Path(args[idx + 1].removesuffix(":/tmp/immich-cfg:ro"))
+                    os.kill(os.getpid(), signal.SIGTERM)
+                if args[:3] == ["docker", "rm", "-f"]:
+                    sigterm_ignored_during_rm = signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+                    cfg_removed_before_rm = rm_cfg_dir is not None and not rm_cfg_dir.exists()
+                    raise KeyboardInterrupt("second Ctrl-C during docker rm -f")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            prev_sigterm = signal.getsignal(signal.SIGTERM)
+            with (
+                mock.patch(
+                    "lib.immich.http.client.HTTPConnection",
+                    side_effect=lambda host, port, timeout: _FakeConnection(
+                        api_handler, host, port, timeout
+                    ),
+                ),
+                self.assertRaises(SystemExit) as exit_ctx,
+            ):
+                immich_lib.import_directory_via_cli(
+                    "http://192.168.1.50:2283",
+                    "admin@example.com",
+                    "pw",
+                    source,
+                    uid=1000,
+                    gid=1000,
+                    photo_dir=photo_dir,
+                    runner=sigterm_runner,
+                )
+
+            self.assertEqual(exit_ctx.exception.code, 128 + signal.SIGTERM)
+            self.assertTrue(sigterm_ignored_during_rm)
+            self.assertTrue(cfg_removed_before_rm)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), prev_sigterm)
+            self.assertEqual(
+                api_calls,
+                [
+                    ("POST", "/api/auth/login"),
+                    ("POST", "/api/api-keys"),
+                    ("DELETE", "/api/api-keys/k-c1"),
+                    ("POST", "/api/auth/logout"),
+                ],
+            )
 
 
 if __name__ == "__main__":

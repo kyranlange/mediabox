@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import getpass
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -968,26 +969,27 @@ def _configure_post_launch(
                 cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
             except (KeyboardInterrupt, EOFError):
                 print("\nSkipping Immich photo import.", file=sys.stderr)
-                cfg = None
             except ValueError as exc:
                 print(
                     f"Warning: invalid Immich URL ({exc}); skipping photo import.", file=sys.stderr
                 )
-                cfg = None
-            if cfg is None:
-                print(
-                    "Warning: Immich did not respond in time; run "
-                    f"'./mediabox.sh --import-immich {import_source}' once Immich is up.",
-                    file=sys.stderr,
-                )
-            elif not cfg.get("isInitialized"):
-                print(
-                    f"Warning: Immich has no administrator account yet; create one at {base_url} "
-                    f"then run './mediabox.sh --import-immich {import_source}'.",
-                    file=sys.stderr,
-                )
             else:
-                can_import = True
+                quoted_src = shlex.quote(str(import_source))
+                if cfg is None:
+                    print(
+                        "Warning: Immich did not respond in time; run once Immich is up:\n"
+                        f"  ./mediabox.sh --import-immich {quoted_src}",
+                        file=sys.stderr,
+                    )
+                elif not cfg.get("isInitialized"):
+                    print(
+                        f"Warning: Immich has no administrator account yet; create one at "
+                        f"{base_url} then run:\n"
+                        f"  ./mediabox.sh --import-immich {quoted_src}",
+                        file=sys.stderr,
+                    )
+                else:
+                    can_import = True
         if can_import:
             _prompt_immich_photo_import(
                 locip,

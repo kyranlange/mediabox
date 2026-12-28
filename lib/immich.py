@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,6 +26,7 @@ HOMEPAGE_API_KEY_PERMISSIONS: tuple[str, ...] = ("server.statistics",)
 IMPORT_API_KEY_NAME = "Mediabox One-Time Import"
 DEFAULT_IMMICH_CLI_VERSION = "latest"
 IMMICH_CLI_IMAGE_PREFIX = "ghcr.io/immich-app/immich-cli"
+DOCKER_RM_TIMEOUT = 15.0
 _STORAGE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -378,7 +380,11 @@ def validate_import_source(
             )
     if repo_root is not None:
         resolved_repo = repo_root.resolve()
-        if resolved_src == resolved_repo or resolved_repo.is_relative_to(resolved_src):
+        if (
+            resolved_src == resolved_repo
+            or resolved_src.is_relative_to(resolved_repo)
+            or resolved_repo.is_relative_to(resolved_src)
+        ):
             raise ValueError(
                 f"Refusing to mount Mediabox repository '{resolved_repo}' (which contains "
                 "secret .env files) into immich-cli."
@@ -408,10 +414,11 @@ def import_directory_via_cli(
     Optionally inspects /api/users/me and sets the user's storageLabel before
     uploading (never overwriting an existing label). Mounts source_dir read-only
     inside a named ephemeral non-root immich-cli container, passes a temporary
-    API key via a chmod-600 env file (never on argv), traps SIGTERM/SIGHUP so
-    finally executes on disconnect, and cleans up the container, env file,
-    temporary API key, and login session in finally. Returns the active storage
-    label (if known).
+    API key via a read-only chmod-600 auth.yml mount (never on argv or in
+    Docker Config.Env), traps SIGTERM/SIGHUP so finally executes on disconnect
+    while shielding signals during cleanup, and removes the temp config,
+    interrupted container, temporary API key, and login session in finally.
+    Returns the active storage label (if known).
     """
     _parse_base_url(base_url)
     if not email.strip() or not password:
@@ -445,18 +452,20 @@ def import_directory_via_cli(
     warn = sys.stderr if warning_stream is None else warning_stream
     run = _default_cli_runner if runner is None else runner
     key_id: str | None = None
-    tmp_env_path: Path | None = None
+    tmp_cfg_dir: Path | None = None
     container_name = f"mediabox-immich-cli-{secrets.token_hex(6)}"
     container_started = False
     container_finished = False
     active_label: str | None = None
 
-    # Trap SIGTERM/SIGHUP on the main thread so SSH disconnects still run finally cleanup.
+    # Trap SIGTERM/SIGHUP on the main thread using SystemExit (a BaseException, not
+    # OSError) so SSH disconnects run finally cleanup and propagate non-zero exit.
+    is_main_thread = threading.current_thread() is threading.main_thread()
     prev_handlers: dict[int, Any] = {}
-    if threading.current_thread() is threading.main_thread():
+    if is_main_thread:
 
         def _handle_term(signum: int, _frame: Any) -> None:
-            raise InterruptedError(f"Interrupted by signal {signum}")
+            raise SystemExit(128 + signum)
 
         for sig_name in ("SIGTERM", "SIGHUP"):
             sig = getattr(signal, sig_name, None)
@@ -506,14 +515,19 @@ def import_directory_via_cli(
         ):
             raise RuntimeError("Immich returned an invalid upload API key response.")
 
-        fd, tmp_name = tempfile.mkstemp(prefix="mediabox-immich-cli.")
-        tmp_env_path = Path(tmp_name)
+        # Mount a 0700 temp dir containing 0600 auth.yml via IMMICH_CONFIG_DIR instead of
+        # --env-file so IMMICH_API_KEY never enters Docker Config.Env (readable via dockerproxy).
+        tmp_cfg_dir = Path(tempfile.mkdtemp(prefix="mediabox-immich-cfg."))
+        os.chmod(tmp_cfg_dir, 0o700)
+        auth_path = tmp_cfg_dir / "auth.yml"
+        fd = os.open(auth_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 fd = -1
-                handle.write(f"IMMICH_INSTANCE_URL={base_url.rstrip('/')}/api\n")
-                handle.write(f"IMMICH_API_KEY={secret.strip()}\n")
-            os.chmod(tmp_env_path, 0o600)
+                instance_url = f"{base_url.rstrip('/')}/api"
+                handle.write(f"instanceUrl: {json.dumps(instance_url)}\n")
+                handle.write(f"apiKey: {json.dumps(secret.strip())}\n")
+            os.chmod(auth_path, 0o600)
         except Exception:
             if fd != -1:
                 os.close(fd)
@@ -531,8 +545,10 @@ def import_directory_via_cli(
             "no-new-privileges:true",
             "-e",
             "HOME=/tmp",
-            "--env-file",
-            str(tmp_env_path),
+            "-e",
+            "IMMICH_CONFIG_DIR=/tmp/immich-cfg",
+            "-v",
+            f"{tmp_cfg_dir}:/tmp/immich-cfg:ro",
             "-v",
             f"{resolved_src}:/import:ro",
             f"{IMMICH_CLI_IMAGE_PREFIX}:{tag}",
@@ -547,49 +563,69 @@ def import_directory_via_cli(
             raise RuntimeError(f"Immich CLI upload exited with status {proc.returncode}.")
         return active_label
     finally:
-        for sig, handler in prev_handlers.items():
-            with contextlib.suppress(ValueError, OSError):
-                signal.signal(sig, handler)
-        if container_started and not container_finished:
-            with contextlib.suppress(OSError, RuntimeError):
-                run(["docker", "rm", "-f", container_name])
-        if tmp_env_path is not None:
-            tmp_env_path.unlink(missing_ok=True)
-        if key_id is not None:
+        # Shield termination signals until cleanup finishes so a second Ctrl-C or
+        # SIGTERM cannot leak the temp auth file, temporary API key, or login session.
+        if is_main_thread:
+            for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+                sig = getattr(signal, sig_name, None)
+                if sig is not None:
+                    if sig not in prev_handlers:
+                        prev_handlers[sig] = signal.getsignal(sig)
+                    with contextlib.suppress(ValueError, OSError):
+                        signal.signal(sig, signal.SIG_IGN)
+        try:
+            if tmp_cfg_dir is not None:
+                with contextlib.suppress(OSError):
+                    (tmp_cfg_dir / "auth.yml").unlink(missing_ok=True)
+                shutil.rmtree(tmp_cfg_dir, ignore_errors=True)
+            if container_started and not container_finished:
+                rm_cmd = ["docker", "rm", "-f", container_name]
+                with contextlib.suppress(
+                    OSError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt
+                ):
+                    if runner is None:
+                        subprocess.run(rm_cmd, text=True, check=False, timeout=DOCKER_RM_TIMEOUT)
+                    else:
+                        run(rm_cmd)
+            if key_id is not None:
+                try:
+                    del_status, _del_data = _json_request(
+                        base_url,
+                        "DELETE",
+                        f"/api/api-keys/{quote(key_id, safe='')}",
+                        bearer_token=access_token,
+                        timeout=request_timeout,
+                    )
+                    if not 200 <= del_status < 300:
+                        warn.write(
+                            f"Warning: could not delete temporary Immich import API key "
+                            f"(HTTP {del_status}); revoke '{IMPORT_API_KEY_NAME}' under "
+                            "Immich Account Settings -> API Keys.\n"
+                        )
+                except (OSError, RuntimeError) as exc:
+                    warn.write(
+                        f"Warning: could not delete temporary Immich import API key ({exc}); "
+                        f"revoke '{IMPORT_API_KEY_NAME}' under Immich Account Settings -> API Keys.\n"
+                    )
             try:
-                del_status, _del_data = _json_request(
+                logout_status, _logout_data = _json_request(
                     base_url,
-                    "DELETE",
-                    f"/api/api-keys/{quote(key_id, safe='')}",
+                    "POST",
+                    "/api/auth/logout",
                     bearer_token=access_token,
                     timeout=request_timeout,
                 )
-                if not 200 <= del_status < 300:
+                if not 200 <= logout_status < 300:
                     warn.write(
-                        f"Warning: could not delete temporary Immich import API key "
-                        f"(HTTP {del_status}); revoke '{IMPORT_API_KEY_NAME}' under "
-                        "Immich Account Settings -> API Keys.\n"
+                        f"Warning: Immich temporary session logout returned HTTP {logout_status}; "
+                        "revoke active sessions under Immich Account Settings.\n"
                     )
             except (OSError, RuntimeError) as exc:
                 warn.write(
-                    f"Warning: could not delete temporary Immich import API key ({exc}); "
-                    f"revoke '{IMPORT_API_KEY_NAME}' under Immich Account Settings -> API Keys.\n"
-                )
-        try:
-            logout_status, _logout_data = _json_request(
-                base_url,
-                "POST",
-                "/api/auth/logout",
-                bearer_token=access_token,
-                timeout=request_timeout,
-            )
-            if not 200 <= logout_status < 300:
-                warn.write(
-                    f"Warning: Immich temporary session logout returned HTTP {logout_status}; "
+                    f"Warning: Immich temporary session logout failed ({exc}); "
                     "revoke active sessions under Immich Account Settings.\n"
                 )
-        except (OSError, RuntimeError) as exc:
-            warn.write(
-                f"Warning: Immich temporary session logout failed ({exc}); "
-                "revoke active sessions under Immich Account Settings.\n"
-            )
+        finally:
+            for sig, handler in prev_handlers.items():
+                with contextlib.suppress(ValueError, OSError):
+                    signal.signal(sig, handler)

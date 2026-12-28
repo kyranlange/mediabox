@@ -101,7 +101,9 @@ On first setup, `mediabox.py` prompts for:
 
 5.  Optional Kometa API tokens (press Enter to skip and configure later via Kometa Quickstart).
 
-6.  A PIA region that supports port forwarding (for Gluetun).
+6.  Whether to import an existing photo directory into Immich after startup (validated upfront so the source does not overlap `PHOTODIR` or the Mediabox repository).
+
+7.  A PIA region that supports port forwarding (for Gluetun).
 
 Upon completion, `mediabox.py` launches the Mediabox containers.
 
@@ -161,7 +163,7 @@ Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application da
 
 Immich is available at `http://<IP_ADDRESS>:2283` and stores managed media in `${PHOTODIR}` and PostgreSQL/cache data locally under `immich/` (generated database credentials are in `immich/.env`, mode `600`). Keep `${PHOTODIR}` separate from any pre-existing photo archive — Immich only tracks files uploaded through Immich (web UI, mobile app, or CLI). When the operator belongs to group `mediabox`, `mediabox.py` applies group-writable (`2775`) permissions to `${PHOTODIR}`, `immich/cache`, and `immich/model-cache` automatically.
 
-- **Admin & Homepage widget**: On post-launch, when `HOMEPAGE_VAR_IMMICH_API_KEY` is blank, `mediabox.py` optionally prompts to create the initial Immich administrator (including an optional readable **Storage Label** for `library/<label>/YYYY/MM`), mints a `server.statistics`-only API key into `homepage/.env`, revokes the temporary session, and recreates Homepage without storing the admin password. You can also create a key manually under **Account Settings → API Keys**.
+- **Admin & Homepage widget**: On post-launch, when `HOMEPAGE_VAR_IMMICH_API_KEY` is blank, `mediabox.py` optionally prompts to create the initial Immich administrator (including an optional readable **Storage Label** for `library/<label>/YYYY/MM`) or sign in as an existing admin, mints a `server.statistics`-only API key into `homepage/.env`, revokes the temporary session, and recreates Homepage without storing the admin password. You can also create a key manually under **Account Settings → API Keys**.
 - **Storage layout & importing existing photos**: Immich's storage template is enabled via `IMMICH_CONFIG_STORAGE_TEMPLATE_*` (`{{y}}/{{MM}}/{{filename}}`), organizing new uploads under `${PHOTODIR}/library/<storage_label>/YYYY/MM/<filename>`. Those two fields are locked read-only in Immich's UI: set `IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=false` in `.env` to disable, customize the template via `docker-compose.override.yml`, or run Immich's **Storage Template Migration** job to move any pre-existing uploads out of `${PHOTODIR}/upload/`. During `./mediabox.sh` setup (before stopping containers), `mediabox.py` asks whether to import an existing photo directory into Immich after startup (validating upfront that the source does not overlap `PHOTODIR` or the Mediabox repo). Before uploading read-only via ephemeral `ghcr.io/immich-app/immich-cli:latest`, `mediabox.py` checks your Immich account and offers to set a **Storage Label** if none is configured (never overwriting an existing label), then revokes the temporary upload API key afterwards. You can also run the same import anytime without stopping containers:
 
   ```bash
