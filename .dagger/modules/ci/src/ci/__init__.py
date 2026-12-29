@@ -142,6 +142,7 @@ class Ci:
                     (
                         "import glob, yaml\n"
                         "files = ['docker-compose.yml', 'docker-compose.vaapi.yml', "
+                        "'docker-compose.immich-external.yml', "
                         "*glob.glob('prep/*.yaml'), "
                         "*glob.glob('plex-meta-manager/*.yml'), "
                         "'plex-meta-manager/config.yml.template']\n"
@@ -183,6 +184,7 @@ class Ci:
                         "BOOKDIR=/tmp/books\n"
                         "PODCASTDIR=/tmp/podcasts\n"
                         "PHOTODIR=/tmp/photos\n"
+                        "IMMICH_EXTERNAL_PHOTODIR=/tmp/external-photos\n"
                         "PIAUNAME=p0000000\n"
                         "PIAPASS=placeholder\n"
                         "CIDR_ADDRESS=192.168.1.0/24\n"
@@ -193,6 +195,7 @@ class Ci:
                         "EOF\n"
                         "docker compose --env-file /tmp/mediabox.env config -q && "
                         "docker compose -f docker-compose.yml -f docker-compose.vaapi.yml "
+                        "-f docker-compose.immich-external.yml "
                         "--env-file /tmp/mediabox.env config -q && "
                         "sed -e 's/^RENDERGRP=.*/RENDERGRP=/' -e 's/^VIDEOGRP=.*/VIDEOGRP=/' "
                         "/tmp/mediabox.env > /tmp/mediabox-no-gpu.env && "

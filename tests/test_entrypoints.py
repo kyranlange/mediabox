@@ -53,9 +53,10 @@ class TestMediaboxHelpers(unittest.TestCase):
             new_movies = str(base / "movies-new")
             new_immich = str(base / "immich-data")
             # Press Enter for all existing dirs except MOVIEDIR; enter a typo under an
-            # unwritable root parent for PHOTODIR first, then accept re-entry with a valid path.
+            # unwritable root parent for PHOTODIR first, then accept re-entry with a valid path,
+            # and press Enter to skip optional IMMICH_EXTERNAL_PHOTODIR.
             inputs = iter(
-                ["", "", "", new_movies, "", "", "", "/nonexistent-src-typo/Immich", new_immich]
+                ["", "", "", new_movies, "", "", "", "/nonexistent-src-typo/Immich", new_immich, ""]
             )
             prompts: list[str] = []
             err = io.StringIO()
@@ -83,6 +84,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                     "BOOKDIR": str(base / "books"),
                     "PODCASTDIR": str(base / "podcasts"),
                     "PHOTODIR": new_immich,
+                    "IMMICH_EXTERNAL_PHOTODIR": "",
                 },
             )
             self.assertIn(f"[{base / 'dl'}]", prompts[0])
@@ -150,8 +152,8 @@ class TestMediaboxHelpers(unittest.TestCase):
                 "PODCASTDIR": str(movies),
                 "PHOTODIR": "",
             }
-            # Keep first 7 dirs via Enter; type '?' at PHOTODIR to open browser.
-            inputs = iter(["", "", "", "", "", "", "", "?"])
+            # Keep first 7 dirs via Enter; type '?' at PHOTODIR to open browser; skip external dir.
+            inputs = iter(["", "", "", "", "", "", "", "?", ""])
             with (
                 mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
                 mock.patch("mediabox.sys_lib.browse_directory", return_value=immich_data) as browse,
@@ -492,6 +494,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                 "admin@example.com",
                 "immich-pw-123",
                 storage_label=None,
+                replace_storage_label=True,
             )
             hp_text = (root / "homepage" / ".env").read_text(encoding="utf-8")
             self.assertIn("HOMEPAGE_VAR_IMMICH_API_KEY=immich-hp-secret-key", hp_text)
@@ -582,6 +585,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                 uid=os.getuid(),
                 gid=os.getgid(),
                 photo_dir=root / "immich-managed",
+                external_photo_dir=None,
                 repo_root=root,
                 cli_version="latest",
                 resolve_storage_label=mock.ANY,
@@ -1078,8 +1082,11 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Inputs: PIA username, Plex claim token, 8 empty media dirs, Deluge user, Enter to launch
-        inputs = iter(["p1234567", "claim-abc123", "", "", "", "", "", "", "", "", "mediabox", ""])
+        # Inputs: PIA username, Plex claim token, 9 empty media dirs (incl. external photo dir),
+        # Deluge user, Enter to launch
+        inputs = iter(
+            ["p1234567", "claim-abc123", "", "", "", "", "", "", "", "", "", "mediabox", ""]
+        )
         passwords = iter(["piapass", "delugepass"])
 
         def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
@@ -1363,6 +1370,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             uid=os.getuid(),
             gid=os.getgid(),
             photo_dir=Path("/tmp/photos"),
+            external_photo_dir=None,
             repo_root=self.root,
             cli_version="latest",
             resolve_storage_label=mock.ANY,
@@ -1467,6 +1475,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             "admin@example.com",
             "immich-pw-123",
             storage_label="kyran",
+            replace_storage_label=True,
         )
         self.assertIn("bad/label", err.getvalue())
 
@@ -2063,6 +2072,432 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertIn(str(self.root / "photos"), output)
         self.assertIn("immich/cache", output)
         self.assertIn("immich/model-cache", output)
+
+    def test_docker_compose_immich_external_overlay_mounts_rw(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        base_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        immich_server_block = base_text.split("    immich-server:\n", 1)[1].split(
+            "    # ----------------------------------------\n    # JACKETT", 1
+        )[0]
+        self.assertNotIn("/external-photos", immich_server_block)
+
+        ext_path = repo_root / "docker-compose.immich-external.yml"
+        self.assertTrue(ext_path.is_file(), "docker-compose.immich-external.yml missing")
+        ext_text = ext_path.read_text(encoding="utf-8")
+        self.assertIn("${IMMICH_EXTERNAL_PHOTODIR}:/external-photos:rw", ext_text)
+
+    def test_resolve_compose_file_manages_immich_external_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            render_dri = root / "dri-render"
+            render_dri.mkdir()
+            (render_dri / "renderD128").write_text("", encoding="utf-8")
+            missing_dri = root / "no-dri"
+            override_missing = root / "no-override.yml"
+            override_present = root / "docker-compose.override.yml"
+            override_present.write_text("services: {}\n", encoding="utf-8")
+
+            # Headless host with external photo dir enables only immich-external overlay.
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    None,
+                    None,
+                    external_photo_dir="/mnt/ext-photos",
+                    dri_path=missing_dri,
+                    override_path=override_missing,
+                ),
+                "docker-compose.yml:docker-compose.immich-external.yml",
+            )
+            # GPU host with external photo dir and override.yml keeps override last.
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    external_photo_dir="/mnt/ext-photos",
+                    dri_path=render_dri,
+                    override_path=override_present,
+                ),
+                "docker-compose.yml:docker-compose.vaapi.yml:"
+                "docker-compose.immich-external.yml:docker-compose.override.yml",
+            )
+            # Adding external photo dir to an existing COMPOSE_FILE inserts before override.yml.
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    existing_compose_file="docker-compose.yml:docker-compose.override.yml",
+                    external_photo_dir="/mnt/ext-photos",
+                    dri_path=render_dri,
+                    override_path=override_present,
+                ),
+                "docker-compose.yml:docker-compose.immich-external.yml:docker-compose.override.yml",
+            )
+            # Clearing external photo dir strips docker-compose.immich-external.yml cleanly.
+            self.assertIsNone(
+                mediabox._resolve_compose_file(
+                    None,
+                    None,
+                    existing_compose_file="docker-compose.yml:docker-compose.immich-external.yml",
+                    external_photo_dir="",
+                    dri_path=missing_dri,
+                    override_path=override_missing,
+                )
+            )
+            # Clearing external photo dir on GPU host preserves VAAPI overlay.
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    existing_compose_file=(
+                        "docker-compose.yml:docker-compose.vaapi.yml:"
+                        "docker-compose.immich-external.yml"
+                    ),
+                    external_photo_dir="",
+                    dri_path=render_dri,
+                    override_path=override_missing,
+                ),
+                "docker-compose.yml:docker-compose.vaapi.yml",
+            )
+
+    def test_prompt_media_directories_handles_external_photo_dir_validation_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            photo_dir = base / "immich-data"
+            photo_dir.mkdir()
+            ext_dir = base / "archive"
+            ext_dir.mkdir()
+            link_dir = base / "link-archive"
+            link_dir.symlink_to(ext_dir)
+            existing = {
+                "DLDIR": str(base),
+                "TVDIR": str(base),
+                "MISCDIR": str(base),
+                "MOVIEDIR": str(base),
+                "MUSICDIR": str(base),
+                "BOOKDIR": str(base),
+                "PODCASTDIR": str(base),
+                "PHOTODIR": str(photo_dir),
+                "IMMICH_EXTERNAL_PHOTODIR": "",
+            }
+            # Keep first 8 dirs; reject overlap with PHOTODIR, symlink, nonexistent, then accept ext_dir.
+            inputs = iter(
+                [
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    str(photo_dir),
+                    str(link_dir),
+                    str(base / "missing"),
+                    str(ext_dir),
+                ]
+            )
+            err = io.StringIO()
+            with (
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                result = mediabox._prompt_media_directories(existing=existing)
+            self.assertEqual(result["IMMICH_EXTERNAL_PHOTODIR"], str(ext_dir.resolve()))
+            self.assertIn("overlaps", err.getvalue().lower())
+            self.assertIn("symlink", err.getvalue().lower())
+
+            # Typing 'none' clears a previously configured IMMICH_EXTERNAL_PHOTODIR.
+            existing["IMMICH_EXTERNAL_PHOTODIR"] = str(ext_dir)
+            clear_inputs = iter(["", "", "", "", "", "", "", "", "none"])
+            with (
+                mock.patch("builtins.input", side_effect=lambda _p="": next(clear_inputs)),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                cleared = mediabox._prompt_media_directories(existing=existing)
+            self.assertEqual(cleared["IMMICH_EXTERNAL_PHOTODIR"], "")
+
+    def test_warn_container_permissions_checks_external_photo_dir(self):
+        err = io.StringIO()
+        (self.root / "photos").mkdir()
+        ext_dir = self.root / "external-photos"
+        ext_dir.mkdir()
+        (self.root / "immich" / "cache").mkdir(parents=True)
+        (self.root / "immich" / "model-cache").mkdir(parents=True)
+        os.chdir(self.root)
+        with (
+            mock.patch("mediabox.migrate.check_dir_writable_by_ids", return_value=False),
+            mock.patch("sys.stderr", err),
+        ):
+            mediabox._warn_container_permissions(
+                112,
+                113,
+                "/tmp/books",
+                str(self.root / "photos"),
+                external_photo_dir=str(ext_dir),
+            )
+        output = err.getvalue()
+        self.assertIn(str(ext_dir), output)
+        self.assertIn("external", output.lower())
+
+    def test_main_setup_configures_external_photo_library_and_registers_via_api(self):
+        with tempfile.TemporaryDirectory() as media_tmp:
+            media_root = Path(media_tmp)
+            photo_dir = media_root / "immich-managed"
+            photo_dir.mkdir()
+            ext_dir = media_root / "existing-archive"
+            ext_dir.mkdir()
+
+            env_path = self._seed_existing_env()
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8").replace(
+                    "PHOTODIR=/tmp/photos\n", f"PHOTODIR={photo_dir}\n"
+                ),
+                encoding="utf-8",
+            )
+            (self.root / "delugevpn" / "config").mkdir(parents=True)
+            (self.root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": "", "move_completed": True}),
+                encoding="utf-8",
+            )
+            (self.root / "jackett" / "Jackett").mkdir(parents=True)
+            (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+                encoding="utf-8",
+            )
+            (self.root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+            mediabox.homepage_lib.fill_homepage_env_keys(
+                self.root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-set-key"}
+            )
+
+            # Change dirs -> keep first 8 via Enter, set ext_dir for 9th; Enter to launch;
+            # post-launch: enter Immich admin email to register newly added external library.
+            inputs = iter(["", "", "", "", "", "", "", "", str(ext_dir), "", "admin@example.com"])
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                if args[:3] == ["docker", "ps", "-a"]:
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            out = io.StringIO()
+            with (
+                mock.patch.object(mediabox, "REPO_ROOT", self.root),
+                mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                mock.patch("mediabox.os.geteuid", return_value=1000),
+                mock.patch(
+                    "mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())
+                ),
+                mock.patch("mediabox.sys_lib.get_group_gid", return_value=None),
+                mock.patch(
+                    "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                    return_value=("192.168.1.50", "192.168.1.0/24"),
+                ),
+                mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                # dirs ok=False, change PIA=False, change VPN=False, Kometa=False,
+                # import=False, register external library=True
+                mock.patch(
+                    "mediabox.sys_lib.prompt_yes_no",
+                    side_effect=[False, False, False, False, False, True],
+                ),
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
+                mock.patch(
+                    "mediabox.plex_lib.discover_plex_url",
+                    return_value=("http://192.168.1.50:32400", False),
+                ),
+                mock.patch(
+                    "mediabox.immich_lib.wait_for_immich_ready",
+                    return_value={"isInitialized": True},
+                ),
+                mock.patch(
+                    "mediabox.immich_lib.ensure_external_library",
+                    return_value=("lib-99", True),
+                ) as ensure_ext,
+                mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+                mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+                mock.patch("sys.stdout", out),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                rc = mediabox.main()
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                mediabox.env_lib.read_env_var(env_path, "IMMICH_EXTERNAL_PHOTODIR"),
+                str(ext_dir.resolve()),
+            )
+            self.assertEqual(
+                mediabox.env_lib.read_env_var(env_path, "COMPOSE_FILE"),
+                "docker-compose.yml:docker-compose.immich-external.yml",
+            )
+            ensure_ext.assert_called_once_with(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "admin-pw",
+            )
+
+    def test_upgrade_aborts_before_stop_when_external_photo_dir_overlaps_photodir(self):
+        with tempfile.TemporaryDirectory() as media_tmp:
+            media_root = Path(media_tmp)
+            photo_dir = media_root / "immich-managed"
+            photo_dir.mkdir()
+            env_path = self._seed_existing_env()
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8").replace(
+                    "PHOTODIR=/tmp/photos\n",
+                    f"PHOTODIR={photo_dir}\nIMMICH_EXTERNAL_PHOTODIR={photo_dir}\n",
+                ),
+                encoding="utf-8",
+            )
+            docker_calls: list[list[str]] = []
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                docker_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with (
+                mock.patch.object(mediabox, "REPO_ROOT", self.root),
+                mock.patch("mediabox.os.geteuid", return_value=1000),
+                mock.patch(
+                    "mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())
+                ),
+                mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+                mock.patch(
+                    "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                    return_value=("192.168.1.50", "192.168.1.0/24"),
+                ),
+                mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                # Keep dirs (invalid overlap already in .env), change PIA=False, change VPN=False,
+                # Kometa=False, import=False
+                mock.patch(
+                    "mediabox.sys_lib.prompt_yes_no",
+                    side_effect=[True, False, False, False, False],
+                ),
+                mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+                mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                mock.patch("mediabox._configure_post_launch", return_value=0),
+                mock.patch("builtins.input", return_value=""),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                rc = mediabox.main()
+
+            self.assertEqual(rc, 1)
+            self.assertNotIn(["docker", "compose", "stop"], docker_calls)
+            self.assertIn("overlaps", err.getvalue().lower())
+
+    def test_configure_post_launch_reuses_creds_for_external_library_and_skips_unchanged_prompt(
+        self,
+    ):
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": ""}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+        (self.root / "homepage").mkdir()
+        mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+        os.chdir(self.root)
+
+        # Case 1: Fresh provisioning populates immich_creds -> auto-registers external library
+        # without re-prompting for email/password.
+        inputs = iter(["admin@example.com", "Admin", "kyran"])
+        passwords = iter(["immich-pw-123", "immich-pw-123"])
+        out = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.immich_lib.wait_for_immich_ready",
+                return_value={"isInitialized": False},
+            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+            mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+            mock.patch("mediabox.getpass.getpass", side_effect=lambda _p="": next(passwords)),
+            mock.patch("mediabox.immich_lib.sign_up_admin"),
+            mock.patch(
+                "mediabox.immich_lib.login_and_create_homepage_api_key",
+                return_value="hp-key-1",
+            ),
+            mock.patch(
+                "mediabox.immich_lib.ensure_external_library",
+                return_value=("lib-fresh", True),
+            ) as ensure_ext,
+            mock.patch(
+                "mediabox.subprocess.run",
+                return_value=subprocess.CompletedProcess(["docker"], 0, stdout="", stderr=""),
+            ),
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                False,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                external_photo_dir=str(self.root / "ext-photos"),
+                external_photo_dir_changed=True,
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc, 0)
+        ensure_ext.assert_called_once_with(
+            "http://192.168.1.50:2283",
+            "admin@example.com",
+            "immich-pw-123",
+        )
+
+        # Case 2: Subsequent upgrade with HOMEPAGE_VAR_IMMICH_API_KEY already set and
+        # unchanged external_photo_dir does NOT prompt for Immich login.
+        out2 = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=AssertionError("should not prompt on unchanged upgrade"),
+            ),
+            mock.patch("mediabox.immich_lib.ensure_external_library") as ensure_ext2,
+            mock.patch("sys.stdout", out2),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc2 = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                True,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                external_photo_dir=str(self.root / "ext-photos"),
+                external_photo_dir_changed=False,
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc2, 0)
+        ensure_ext2.assert_not_called()
+        self.assertIn("/external-photos", out2.getvalue())
 
 
 class TestChangeVpnMain(unittest.TestCase):

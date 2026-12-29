@@ -24,6 +24,8 @@ MAX_RESPONSE_BYTES = 65536
 HOMEPAGE_API_KEY_NAME = "Mediabox Homepage"
 HOMEPAGE_API_KEY_PERMISSIONS: tuple[str, ...] = ("server.statistics",)
 IMPORT_API_KEY_NAME = "Mediabox One-Time Import"
+EXTERNAL_LIBRARY_CONTAINER_PATH = "/external-photos"
+EXTERNAL_LIBRARY_DEFAULT_NAME = "External Photos"
 DEFAULT_IMMICH_CLI_VERSION = "latest"
 IMMICH_CLI_IMAGE_PREFIX = "ghcr.io/immich-app/immich-cli"
 DOCKER_RM_TIMEOUT = 15.0
@@ -109,10 +111,11 @@ def _resolve_user_storage_label(
     *,
     storage_label: str | None = None,
     resolve_storage_label: StorageLabelResolver | None = None,
+    replace_existing: bool = False,
     request_timeout: float = 10.0,
     warning_stream: TextIO,
 ) -> str | None:
-    """Inspect /api/users/me and set storageLabel when unset and authorized."""
+    """Inspect /api/users/me and set storageLabel when unset (or replace_existing) and authorized."""
     me = _get_current_user(base_url, access_token, request_timeout=request_timeout)
     raw_current = me.get("storageLabel")
     current_label = (
@@ -125,12 +128,15 @@ def _resolve_user_storage_label(
     is_admin = bool(me.get("isAdmin"))
 
     if current_label is not None:
-        if storage_label is not None and storage_label != current_label:
-            warning_stream.write(
-                f"Notice: keeping existing Immich storage label '{current_label}' "
-                f"(ignoring '{storage_label}' to avoid splitting library folders).\n"
-            )
-        return current_label
+        if not replace_existing:
+            if storage_label is not None and storage_label != current_label:
+                warning_stream.write(
+                    f"Notice: keeping existing Immich storage label '{current_label}' "
+                    f"(ignoring '{storage_label}' to avoid splitting library folders).\n"
+                )
+            return current_label
+        if storage_label is None or storage_label == current_label:
+            return current_label
 
     chosen_label = storage_label
     if chosen_label is None and resolve_storage_label is not None:
@@ -270,6 +276,7 @@ def login_and_create_homepage_api_key(
     *,
     key_name: str = HOMEPAGE_API_KEY_NAME,
     storage_label: str | None = None,
+    replace_storage_label: bool = False,
     request_timeout: float = 10.0,
     warning_stream: TextIO | None = None,
 ) -> str:
@@ -306,6 +313,7 @@ def login_and_create_homepage_api_key(
                     access_token,
                     login_data,
                     storage_label=cleaned_label,
+                    replace_existing=replace_storage_label,
                     request_timeout=request_timeout,
                     warning_stream=warn,
                 )
@@ -355,12 +363,199 @@ def _default_cli_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, text=True, check=False)
 
 
+def _paths_overlap(first: Path, second: Path) -> bool:
+    """Return True when two resolved paths are equal or one contains the other."""
+    return first == second or first.is_relative_to(second) or second.is_relative_to(first)
+
+
+def validate_external_photo_dir(
+    ext_dir: Path,
+    photo_dir: Path | None,
+    repo_root: Path | None = None,
+) -> Path:
+    """Validate an Immich external photo directory is real, existing, and disjoint."""
+    raw_str = str(ext_dir)
+    if any(ch in raw_str for ch in (":", "\n", "\r")):
+        raise ValueError(f"External photo directory cannot contain ':' or newlines: {ext_dir}")
+    if not ext_dir.is_absolute():
+        raise ValueError(f"External photo directory must be an absolute path: {ext_dir}")
+    if ext_dir.is_symlink():
+        raise ValueError(
+            f"External photo directory '{ext_dir}' is a symlink; enter the real directory path."
+        )
+    if not ext_dir.is_dir():
+        raise ValueError(f"External photo directory does not exist: {ext_dir}")
+    resolved_ext = ext_dir.resolve()
+    ext_str = str(resolved_ext)
+    if any(ch in ext_str for ch in (":", "\n", "\r")):
+        raise ValueError(f"External photo directory cannot contain ':' or newlines: {resolved_ext}")
+    if photo_dir is not None:
+        resolved_photo = photo_dir.resolve()
+        if _paths_overlap(resolved_ext, resolved_photo):
+            raise ValueError(
+                f"External photo directory '{resolved_ext}' overlaps Immich PHOTODIR "
+                f"'{resolved_photo}'; keep external libraries separate from managed storage."
+            )
+    if repo_root is not None:
+        resolved_repo = repo_root.resolve()
+        if _paths_overlap(resolved_ext, resolved_repo):
+            raise ValueError(
+                f"Refusing to mount Mediabox repository '{resolved_repo}' (which contains "
+                "secret .env files) into immich-server."
+            )
+    return resolved_ext
+
+
+def _normalize_container_import_path(path: str) -> str:
+    """Normalize an absolute container path for case-sensitive duplicate comparison."""
+    cleaned = path.strip()
+    if not cleaned.startswith("/") or any(ch in cleaned for ch in ("\n", "\r")):
+        raise ValueError(f"External library import path must be an absolute path: {path!r}")
+    return cleaned.rstrip("/") or "/"
+
+
+def ensure_external_library(
+    base_url: str,
+    email: str,
+    password: str,
+    *,
+    import_path: str = EXTERNAL_LIBRARY_CONTAINER_PATH,
+    name: str = EXTERNAL_LIBRARY_DEFAULT_NAME,
+    scan: bool = True,
+    request_timeout: float = 10.0,
+    warning_stream: TextIO | None = None,
+) -> tuple[str, bool]:
+    """Ensure an Immich external library exists for import_path, trigger initial scan, and log out.
+
+    Returns (library_id, created) where created is False if a library already
+    tracks import_path (skipping duplicate creation and rescan).
+    """
+    _parse_base_url(base_url)
+    if not email.strip() or not password:
+        raise ValueError("Immich login email and password must be non-empty.")
+    normalized_path = _normalize_container_import_path(import_path)
+    lib_name = name.strip() or EXTERNAL_LIBRARY_DEFAULT_NAME
+
+    login_status, login_data = _json_request(
+        base_url,
+        "POST",
+        "/api/auth/login",
+        {"email": email.strip(), "password": password},
+        timeout=request_timeout,
+    )
+    if not 200 <= login_status < 300 or not isinstance(login_data, dict):
+        raise RuntimeError(f"Immich login failed (HTTP {login_status}).")
+
+    access_token = login_data.get("accessToken")
+    if not isinstance(access_token, str) or not access_token:
+        raise RuntimeError("Immich login response did not include an access token.")
+
+    warn = sys.stderr if warning_stream is None else warning_stream
+    try:
+        list_status, list_data = _json_request(
+            base_url,
+            "GET",
+            "/api/libraries",
+            bearer_token=access_token,
+            timeout=request_timeout,
+        )
+        if not 200 <= list_status < 300 or not isinstance(list_data, list):
+            raise RuntimeError(f"Immich external library listing failed (HTTP {list_status}).")
+
+        for item in list_data:
+            if not isinstance(item, dict):
+                continue
+            raw_paths = item.get("importPaths")
+            if not isinstance(raw_paths, list):
+                continue
+            for existing_path in raw_paths:
+                if (
+                    isinstance(existing_path, str)
+                    and existing_path.strip().startswith("/")
+                    and (existing_path.strip().rstrip("/") or "/") == normalized_path
+                ):
+                    existing_id = item.get("id")
+                    if isinstance(existing_id, str) and existing_id.strip():
+                        return existing_id.strip(), False
+
+        me = _get_current_user(base_url, access_token, request_timeout=request_timeout)
+        if not bool(me.get("isAdmin")):
+            raise RuntimeError("Immich administrator privileges are required to create a library.")
+        raw_id = me.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raw_id = login_data.get("userId")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise RuntimeError("Immich user profile did not include a user ID.")
+        owner_id = raw_id.strip()
+
+        create_status, create_data = _json_request(
+            base_url,
+            "POST",
+            "/api/libraries",
+            {
+                "ownerId": owner_id,
+                "name": lib_name,
+                "importPaths": [normalized_path],
+            },
+            bearer_token=access_token,
+            timeout=request_timeout,
+        )
+        if not 200 <= create_status < 300 or not isinstance(create_data, dict):
+            raise RuntimeError(f"Immich external library creation failed (HTTP {create_status}).")
+        raw_lib_id = create_data.get("id")
+        if not isinstance(raw_lib_id, str) or not raw_lib_id.strip():
+            raise RuntimeError("Immich external library response did not include a library ID.")
+        lib_id = raw_lib_id.strip()
+
+        if scan:
+            try:
+                scan_status, _scan_data = _json_request(
+                    base_url,
+                    "POST",
+                    f"/api/libraries/{quote(lib_id, safe='')}/scan",
+                    bearer_token=access_token,
+                    timeout=request_timeout,
+                )
+                if not 200 <= scan_status < 300:
+                    warn.write(
+                        f"Warning: Immich external library scan returned HTTP {scan_status}; "
+                        "trigger a scan under Immich Administration -> External Libraries.\n"
+                    )
+            except (OSError, RuntimeError) as exc:
+                warn.write(
+                    f"Warning: could not trigger Immich external library scan ({exc}); "
+                    "trigger a scan under Immich Administration -> External Libraries.\n"
+                )
+        return lib_id, True
+    finally:
+        # Always attempt to revoke the temporary session token and warn on failure.
+        try:
+            logout_status, _logout_data = _json_request(
+                base_url,
+                "POST",
+                "/api/auth/logout",
+                bearer_token=access_token,
+                timeout=request_timeout,
+            )
+            if not 200 <= logout_status < 300:
+                warn.write(
+                    f"Warning: Immich temporary session logout returned HTTP {logout_status}; "
+                    "revoke active sessions under Immich Account Settings.\n"
+                )
+        except (OSError, RuntimeError) as exc:
+            warn.write(
+                f"Warning: Immich temporary session logout failed ({exc}); "
+                "revoke active sessions under Immich Account Settings.\n"
+            )
+
+
 def validate_import_source(
     source_dir: Path,
     photo_dir: Path | None,
     repo_root: Path | None = None,
+    external_photo_dir: Path | None = None,
 ) -> Path:
-    """Validate source_dir is an existing directory disjoint from PHOTODIR and REPO_ROOT."""
+    """Validate source_dir is an existing directory disjoint from PHOTODIR, external, and REPO_ROOT."""
     if not source_dir.is_dir():
         raise ValueError(f"Import source directory does not exist: {source_dir}")
     resolved_src = source_dir.resolve()
@@ -369,22 +564,21 @@ def validate_import_source(
         raise ValueError(f"Import source path cannot contain ':' or newlines: {resolved_src}")
     if photo_dir is not None:
         resolved_photo = photo_dir.resolve()
-        if (
-            resolved_src == resolved_photo
-            or resolved_src.is_relative_to(resolved_photo)
-            or resolved_photo.is_relative_to(resolved_src)
-        ):
+        if _paths_overlap(resolved_src, resolved_photo):
             raise ValueError(
                 f"Import source '{resolved_src}' overlaps Immich PHOTODIR '{resolved_photo}'; "
                 "use a separate PHOTODIR before importing."
             )
+    if external_photo_dir is not None:
+        resolved_ext = external_photo_dir.resolve()
+        if _paths_overlap(resolved_src, resolved_ext):
+            raise ValueError(
+                f"Import source '{resolved_src}' overlaps Immich external photo library "
+                f"'{resolved_ext}'; importing it would duplicate assets already indexed in place."
+            )
     if repo_root is not None:
         resolved_repo = repo_root.resolve()
-        if (
-            resolved_src == resolved_repo
-            or resolved_src.is_relative_to(resolved_repo)
-            or resolved_repo.is_relative_to(resolved_src)
-        ):
+        if _paths_overlap(resolved_src, resolved_repo):
             raise ValueError(
                 f"Refusing to mount Mediabox repository '{resolved_repo}' (which contains "
                 "secret .env files) into immich-cli."
@@ -401,6 +595,7 @@ def import_directory_via_cli(
     uid: int,
     gid: int,
     photo_dir: Path | None = None,
+    external_photo_dir: Path | None = None,
     repo_root: Path | None = None,
     cli_version: str = DEFAULT_IMMICH_CLI_VERSION,
     storage_label: str | None = None,
@@ -433,7 +628,12 @@ def import_directory_via_cli(
         if storage_label is not None and storage_label.strip()
         else None
     )
-    resolved_src = validate_import_source(source_dir, photo_dir, repo_root=repo_root)
+    resolved_src = validate_import_source(
+        source_dir,
+        photo_dir,
+        repo_root=repo_root,
+        external_photo_dir=external_photo_dir,
+    )
 
     login_status, login_data = _json_request(
         base_url,

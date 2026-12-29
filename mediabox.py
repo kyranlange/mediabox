@@ -179,6 +179,54 @@ def _prompt_media_dir_path(
         return normalized
 
 
+def _prompt_external_photo_dir_path(
+    *,
+    default: str = "",
+    photo_dir: str = "",
+    browse_start: Path | None = None,
+) -> str:
+    """Prompt for an optional existing Immich external photo directory (or 'none' to clear)."""
+    if default:
+        prompt = (
+            "Where is your optional Immich EXTERNAL photo library "
+            "(mounted read-write in place; Enter to keep, 'none' to disable) "
+            f"[{default}]: "
+        )
+    else:
+        prompt = (
+            "Where is your optional Immich EXTERNAL photo library "
+            "(mounted read-write in place; Enter to skip, full path - /path/to/existing-photos): "
+        )
+    effective_photo_dir = (
+        Path(photo_dir).expanduser() if photo_dir.strip() else REPO_ROOT / "content/photos"
+    )
+    while True:
+        with sys_lib.directory_tab_completion():
+            raw = _prompt_text(prompt, default=default)
+        if not raw:
+            return ""
+        if default and raw.lower() == "none":
+            return ""
+        if raw == "?":
+            chosen = sys_lib.browse_directory(browse_start, allow_new=False)
+            if chosen is None:
+                continue
+            raw = str(chosen)
+            print(f"  Selected: {sys_lib.sanitize_terminal_text(raw)}")
+
+        candidate = Path(raw).expanduser()
+        try:
+            validated = immich_lib.validate_external_photo_dir(
+                candidate, effective_photo_dir, repo_root=REPO_ROOT
+            )
+            return str(validated)
+        except ValueError as exc:
+            print(
+                f"Warning: {sys_lib.sanitize_terminal_text(str(exc))}",
+                file=sys.stderr,
+            )
+
+
 def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[str, str]:
     current = existing or {}
     has_existing = any(current.values())
@@ -216,6 +264,14 @@ def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[st
         prompt = f"{question} [{prev}]: " if prev else f"{question} (full path - {example}): "
         browse_start = _infer_browse_start_dir(prev, existing_dirs={**current, **resolved})
         resolved[key] = _prompt_media_dir_path(prompt, default=prev, browse_start=browse_start)
+
+    prev_ext = current.get("IMMICH_EXTERNAL_PHOTODIR", "").strip()
+    ext_browse_start = _infer_browse_start_dir(prev_ext, existing_dirs={**current, **resolved})
+    resolved["IMMICH_EXTERNAL_PHOTODIR"] = _prompt_external_photo_dir_path(
+        default=prev_ext,
+        photo_dir=resolved["PHOTODIR"],
+        browse_start=ext_browse_start,
+    )
     return resolved
 
 
@@ -277,37 +333,62 @@ def _resolve_compose_file(
     video_grp: int | None,
     *,
     existing_compose_file: str = "",
+    external_photo_dir: str = "",
     dri_path: Path = Path("/dev/dri"),
     override_path: Path = Path("docker-compose.override.yml"),
 ) -> str | None:
-    """Resolve COMPOSE_FILE for optional VAAPI without discarding user overrides.
+    """Resolve COMPOSE_FILE for optional VAAPI and Immich external library overlays.
 
-    Enables docker-compose.vaapi.yml only when a /dev/dri/renderD* node and
-    host render/video groups exist. Preserves existing custom COMPOSE_FILE
-    entries (including explicit VAAPI opt-outs), appends docker-compose.override.yml
-    when present if COMPOSE_FILE must be written, and returns None (omitting
-    COMPOSE_FILE from .env) when VAAPI is inactive and no custom entries remain.
+    Enables docker-compose.vaapi.yml when a /dev/dri/renderD* node and host
+    render/video groups exist, and docker-compose.immich-external.yml when
+    external_photo_dir is set. Preserves existing custom COMPOSE_FILE entries
+    (including explicit VAAPI opt-outs), keeps docker-compose.override.yml last
+    when present, and returns None (omitting COMPOSE_FILE from .env) when no
+    managed overlay or custom entry remains.
     """
     vaapi_ready = (
         render_grp is not None and video_grp is not None and _has_vaapi_render_node(dri_path)
     )
+    has_external = bool(external_photo_dir.strip())
     existing_entries = [part.strip() for part in existing_compose_file.split(":") if part.strip()]
 
     if existing_entries:
-        if vaapi_ready:
-            return ":".join(existing_entries)
-        remaining = [entry for entry in existing_entries if entry != "docker-compose.vaapi.yml"]
-        if not remaining or remaining in (
-            ["docker-compose.yml"],
-            ["docker-compose.yml", "docker-compose.override.yml"],
+        entries = list(existing_entries)
+        if not vaapi_ready:
+            entries = [entry for entry in entries if entry != "docker-compose.vaapi.yml"]
+        if has_external:
+            if "docker-compose.immich-external.yml" not in entries:
+                if override_path.name in entries:
+                    idx = entries.index(override_path.name)
+                    entries.insert(idx, "docker-compose.immich-external.yml")
+                else:
+                    entries.append("docker-compose.immich-external.yml")
+        else:
+            entries = [entry for entry in entries if entry != "docker-compose.immich-external.yml"]
+
+        if (
+            not vaapi_ready
+            and not has_external
+            and (
+                not entries
+                or entries
+                in (
+                    ["docker-compose.yml"],
+                    ["docker-compose.yml", override_path.name],
+                )
+            )
         ):
             return None
-        return ":".join(remaining)
+        return ":".join(entries) if entries else None
 
-    if not vaapi_ready:
+    if not vaapi_ready and not has_external:
         return None
 
-    entries = ["docker-compose.yml", "docker-compose.vaapi.yml"]
+    entries = ["docker-compose.yml"]
+    if vaapi_ready:
+        entries.append("docker-compose.vaapi.yml")
+    if has_external:
+        entries.append("docker-compose.immich-external.yml")
     with contextlib.suppress(OSError):
         if override_path.is_file():
             entries.append(override_path.name)
@@ -472,7 +553,12 @@ def _prompt_storage_label(prompt_text: str) -> str | None:
             )
 
 
-def _prompt_immich_import_source(photo_dir: str, *, caller_cwd: Path) -> Path | None:
+def _prompt_immich_import_source(
+    photo_dir: str,
+    *,
+    caller_cwd: Path,
+    external_photo_dir: str = "",
+) -> Path | None:
     """Optionally collect and validate an existing photo directory before stopping containers."""
     if not sys_lib.prompt_yes_no(
         "Would you like to import photos from an existing directory into Immich (photo manager) "
@@ -482,6 +568,7 @@ def _prompt_immich_import_source(photo_dir: str, *, caller_cwd: Path) -> Path | 
         return None
 
     photo_dir_path = Path(photo_dir).expanduser() if photo_dir else REPO_ROOT / "content/photos"
+    ext_dir_path = Path(external_photo_dir).expanduser() if external_photo_dir.strip() else None
     browse_start = photo_dir_path.parent if photo_dir_path.parent.is_dir() else caller_cwd
     while True:
         with sys_lib.directory_tab_completion(base_dir=caller_cwd):
@@ -501,7 +588,12 @@ def _prompt_immich_import_source(photo_dir: str, *, caller_cwd: Path) -> Path | 
         if not candidate.is_absolute():
             candidate = (caller_cwd / candidate).resolve()
         try:
-            return immich_lib.validate_import_source(candidate, photo_dir_path, repo_root=REPO_ROOT)
+            return immich_lib.validate_import_source(
+                candidate,
+                photo_dir_path,
+                repo_root=REPO_ROOT,
+                external_photo_dir=ext_dir_path,
+            )
         except ValueError as exc:
             print(f"Invalid import source ({exc}). Please try another path.", file=sys.stderr)
 
@@ -555,7 +647,7 @@ def _provision_immich_homepage_key(
                 break
             storage_label = _prompt_storage_label(
                 "  Immich storage label for library/<label>/YYYY/MM "
-                "(optional, e.g. your name; Enter to skip): "
+                "(optional, e.g. your name; Enter to keep Immich's default 'admin'): "
             )
             try:
                 immich_lib.sign_up_admin(base_url, email, password, name)
@@ -564,6 +656,7 @@ def _provision_immich_homepage_key(
                     email,
                     password,
                     storage_label=storage_label,
+                    replace_storage_label=True,
                 )
                 if creds_out is not None:
                     creds_out["email"] = email
@@ -606,10 +699,109 @@ def _provision_immich_homepage_key(
         return None
 
 
+def _provision_immich_external_library(
+    locip: str,
+    *,
+    external_photo_dir: str,
+    external_photo_dir_changed: bool,
+    immich_creds: dict[str, str],
+    immich_status: dict[str, bool],
+) -> None:
+    """Register and trigger an initial scan for /external-photos in Immich via its API."""
+    container_path = immich_lib.EXTERNAL_LIBRARY_CONTAINER_PATH
+    if not external_photo_dir.strip():
+        return
+
+    base_url = f"http://{locip}:2283"
+    email = immich_creds.get("email", "")
+    password = immich_creds.get("password", "")
+
+    if not (email and password):
+        if not external_photo_dir_changed:
+            print(
+                f"Immich external photo library mounted at {container_path} "
+                "(manage under Immich Administration -> External Libraries)."
+            )
+            return
+        if IMMICH_READY_WAIT_TIMEOUT <= 0:
+            return
+        if immich_status.get("timed_out"):
+            print(
+                "Skipping Immich external library registration because Immich did not respond "
+                f"in time; add '{container_path}' under Immich Administration -> External Libraries.",
+                file=sys.stderr,
+            )
+            return
+        print("Checking Immich readiness for external photo library setup...")
+        try:
+            cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
+        except (KeyboardInterrupt, EOFError):
+            print("\nSkipping Immich external library registration.", file=sys.stderr)
+            return
+        except ValueError as exc:
+            print(
+                f"Warning: invalid Immich URL ({exc}); skipping external library registration.",
+                file=sys.stderr,
+            )
+            return
+        if cfg is None:
+            immich_status["timed_out"] = True
+            print(
+                "Warning: Immich did not respond in time "
+                "(check 'docker compose logs immich-server'); add "
+                f"'{container_path}' under Immich Administration -> External Libraries once up.",
+                file=sys.stderr,
+            )
+            return
+        if not cfg.get("isInitialized"):
+            print(
+                f"Warning: Immich has no administrator account yet; create one at {base_url} "
+                f"then add '{container_path}' under Administration -> External Libraries.",
+                file=sys.stderr,
+            )
+            return
+        try:
+            if not sys_lib.prompt_yes_no(
+                f"Sign in as an Immich admin to register and scan the external photo library "
+                f"({container_path}) now?",
+                default=True,
+            ):
+                return
+            email = _prompt_text("  Immich admin email (press Enter to skip): ")
+            if not email:
+                return
+            password = getpass.getpass("  Immich admin password (Will not be echoed): ")
+            print()
+            if not password:
+                return
+        except (KeyboardInterrupt, EOFError):
+            print("\nSkipping Immich external library registration.", file=sys.stderr)
+            return
+        immich_creds["email"] = email
+        immich_creds["password"] = password
+
+    try:
+        _lib_id, created = immich_lib.ensure_external_library(base_url, email, password)
+        if created:
+            print(
+                f"Registered Immich external photo library ({container_path}) "
+                "and triggered an initial scan."
+            )
+        else:
+            print(f"Immich external photo library ({container_path}) is already registered.")
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(
+            f"Warning: could not register Immich external photo library ({exc}); "
+            f"add '{container_path}' under Immich Administration -> External Libraries.",
+            file=sys.stderr,
+        )
+
+
 def _prompt_immich_photo_import(
     locip: str,
     *,
     photo_dir: str,
+    external_photo_dir: str = "",
     cli_version: str = immich_lib.DEFAULT_IMMICH_CLI_VERSION,
     creds: dict[str, str] | None = None,
     source_path: str | None = None,
@@ -716,6 +908,9 @@ def _prompt_immich_photo_import(
             uid=os.getuid(),
             gid=os.getgid(),
             photo_dir=Path(photo_dir).expanduser() if photo_dir else None,
+            external_photo_dir=(
+                Path(external_photo_dir).expanduser() if external_photo_dir.strip() else None
+            ),
             repo_root=REPO_ROOT,
             cli_version=cli_version,
             resolve_storage_label=_resolve_label,
@@ -771,6 +966,7 @@ def _run_standalone_immich_import(source_arg: str, *, caller_cwd: Path) -> int:
     if not photo_dir:
         print("PHOTODIR is missing from .env; run './mediabox.sh' first.", file=sys.stderr)
         return 1
+    external_photo_dir = (env_lib.read_env_var(env_path, "IMMICH_EXTERNAL_PHOTODIR") or "").strip()
 
     cli_version = (
         env_lib.read_env_var(env_path, "IMMICH_CLI_VERSION")
@@ -799,23 +995,33 @@ def _run_standalone_immich_import(source_arg: str, *, caller_cwd: Path) -> int:
     return _prompt_immich_photo_import(
         locip,
         photo_dir=photo_dir,
+        external_photo_dir=external_photo_dir,
         cli_version=cli_version,
         source_path=source_arg,
         caller_cwd=caller_cwd,
     )
 
 
-def _warn_container_permissions(puid: int, pgid: int, book_dir: str, photo_dir: str) -> None:
+def _warn_container_permissions(
+    puid: int,
+    pgid: int,
+    book_dir: str,
+    photo_dir: str,
+    *,
+    external_photo_dir: str = "",
+) -> None:
     """Warn if directories mounted by non-root user-mapped containers lack mediabox write access."""
-    targets = (
-        (Path("metube"), "metube"),
-        (Path("plex-meta-manager"), "kometa"),
-        (Path(book_dir, "Audio Books"), "audiobookshelf"),
-        (Path(photo_dir), "immich-server"),
-        (Path("immich/cache"), "immich-server"),
-        (Path("immich/model-cache"), "immich-machine-learning"),
-    )
-    for path, service in targets:
+    targets: list[tuple[Path, str, bool]] = [
+        (Path("metube"), "metube", False),
+        (Path("plex-meta-manager"), "kometa", False),
+        (Path(book_dir, "Audio Books"), "audiobookshelf", False),
+        (Path(photo_dir), "immich-server", False),
+        (Path("immich/cache"), "immich-server", False),
+        (Path("immich/model-cache"), "immich-machine-learning", False),
+    ]
+    if external_photo_dir.strip():
+        targets.append((Path(external_photo_dir), "immich-server (external photo library)", True))
+    for path, service, suggest_group_write in targets:
         try:
             is_dir = path.is_dir()
             writable = migrate.check_dir_writable_by_ids(path, puid, pgid) if is_dir else True
@@ -826,10 +1032,17 @@ def _warn_container_permissions(puid: int, pgid: int, book_dir: str, photo_dir: 
             )
             continue
         if is_dir and not writable:
+            if suggest_group_write:
+                fix_hint = (
+                    f"  sudo chgrp -R {LOCAL_USERNAME} {shlex.quote(str(path))} && "
+                    f"sudo chmod -R g+rwX {shlex.quote(str(path))}"
+                )
+            else:
+                fix_hint = f"  sudo chown -R {puid}:{pgid} '{path}'"
             print(
                 f"Warning: '{path}' is not writable by '{LOCAL_USERNAME}' ({puid}:{pgid}), "
                 f"which '{service}' runs as. Fix with:\n"
-                f"  sudo chown -R {puid}:{pgid} '{path}'",
+                f"{fix_hint}",
                 file=sys.stderr,
             )
 
@@ -948,6 +1161,8 @@ def _configure_post_launch(
     plex_url: str = "",
     plex_is_https: bool = False,
     photo_dir: str = "",
+    external_photo_dir: str = "",
+    external_photo_dir_changed: bool = False,
     cli_version: str = immich_lib.DEFAULT_IMMICH_CLI_VERSION,
     caller_cwd: Path | None = None,
     import_source: Path | None = None,
@@ -1197,6 +1412,15 @@ def _configure_post_launch(
                 file=sys.stderr,
             )
 
+    if external_photo_dir:
+        _provision_immich_external_library(
+            locip,
+            external_photo_dir=external_photo_dir,
+            external_photo_dir_changed=external_photo_dir_changed,
+            immich_creds=immich_creds,
+            immich_status=immich_status,
+        )
+
     if photo_dir and import_source is not None:
         can_import = bool(immich_creds)
         if not can_import and IMMICH_READY_WAIT_TIMEOUT > 0:
@@ -1243,6 +1467,7 @@ def _configure_post_launch(
             _prompt_immich_photo_import(
                 locip,
                 photo_dir=photo_dir,
+                external_photo_dir=external_photo_dir,
                 cli_version=cli_version,
                 creds=immich_creds,
                 source_path=str(import_source),
@@ -1255,6 +1480,7 @@ def _configure_post_launch(
         _prompt_immich_photo_import(
             locip,
             photo_dir=photo_dir,
+            external_photo_dir=external_photo_dir,
             cli_version=cli_version,
             creds=immich_creds,
             caller_cwd=caller_cwd,
@@ -1330,10 +1556,12 @@ def main(argv: list[str] | None = None) -> int:
             "BOOKDIR",
             "PODCASTDIR",
             "PHOTODIR",
+            "IMMICH_EXTERNAL_PHOTODIR",
         )
     }
 
     previous_photodir = dirs["PHOTODIR"]
+    previous_external_photodir = dirs["IMMICH_EXTERNAL_PHOTODIR"].strip()
     change_dirs = not is_upgrade
     change_pia = not is_upgrade
     change_vpn = not is_upgrade
@@ -1349,7 +1577,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  BOOK Directory:         {dirs['BOOKDIR']}")
         print(f"  AUDIO BOOK Directory:   {dirs['BOOKDIR']}/Audio Books")
         print(f"  PODCAST Directory:      {dirs['PODCASTDIR']}")
-        print(f"  PHOTO DATA (Immich):    {dirs['PHOTODIR']}\n")
+        print(f"  PHOTO DATA (Immich):    {dirs['PHOTODIR']}")
+        ext_display = dirs["IMMICH_EXTERNAL_PHOTODIR"] or "(not configured)"
+        print(f"  EXTERNAL PHOTOS:        {ext_display}\n")
         change_dirs = not sys_lib.prompt_yes_no(
             "Are these directories still correct?", default=True
         )
@@ -1411,7 +1641,32 @@ def main(argv: list[str] | None = None) -> int:
     if not Path("plex-meta-manager/config.yml").exists():
         kometa_tokens = _prompt_kometa_tokens()
 
-    import_source = _prompt_immich_import_source(dirs["PHOTODIR"], caller_cwd=caller_cwd)
+    external_photo_dir = dirs.get("IMMICH_EXTERNAL_PHOTODIR", "").strip()
+    if external_photo_dir:
+        effective_photo_dir = (
+            Path(dirs["PHOTODIR"]).expanduser()
+            if dirs["PHOTODIR"].strip()
+            else REPO_ROOT / "content/photos"
+        )
+        try:
+            validated_ext = immich_lib.validate_external_photo_dir(
+                Path(external_photo_dir).expanduser(),
+                effective_photo_dir,
+                repo_root=REPO_ROOT,
+            )
+        except ValueError as exc:
+            print(f"Error: invalid IMMICH_EXTERNAL_PHOTODIR ({exc}).", file=sys.stderr)
+            return 1
+        external_photo_dir = str(validated_ext)
+        dirs["IMMICH_EXTERNAL_PHOTODIR"] = external_photo_dir
+    else:
+        dirs["IMMICH_EXTERNAL_PHOTODIR"] = ""
+
+    import_source = _prompt_immich_import_source(
+        dirs["PHOTODIR"],
+        caller_cwd=caller_cwd,
+        external_photo_dir=external_photo_dir,
+    )
 
     # Validate/create WUD, Immich, Gluetun, and Homepage secret files and resolve VPN region
     # BEFORE stopping the running stack or backing up .env so cancellation leaves state intact.
@@ -1511,7 +1766,10 @@ def main(argv: list[str] | None = None) -> int:
 
         print("Creating the .env file with the values we have gathered\n")
         compose_file = _resolve_compose_file(
-            render_grp, video_grp, existing_compose_file=existing_compose_file
+            render_grp,
+            video_grp,
+            existing_compose_file=existing_compose_file,
+            external_photo_dir=external_photo_dir,
         )
         managed_values: list[tuple[str, str]] = []
         if compose_file is not None:
@@ -1533,6 +1791,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("BOOKDIR", dirs["BOOKDIR"]),
                 ("PODCASTDIR", dirs["PODCASTDIR"]),
                 ("PHOTODIR", dirs["PHOTODIR"]),
+                ("IMMICH_EXTERNAL_PHOTODIR", external_photo_dir),
                 ("PIAUNAME", piauname),
                 ("PIAPASS", piapass),
                 ("CIDR_ADDRESS", lannet),
@@ -1549,7 +1808,13 @@ def main(argv: list[str] | None = None) -> int:
 
         _archive_legacy_backups()
         _prepare_immich_permissions(puid, pgid, dirs["PHOTODIR"])
-        _warn_container_permissions(puid, pgid, dirs["BOOKDIR"], dirs["PHOTODIR"])
+        _warn_container_permissions(
+            puid,
+            pgid,
+            dirs["BOOKDIR"],
+            dirs["PHOTODIR"],
+            external_photo_dir=external_photo_dir,
+        )
         if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):
             print(f"Set homepage/.env HOMEPAGE_VAR_PLEX_URL to {plex_url}.")
         _sync_homepage_configs(locip, thishost, puid, pgid)
@@ -1604,6 +1869,9 @@ def main(argv: list[str] | None = None) -> int:
         env_lib.read_env_var(env_path, "IMMICH_CLI_VERSION")
         or immich_lib.DEFAULT_IMMICH_CLI_VERSION
     ).strip()
+    external_photo_dir_changed = bool(external_photo_dir) and (
+        external_photo_dir != previous_external_photodir
+    )
     rc = _configure_post_launch(
         locip,
         daemonun,
@@ -1614,6 +1882,8 @@ def main(argv: list[str] | None = None) -> int:
         plex_url=plex_url,
         plex_is_https=plex_is_https,
         photo_dir=dirs["PHOTODIR"],
+        external_photo_dir=external_photo_dir,
+        external_photo_dir_changed=external_photo_dir_changed,
         cli_version=cli_version,
         caller_cwd=caller_cwd,
         import_source=import_source,

@@ -954,6 +954,310 @@ class TestImmichClient(unittest.TestCase):
                 ],
             )
 
+    def test_login_and_create_homepage_api_key_replaces_default_admin_label_when_enabled(
+        self,
+    ) -> None:
+        calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+        def admin_label_handler(
+            method: str, path: str, body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            payload = json.loads(body.decode("utf-8")) if body else None
+            calls.append((method, path, payload))
+            if path == "/api/auth/login":
+                return _FakeResponse(201, json.dumps({"accessToken": "tok-adm-1", "userId": "u-1"}))
+            if path == "/api/users/me":
+                return _FakeResponse(
+                    200,
+                    json.dumps({"id": "u-1", "isAdmin": True, "storageLabel": "admin"}),
+                )
+            if path == "/api/admin/users/u-1" and method == "PATCH":
+                return _FakeResponse(200, json.dumps({"id": "u-1", "storageLabel": "kyran"}))
+            if path == "/api/api-keys":
+                return _FakeResponse(
+                    201,
+                    json.dumps({"secret": "hp-secret-adm", "apiKey": {"id": "k1"}}),
+                )
+            if path == "/api/auth/logout":
+                return _FakeResponse(200, json.dumps({"successful": True}))
+            raise AssertionError(f"Unexpected {method} {path}")
+
+        warn = io.StringIO()
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                admin_label_handler, host, port, timeout
+            ),
+        ):
+            secret = immich_lib.login_and_create_homepage_api_key(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+                storage_label="kyran",
+                replace_storage_label=True,
+                warning_stream=warn,
+            )
+
+        self.assertEqual(secret, "hp-secret-adm")
+        self.assertEqual(warn.getvalue(), "")
+        self.assertIn(("PATCH", "/api/admin/users/u-1", {"storageLabel": "kyran"}), calls)
+
+        # When replace_storage_label is False (default), existing "admin" is preserved with notice.
+        calls.clear()
+        warn2 = io.StringIO()
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                admin_label_handler, host, port, timeout
+            ),
+        ):
+            immich_lib.login_and_create_homepage_api_key(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+                storage_label="kyran",
+                warning_stream=warn2,
+            )
+        self.assertFalse(any(method in ("PATCH", "PUT") for method, _, _ in calls))
+        self.assertIn("admin", warn2.getvalue())
+
+        # When replace_storage_label is True and label already matches, skip redundant PATCH.
+        calls.clear()
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                admin_label_handler, host, port, timeout
+            ),
+        ):
+            immich_lib.login_and_create_homepage_api_key(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+                storage_label="admin",
+                replace_storage_label=True,
+            )
+        self.assertFalse(any(method in ("PATCH", "PUT") for method, _, _ in calls))
+
+    def test_validate_external_photo_dir_checks_exists_symlinks_colons_and_overlaps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            photo_dir = root / "immich-data"
+            photo_dir.mkdir()
+            repo_dir = root / "opt" / "mediabox"
+            repo_dir.mkdir(parents=True)
+            ext_dir = root / "external-photos"
+            ext_dir.mkdir()
+            ext_child = ext_dir / "2025"
+            ext_child.mkdir()
+            plain_file = root / "not-a-dir"
+            plain_file.write_text("hi", encoding="utf-8")
+            link_ext = root / "link-ext"
+            link_ext.symlink_to(ext_dir)
+            colon_dir = root / "bad:colon"
+            colon_dir.mkdir()
+
+            self.assertEqual(
+                immich_lib.validate_external_photo_dir(ext_dir, photo_dir, repo_root=repo_dir),
+                ext_dir.resolve(),
+            )
+
+            for bad in (
+                root / "missing-dir",
+                plain_file,
+                link_ext,
+                colon_dir,
+                photo_dir,
+                root,
+                repo_dir,
+                repo_dir.parent,
+            ):
+                with self.assertRaises(ValueError, msg=f"expected rejection for {bad}"):
+                    immich_lib.validate_external_photo_dir(bad, photo_dir, repo_root=repo_dir)
+
+            photo_child = photo_dir / "library"
+            photo_child.mkdir()
+            with self.assertRaises(ValueError):
+                immich_lib.validate_external_photo_dir(photo_child, photo_dir, repo_root=repo_dir)
+
+            # validate_import_source also rejects paths overlapping external_photo_dir.
+            with self.assertRaises(ValueError):
+                immich_lib.validate_import_source(
+                    ext_child, photo_dir, repo_root=repo_dir, external_photo_dir=ext_dir
+                )
+
+    def test_ensure_external_library_creates_scans_is_idempotent_and_logs_out(self) -> None:
+        calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+        def create_handler(
+            method: str, path: str, body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            payload = json.loads(body.decode("utf-8")) if body else None
+            calls.append((method, path, payload))
+            if path == "/api/auth/login":
+                return _FakeResponse(201, json.dumps({"accessToken": "tok-ext-1", "userId": "u-7"}))
+            if path == "/api/libraries" and method == "GET":
+                return _FakeResponse(200, json.dumps([]))
+            if path == "/api/users/me":
+                return _FakeResponse(200, json.dumps({"id": "u-7", "isAdmin": True}))
+            if path == "/api/libraries" and method == "POST":
+                return _FakeResponse(
+                    201, json.dumps({"id": "lib-1", "importPaths": ["/external-photos"]})
+                )
+            if path == "/api/libraries/lib-1/scan" and method == "POST":
+                return _FakeResponse(204, "")
+            if path == "/api/auth/logout":
+                return _FakeResponse(200, json.dumps({"successful": True}))
+            raise AssertionError(f"Unexpected {method} {path}")
+
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                create_handler, host, port, timeout
+            ),
+        ):
+            lib_id, created = immich_lib.ensure_external_library(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+            )
+
+        self.assertEqual((lib_id, created), ("lib-1", True))
+        self.assertEqual(
+            calls,
+            [
+                ("POST", "/api/auth/login", {"email": "admin@example.com", "password": "pw"}),
+                ("GET", "/api/libraries", None),
+                ("GET", "/api/users/me", None),
+                (
+                    "POST",
+                    "/api/libraries",
+                    {
+                        "ownerId": "u-7",
+                        "name": immich_lib.EXTERNAL_LIBRARY_DEFAULT_NAME,
+                        "importPaths": [immich_lib.EXTERNAL_LIBRARY_CONTAINER_PATH],
+                    },
+                ),
+                ("POST", "/api/libraries/lib-1/scan", None),
+                ("POST", "/api/auth/logout", None),
+            ],
+        )
+
+        # Idempotent: existing library containing the same import path is not duplicated or rescanned.
+        calls.clear()
+
+        def existing_handler(
+            method: str, path: str, body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            payload = json.loads(body.decode("utf-8")) if body else None
+            calls.append((method, path, payload))
+            if path == "/api/auth/login":
+                return _FakeResponse(201, json.dumps({"accessToken": "tok-ext-2", "userId": "u-7"}))
+            if path == "/api/libraries" and method == "GET":
+                return _FakeResponse(
+                    200,
+                    json.dumps(
+                        [
+                            {
+                                "id": "lib-existing",
+                                "name": "My Archive",
+                                "importPaths": ["/external-photos/"],
+                            }
+                        ]
+                    ),
+                )
+            if path == "/api/auth/logout":
+                return _FakeResponse(200, json.dumps({"successful": True}))
+            raise AssertionError(f"Unexpected {method} {path}")
+
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                existing_handler, host, port, timeout
+            ),
+        ):
+            lib_id2, created2 = immich_lib.ensure_external_library(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+            )
+        self.assertEqual((lib_id2, created2), ("lib-existing", False))
+        self.assertEqual(
+            [c[1] for c in calls],
+            ["/api/auth/login", "/api/libraries", "/api/auth/logout"],
+        )
+
+        # Scan failure warns without leaking token and still returns created=True.
+        warn = io.StringIO()
+
+        def scan_fail_handler(
+            method: str, path: str, _body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            if path == "/api/auth/login":
+                return _FakeResponse(
+                    201, json.dumps({"accessToken": "tok-secret-scan", "userId": "u-7"})
+                )
+            if path == "/api/libraries" and method == "GET":
+                return _FakeResponse(200, json.dumps([]))
+            if path == "/api/users/me":
+                return _FakeResponse(200, json.dumps({"id": "u-7", "isAdmin": True}))
+            if path == "/api/libraries" and method == "POST":
+                return _FakeResponse(201, json.dumps({"id": "lib-2"}))
+            if path == "/api/libraries/lib-2/scan" and method == "POST":
+                return _FakeResponse(500, json.dumps({"message": "busy"}))
+            if path == "/api/auth/logout":
+                return _FakeResponse(200, json.dumps({"successful": True}))
+            raise AssertionError(f"Unexpected {method} {path}")
+
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(
+                scan_fail_handler, host, port, timeout
+            ),
+        ):
+            lib_id3, created3 = immich_lib.ensure_external_library(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+                warning_stream=warn,
+            )
+        self.assertEqual((lib_id3, created3), ("lib-2", True))
+        self.assertIn("500", warn.getvalue())
+        self.assertNotIn("tok-secret-scan", warn.getvalue())
+
+        # Non-admin raises RuntimeError and still logs out.
+        logged_out = False
+
+        def non_admin_handler(
+            method: str, path: str, _body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            nonlocal logged_out
+            if path == "/api/auth/login":
+                return _FakeResponse(201, json.dumps({"accessToken": "tok-non-admin"}))
+            if path == "/api/libraries" and method == "GET":
+                return _FakeResponse(200, json.dumps([]))
+            if path == "/api/users/me":
+                return _FakeResponse(200, json.dumps({"id": "u-8", "isAdmin": False}))
+            if path == "/api/auth/logout":
+                logged_out = True
+                return _FakeResponse(200, json.dumps({"successful": True}))
+            raise AssertionError(f"Unexpected {method} {path}")
+
+        with (
+            mock.patch(
+                "lib.immich.http.client.HTTPConnection",
+                side_effect=lambda host, port, timeout: _FakeConnection(
+                    non_admin_handler, host, port, timeout
+                ),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            immich_lib.ensure_external_library(
+                "http://192.168.1.50:2283",
+                "user@example.com",
+                "pw",
+            )
+        self.assertTrue(logged_out)
+
 
 if __name__ == "__main__":
     unittest.main()

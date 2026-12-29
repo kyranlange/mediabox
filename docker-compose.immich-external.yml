@@ -1,0 +1,10 @@
+## Optional Docker Compose override for an Immich external photo library.
+## Activated automatically via COMPOSE_FILE in .env by mediabox.py when
+## IMMICH_EXTERNAL_PHOTODIR is configured.
+
+services:
+    immich-server:
+        volumes:
+            # Read-write mount lets Immich index external photos in place,
+            # delete external originals from the UI, and write XMP sidecars.
+            - '${IMMICH_EXTERNAL_PHOTODIR}:/external-photos:rw'

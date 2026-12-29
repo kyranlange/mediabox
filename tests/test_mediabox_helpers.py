@@ -149,6 +149,7 @@ class TestEnvHelpers(unittest.TestCase):
             "APP_KEY=base64:KeepMe123==\n"
             "COMPOSE_FILE=docker-compose.yml:docker-compose.vaapi.yml\n"
             "PHOTODIR=/mnt/photos\n"
+            "IMMICH_EXTERNAL_PHOTODIR=/mnt/external-photos\n"
             "IMMICH_VERSION=v4.1.0\n"
             "IMMICH_CONFIG_FFMPEG_ACCEL=disabled\n"
             "LOG_LEVEL=debug\n"
