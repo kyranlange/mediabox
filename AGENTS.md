@@ -2,7 +2,7 @@
 
 Rules an agent would otherwise get wrong. The project overview, prerequisites, and service list are
 in `README.md` (with technical internals in `architecture.md`); the stack is defined by
-`docker-compose.yml`, `mediabox.py`, `change_vpn.py`
+`docker-compose.yml`, `mediabox.py`, `change_vpn.py`, `setup_syncthing_client.py`
 (with thin `mediabox.sh`/`change_vpn.sh` shims), `lib/`, `prep/`, and `plex-meta-manager/`.
 
 ## Project Instructions
@@ -179,7 +179,7 @@ Validation commands safe to run in a checkout without starting the stack:
 - Python and shim syntax and unit tests (without Dagger):
   ```bash
   bash -n mediabox.sh change_vpn.sh
-  python3 -m py_compile mediabox.py change_vpn.py lib/*.py tests/*.py
+  python3 -m py_compile mediabox.py change_vpn.py setup_syncthing_client.py lib/*.py tests/*.py
   python3 -m unittest discover -s tests -v
   ```
 - YAML syntax:

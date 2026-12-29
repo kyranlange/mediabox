@@ -670,8 +670,82 @@ def _prompt_immich_import_source(
             print(f"Invalid import source ({exc}). Please try another path.", file=sys.stderr)
 
 
-def _provision_syncthing_gui_auth(locip: str, api_key: str) -> None:
-    """Optionally set Syncthing's Web UI username and password when unconfigured."""
+def _provision_syncthing_folders(
+    base_url: str,
+    api_key: str,
+    *,
+    external_photo_dir: str = "",
+) -> None:
+    """Idempotently provision Mediabox's NAS Syncthing folders and seed .stignore."""
+    created_folders: list[str] = []
+    try:
+        if syncthing_lib.ensure_folder(
+            base_url,
+            api_key,
+            folder_id=syncthing_lib.IMMICH_LIBRARY_FOLDER_ID,
+            label=syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL,
+            path=syncthing_lib.IMMICH_LIBRARY_CONTAINER_PATH,
+            folder_type="sendonly",
+            marker_name=syncthing_lib.IMMICH_LIBRARY_MARKER_NAME,
+        ):
+            created_folders.append(syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL)
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(
+            "Warning: could not provision Syncthing folder "
+            f"'{syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL}' ({exc}).",
+            file=sys.stderr,
+        )
+
+    ext_dir = external_photo_dir.strip()
+    if ext_dir:
+        try:
+            if syncthing_lib.ensure_stignore(Path(ext_dir).expanduser()):
+                print(f"Created default Syncthing ignore rules at {ext_dir}/.stignore.")
+        except (RuntimeError, OSError) as exc:
+            print(
+                f"Warning: could not seed {ext_dir}/.stignore ({exc}).",
+                file=sys.stderr,
+            )
+
+        try:
+            if syncthing_lib.ensure_folder(
+                base_url,
+                api_key,
+                folder_id=syncthing_lib.EXTERNAL_PHOTOS_FOLDER_ID,
+                label=syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL,
+                path=syncthing_lib.EXTERNAL_PHOTOS_CONTAINER_PATH,
+                folder_type="sendreceive",
+                staggered_max_age_days=syncthing_lib.DEFAULT_STAGGERED_MAX_AGE_DAYS,
+            ):
+                created_folders.append(syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL)
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(
+                "Warning: could not provision Syncthing folder "
+                f"'{syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL}' ({exc}).",
+                file=sys.stderr,
+            )
+
+    if created_folders:
+        print(f"Configured Syncthing folder(s): {', '.join(created_folders)}.")
+        try:
+            status = syncthing_lib.get_system_status(base_url, api_key)
+        except (RuntimeError, ValueError, OSError):
+            status = {}
+        my_id = str(status.get("myID", "")).strip()
+        if my_id:
+            print(
+                f"Syncthing NAS Device ID: {my_id} "
+                "(pair a Linux laptop with ./setup_syncthing_client.py)."
+            )
+
+
+def _provision_syncthing_gui_auth(
+    locip: str,
+    api_key: str,
+    *,
+    external_photo_dir: str = "",
+) -> None:
+    """Provision NAS Syncthing folders, then optionally set Web UI login when unconfigured."""
     if SYNCTHING_READY_WAIT_TIMEOUT <= 0 or not api_key.strip():
         return
     base_url = f"http://{locip}:8384"
@@ -686,6 +760,9 @@ def _provision_syncthing_gui_auth(locip: str, api_key: str) -> None:
                 file=sys.stderr,
             )
             return
+        # Provision folders before PATCH /rest/config/gui, which briefly reloads
+        # Syncthing's HTTP listener, and so folders exist even if GUI auth is skipped.
+        _provision_syncthing_folders(base_url, api_key, external_photo_dir=external_photo_dir)
         if syncthing_lib.is_gui_auth_configured(gui_cfg):
             return
         if not sys_lib.prompt_yes_no(
@@ -1567,7 +1644,9 @@ def _configure_post_launch(
         if hp_st_values:
             syncthing_api_key = hp_st_values[-1]
     if syncthing_api_key:
-        _provision_syncthing_gui_auth(locip, syncthing_api_key)
+        _provision_syncthing_gui_auth(
+            locip, syncthing_api_key, external_photo_dir=external_photo_dir
+        )
     elif SYNCTHING_READY_WAIT_TIMEOUT > 0:
         print(
             "Warning: Syncthing API key was not discovered; set a Web UI login manually "

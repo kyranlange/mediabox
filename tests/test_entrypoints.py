@@ -2911,6 +2911,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "mediabox.syncthing_lib.wait_for_gui_config",
                 return_value={"enabled": True, "user": "", "password": ""},
             ),
+            mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
             mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
             mock.patch("builtins.input", return_value="kyran"),
             mock.patch("mediabox.getpass.getpass", side_effect=lambda _p="": next(passwords)),
@@ -2953,6 +2954,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "mediabox.syncthing_lib.wait_for_gui_config",
                 return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
             ),
+            mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
             mock.patch(
                 "mediabox.sys_lib.prompt_yes_no",
                 side_effect=AssertionError("should not prompt when auth already set"),
@@ -3021,6 +3023,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "mediabox.syncthing_lib.wait_for_gui_config",
                 return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
             ) as wait_gui,
+            mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
             mock.patch("sys.stdout", io.StringIO()),
             mock.patch("sys.stderr", io.StringIO()),
         ):
@@ -3141,6 +3144,103 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
         setup_section = readme_text.split("### Setup prompts", 1)[1].split("### ", 1)[0]
         self.assertIn("syncthing", setup_section.lower())
+
+    def test_configure_post_launch_provisions_syncthing_folders_before_gui_auth_and_seeds_stignore(
+        self,
+    ):
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": ""}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+        (self.root / "homepage").mkdir()
+        mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+        mediabox.homepage_lib.fill_homepage_env_keys(
+            self.root / "homepage",
+            {
+                "HOMEPAGE_VAR_IMMICH_API_KEY": "already-set",
+                "HOMEPAGE_VAR_SYNCTHING_API_KEY": "st-key-auto",
+            },
+        )
+        ext_photos = self.root / "ext-photos"
+        ext_photos.mkdir()
+        os.chdir(self.root)
+
+        events: list[str] = []
+        folder_calls: list[dict[str, object]] = []
+
+        def fake_ensure_folder(*args, **kwargs):
+            events.append(f"folder:{kwargs['folder_id']}")
+            folder_calls.append(dict(kwargs))
+            return True
+
+        def fake_set_creds(*args, **kwargs):
+            events.append("set_gui_credentials")
+
+        out = io.StringIO()
+        passwords = iter(["st-pw-1", "st-pw-1"])
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.syncthing_lib.wait_for_gui_config",
+                return_value={"enabled": True, "user": "", "password": ""},
+            ),
+            mock.patch(
+                "mediabox.syncthing_lib.ensure_folder",
+                side_effect=fake_ensure_folder,
+            ),
+            mock.patch(
+                "mediabox.syncthing_lib.get_system_status",
+                return_value={
+                    "myID": "CS7GN2D-AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG"
+                },
+            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+            mock.patch("builtins.input", return_value="kyran"),
+            mock.patch("mediabox.getpass.getpass", side_effect=lambda _p="": next(passwords)),
+            mock.patch("mediabox.syncthing_lib.set_gui_credentials", side_effect=fake_set_creds),
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                False,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                external_photo_dir=str(ext_photos),
+                previous_external_photo_dir=str(ext_photos),
+                prompt_import_if_unset=False,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertTrue((ext_photos / ".stignore").is_file())
+        self.assertEqual(
+            events,
+            ["folder:immich-library", "folder:external-photos", "set_gui_credentials"],
+        )
+        self.assertEqual(folder_calls[0]["path"], "/data/immich-library")
+        self.assertEqual(folder_calls[0]["folder_type"], "sendonly")
+        self.assertEqual(folder_calls[0]["marker_name"], ".immich")
+        self.assertEqual(folder_calls[1]["path"], "/data/photos")
+        self.assertEqual(folder_calls[1]["folder_type"], "sendreceive")
+        self.assertEqual(folder_calls[1]["staggered_max_age_days"], 90)
+        self.assertIn("CS7GN2D-AAAAAAA", out.getvalue())
 
 
 class TestChangeVpnMain(unittest.TestCase):

@@ -82,7 +82,8 @@ class Ci:
                     "sh",
                     "-ec",
                     (
-                        "python3 -m py_compile mediabox.py change_vpn.py lib/*.py tests/*.py && "
+                        "python3 -m py_compile mediabox.py change_vpn.py setup_syncthing_client.py "
+                        "lib/*.py tests/*.py && "
                         "coverage run --source=lib -m unittest discover -s tests -v && "
                         "coverage report -m --fail-under=80"
                     ),
@@ -108,6 +109,7 @@ class Ci:
                     "--no-implicit-optional",
                     "mediabox.py",
                     "change_vpn.py",
+                    "setup_syncthing_client.py",
                     "lib",
                 ]
             )

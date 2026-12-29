@@ -182,17 +182,49 @@ See [architecture.md](architecture.md#immich) for storage template overrides, ha
 
 ### Syncthing & Multi-Device Photo Sync
 
-Syncthing is available at `http://<IP_ADDRESS>:8384` (LAN-only). On first launch, `mediabox.py` auto-populates its Homepage API key and prompts to set a Web UI login. See [architecture.md](architecture.md#syncthing) for mount and permission details.
+Syncthing is available at `http://<IP_ADDRESS>:8384` (LAN-only). `mediabox.py` automatically creates the NAS sync folders (`Immich Library` and, when `IMMICH_EXTERNAL_PHOTODIR` is set, `Photos`), populates the Homepage API key, and prompts for a Web UI login. See [architecture.md](architecture.md#syncthing) for mount, versioning, and permission details.
 
-- **Phone (Immich mobile app)**:
-  1. Install the Immich app and sign in to `http://<IP_ADDRESS>:2283` (or your Tailscale HTTPS URL below).
-  2. Open **Backup** (cloud icon), select albums to back up (Camera, Screenshots, messaging, edited copies), and enable **Automatic Background Backup** (Wi-Fi only).
-  3. Set Immich's battery optimization to **Unrestricted** so the OS does not kill background uploads.
-  4. If using Google Photos' *Free up space*, confirm recent photos show backed up in Immich first.
-- **Laptop (Syncthing)**:
-  1. Install [Syncthing](https://syncthing.net/) on the laptop and pair it with the NAS (`http://<IP_ADDRESS>:8384` → **Add Remote Device**). Because Mediabox runs Syncthing in Docker bridge mode, set the NAS device's **Addresses** on the laptop to `dynamic, tcp://<IP_ADDRESS>:22000, quic://<IP_ADDRESS>:22000` so LAN sync connects directly instead of using external relays.
-  2. **Mirror phone uploads (`Send Only` → `Receive Only`)**: on the NAS, add `/data/immich-library`, set **Folder Type** to **Send Only**, and set **Advanced → Folder Marker Name** to `.immich` (required because `/data/immich-library` is mounted read-only; if syncing a single subfolder like `/data/immich-library/<storage_label>`, create `.stfolder` inside it on the host first). Accept it on the laptop as **Receive Only** (for example `~/Pictures/Immich_Mobile`) with **Staggered File Versioning** (30–90 days).
-  3. **Sync external photo archive (`Send & Receive`, when `IMMICH_EXTERNAL_PHOTODIR` is set)**: on the NAS, share `/data/photos` as **Send & Receive**; accept on the laptop (for example `~/Pictures/Photos`) with **Staggered File Versioning** (30–90 days). Add a `.stignore` file to exclude local app databases and trash (such as `digikam4.db*`, `thumbnails-digikam.db*`, `recognition.db*`, `similarity.db*`, `.dtrash`, `**/.immich`).
+#### Phone (Immich app)
+
+1. Install the Immich app and sign in to `http://<IP_ADDRESS>:2283` (or your Tailscale URL below).
+2. Open **Backup** (cloud icon), select the albums to back up, and enable **Automatic Background Backup** (Wi-Fi only).
+3. Set Immich's battery optimization to **Unrestricted**.
+4. Before using Google Photos' *Free up space*, confirm recent photos show backed up in Immich.
+
+#### Linux laptop (quick setup)
+
+1. Install Syncthing via your package manager:
+   - Arch / EndeavourOS: `sudo pacman -S syncthing`
+   - Debian / Ubuntu: `sudo apt install syncthing`
+   - Fedora: `sudo dnf install syncthing`
+2. Get your NAS Device ID from `http://<IP_ADDRESS>:8384` (**Actions → Show ID**).
+3. Run `./setup_syncthing_client.py` as your regular user (not `sudo`) and follow the prompts.
+4. Finish pairing in NAS Syncthing (`http://<IP_ADDRESS>:8384`):
+   - Accept the new laptop device.
+   - Under **Photos** and **Immich Library**, open **Edit → Sharing** and tick the laptop.
+   - Clear **Encryption Password** if your browser password manager autofilled it (a non-blank password causes `Failed to verify encryption consistency`).
+
+#### Manual laptop setup (macOS, Windows, or custom Linux)
+
+1. Before adding `Photos` to Syncthing, create `.stignore` in your local `Photos` folder (leave `.private` out so it backs up to the NAS):
+
+   ```text
+   digikam4.db*
+   thumbnails-digikam.db*
+   recognition.db*
+   similarity.db*
+   .dtrash
+   .duplicates_quarantine
+   .non_photo_quarantine
+   **/.immich
+   ```
+
+2. Add the NAS as a remote device on the laptop:
+   - Set **Addresses** to `dynamic, tcp://<IP_ADDRESS>:22000, quic://<IP_ADDRESS>:22000` (required for direct LAN sync).
+3. Accept the laptop on the NAS and share the folders (leave **Encryption Password** blank on both sides):
+   - **Photos**: **Send & Receive**, **Staggered File Versioning** (90 days).
+   - **Immich Library**: NAS **Send Only** → laptop **Receive Only**, **Staggered File Versioning** (90 days).
+4. *(Only if recreating `/data/immich-library` manually on the NAS)* Set **Actions → Advanced → Folders → `<folder>` → Marker Name** to `.immich` (not inside the folder's Edit popup; if syncing a single subfolder, create `.stfolder` inside it on the host first).
 
 ### Remote Access & Sharing Services (Tailscale)
 
@@ -213,7 +245,7 @@ Install [Tailscale](https://tailscale.com/download) natively on the Mediabox hos
      ```
 
      *(To serve Homepage at `https://<hostname>.<tailnet>.ts.net`, proxy `--https=443 http://<IP_ADDRESS>:80` and add `<hostname>.<tailnet>.ts.net` to `HOMEPAGE_ALLOWED_HOSTS` via `docker-compose.override.yml`. Inspect routes with `tailscale serve status`.)*
-   - **Direct LAN access & Syncthing away from home (subnet routing)**: advertise your home LAN subnet from the Mediabox host so your own devices reach `<IP_ADDRESS>` (including Syncthing's `:22000`) directly:
+   - **Direct LAN access & Syncthing away from home (subnet routing)**: advertise your home LAN subnet (`CIDR_ADDRESS` from `.env`, e.g. `192.168.1.0/24` — or `<IP_ADDRESS>/32` to route only the Mediabox host) so your own devices reach `<IP_ADDRESS>` (including Syncthing's `:22000`) directly:
 
      ```bash
      echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/99-tailscale.conf
