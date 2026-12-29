@@ -366,6 +366,11 @@ def _resolve_compose_file(
         else:
             entries = [entry for entry in entries if entry != "docker-compose.immich-external.yml"]
 
+        with contextlib.suppress(OSError):
+            if override_path.is_file():
+                entries = [entry for entry in entries if entry != override_path.name]
+                entries.append(override_path.name)
+
         if (
             not vaapi_ready
             and not has_external
@@ -699,68 +704,97 @@ def _provision_immich_homepage_key(
         return None
 
 
+def _normalize_optional_path(raw: str) -> str:
+    """Normalize an optional host directory path for transition comparisons."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    try:
+        return str(Path(cleaned).expanduser().resolve())
+    except OSError:
+        return cleaned
+
+
 def _provision_immich_external_library(
     locip: str,
     *,
     external_photo_dir: str,
-    external_photo_dir_changed: bool,
+    previous_external_photo_dir: str,
     immich_creds: dict[str, str],
     immich_status: dict[str, bool],
 ) -> None:
-    """Register and trigger an initial scan for /external-photos in Immich via its API."""
+    """Register/scan /external-photos on initial setup or warn on repoint/disable transitions."""
     container_path = immich_lib.EXTERNAL_LIBRARY_CONTAINER_PATH
-    if not external_photo_dir.strip():
+    current_ext = _normalize_optional_path(external_photo_dir)
+    previous_ext = _normalize_optional_path(previous_external_photo_dir)
+
+    if not current_ext and not previous_ext:
+        return
+    if not current_ext:
+        print(
+            f"Notice: IMMICH_EXTERNAL_PHOTODIR was disabled and {container_path} is no longer "
+            "mounted; remove the unused external library under Immich Administration -> "
+            "External Libraries."
+        )
+        return
+    if previous_ext and previous_ext != current_ext:
+        print(
+            f"Notice: IMMICH_EXTERNAL_PHOTODIR changed from '{previous_ext}' to '{current_ext}' "
+            f"({container_path} now mounts the new host folder; existing assets from the previous "
+            "path will be marked offline on the next scan). Review and scan the external library "
+            "under Immich Administration -> External Libraries."
+        )
         return
 
     base_url = f"http://{locip}:2283"
     email = immich_creds.get("email", "")
     password = immich_creds.get("password", "")
+    prompted_creds = False
 
-    if not (email and password):
-        if not external_photo_dir_changed:
-            print(
-                f"Immich external photo library mounted at {container_path} "
-                "(manage under Immich Administration -> External Libraries)."
-            )
-            return
-        if IMMICH_READY_WAIT_TIMEOUT <= 0:
-            return
-        if immich_status.get("timed_out"):
-            print(
-                "Skipping Immich external library registration because Immich did not respond "
-                f"in time; add '{container_path}' under Immich Administration -> External Libraries.",
-                file=sys.stderr,
-            )
-            return
-        print("Checking Immich readiness for external photo library setup...")
-        try:
-            cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
-        except (KeyboardInterrupt, EOFError):
-            print("\nSkipping Immich external library registration.", file=sys.stderr)
-            return
-        except ValueError as exc:
-            print(
-                f"Warning: invalid Immich URL ({exc}); skipping external library registration.",
-                file=sys.stderr,
-            )
-            return
-        if cfg is None:
-            immich_status["timed_out"] = True
-            print(
-                "Warning: Immich did not respond in time "
-                "(check 'docker compose logs immich-server'); add "
-                f"'{container_path}' under Immich Administration -> External Libraries once up.",
-                file=sys.stderr,
-            )
-            return
-        if not cfg.get("isInitialized"):
-            print(
-                f"Warning: Immich has no administrator account yet; create one at {base_url} "
-                f"then add '{container_path}' under Administration -> External Libraries.",
-                file=sys.stderr,
-            )
-            return
-        try:
+    try:
+        if not (email and password):
+            if previous_ext:
+                print(
+                    f"Immich external photo library mounted at {container_path} "
+                    "(manage under Immich Administration -> External Libraries)."
+                )
+                return
+            if IMMICH_READY_WAIT_TIMEOUT <= 0:
+                return
+            if immich_status.get("timed_out"):
+                print(
+                    "Skipping Immich external library registration because Immich did not respond "
+                    f"in time; add '{container_path}' under Immich Administration -> "
+                    "External Libraries.",
+                    file=sys.stderr,
+                )
+                return
+            print("Checking Immich readiness for external photo library setup...")
+            try:
+                cfg = immich_lib.wait_for_immich_ready(base_url, timeout=IMMICH_READY_WAIT_TIMEOUT)
+            except ValueError as exc:
+                print(
+                    f"Warning: invalid Immich URL ({exc}); skipping external library registration.",
+                    file=sys.stderr,
+                )
+                return
+            if cfg is None:
+                immich_status["timed_out"] = True
+                print(
+                    "Warning: Immich did not respond in time "
+                    "(check 'docker compose logs immich-server'); add "
+                    f"'{container_path}' under Immich Administration -> External Libraries "
+                    "once up.",
+                    file=sys.stderr,
+                )
+                return
+            if not cfg.get("isInitialized"):
+                print(
+                    f"Warning: Immich has no administrator account yet; create one at {base_url} "
+                    f"then add '{container_path}' under Administration -> External Libraries.",
+                    file=sys.stderr,
+                )
+                return
             if not sys_lib.prompt_yes_no(
                 f"Sign in as an Immich admin to register and scan the external photo library "
                 f"({container_path}) now?",
@@ -774,27 +808,30 @@ def _provision_immich_external_library(
             print()
             if not password:
                 return
-        except (KeyboardInterrupt, EOFError):
-            print("\nSkipping Immich external library registration.", file=sys.stderr)
-            return
-        immich_creds["email"] = email
-        immich_creds["password"] = password
+            prompted_creds = True
 
-    try:
-        _lib_id, created = immich_lib.ensure_external_library(base_url, email, password)
-        if created:
+        try:
+            _lib_id, created = immich_lib.ensure_external_library(base_url, email, password)
+            if prompted_creds:
+                # Cache credentials only after authentication succeeds so rejected passwords
+                # are never reused by a queued post-launch photo import.
+                immich_creds["email"] = email
+                immich_creds["password"] = password
+            if created:
+                print(
+                    f"Registered Immich external photo library ({container_path}) "
+                    "and triggered an initial scan."
+                )
+            else:
+                print(f"Immich external photo library ({container_path}) is already registered.")
+        except (RuntimeError, ValueError, OSError) as exc:
             print(
-                f"Registered Immich external photo library ({container_path}) "
-                "and triggered an initial scan."
+                f"Warning: could not register Immich external photo library ({exc}); "
+                f"add '{container_path}' under Immich Administration -> External Libraries.",
+                file=sys.stderr,
             )
-        else:
-            print(f"Immich external photo library ({container_path}) is already registered.")
-    except (RuntimeError, ValueError, OSError) as exc:
-        print(
-            f"Warning: could not register Immich external photo library ({exc}); "
-            f"add '{container_path}' under Immich Administration -> External Libraries.",
-            file=sys.stderr,
-        )
+    except (KeyboardInterrupt, EOFError):
+        print("\nSkipping Immich external library registration.", file=sys.stderr)
 
 
 def _prompt_immich_photo_import(
@@ -1033,9 +1070,11 @@ def _warn_container_permissions(
             continue
         if is_dir and not writable:
             if suggest_group_write:
+                quoted = shlex.quote(str(path))
                 fix_hint = (
-                    f"  sudo chgrp -R {LOCAL_USERNAME} {shlex.quote(str(path))} && "
-                    f"sudo chmod -R g+rwX {shlex.quote(str(path))}"
+                    f"  sudo chgrp -R {LOCAL_USERNAME} {quoted} && "
+                    f"sudo chmod -R g+rwX {quoted} && "
+                    f"sudo find {quoted} -type d -exec chmod g+s {{}} +"
                 )
             else:
                 fix_hint = f"  sudo chown -R {puid}:{pgid} '{path}'"
@@ -1162,7 +1201,7 @@ def _configure_post_launch(
     plex_is_https: bool = False,
     photo_dir: str = "",
     external_photo_dir: str = "",
-    external_photo_dir_changed: bool = False,
+    previous_external_photo_dir: str = "",
     cli_version: str = immich_lib.DEFAULT_IMMICH_CLI_VERSION,
     caller_cwd: Path | None = None,
     import_source: Path | None = None,
@@ -1412,11 +1451,11 @@ def _configure_post_launch(
                 file=sys.stderr,
             )
 
-    if external_photo_dir:
+    if external_photo_dir or previous_external_photo_dir:
         _provision_immich_external_library(
             locip,
             external_photo_dir=external_photo_dir,
-            external_photo_dir_changed=external_photo_dir_changed,
+            previous_external_photo_dir=previous_external_photo_dir,
             immich_creds=immich_creds,
             immich_status=immich_status,
         )
@@ -1869,9 +1908,6 @@ def main(argv: list[str] | None = None) -> int:
         env_lib.read_env_var(env_path, "IMMICH_CLI_VERSION")
         or immich_lib.DEFAULT_IMMICH_CLI_VERSION
     ).strip()
-    external_photo_dir_changed = bool(external_photo_dir) and (
-        external_photo_dir != previous_external_photodir
-    )
     rc = _configure_post_launch(
         locip,
         daemonun,
@@ -1883,7 +1919,7 @@ def main(argv: list[str] | None = None) -> int:
         plex_is_https=plex_is_https,
         photo_dir=dirs["PHOTODIR"],
         external_photo_dir=external_photo_dir,
-        external_photo_dir_changed=external_photo_dir_changed,
+        previous_external_photo_dir=previous_external_photodir,
         cli_version=cli_version,
         caller_cwd=caller_cwd,
         import_source=import_source,

@@ -2132,6 +2132,18 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 ),
                 "docker-compose.yml:docker-compose.immich-external.yml:docker-compose.override.yml",
             )
+            # Creating docker-compose.override.yml after COMPOSE_FILE is already set appends it last.
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    None,
+                    None,
+                    existing_compose_file="docker-compose.yml:docker-compose.immich-external.yml",
+                    external_photo_dir="/mnt/ext-photos",
+                    dri_path=missing_dri,
+                    override_path=override_present,
+                ),
+                "docker-compose.yml:docker-compose.immich-external.yml:docker-compose.override.yml",
+            )
             # Clearing external photo dir strips docker-compose.immich-external.yml cleanly.
             self.assertIsNone(
                 mediabox._resolve_compose_file(
@@ -2240,6 +2252,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         output = err.getvalue()
         self.assertIn(str(ext_dir), output)
         self.assertIn("external", output.lower())
+        self.assertIn("chmod g+s", output)
 
     def test_main_setup_configures_external_photo_library_and_registers_via_api(self):
         with tempfile.TemporaryDirectory() as media_tmp:
@@ -2453,7 +2466,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 113,
                 photo_dir=str(self.root / "immich-managed"),
                 external_photo_dir=str(self.root / "ext-photos"),
-                external_photo_dir_changed=True,
+                previous_external_photo_dir="",
                 prompt_import_if_unset=False,
             )
         self.assertEqual(rc, 0)
@@ -2464,7 +2477,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         )
 
         # Case 2: Subsequent upgrade with HOMEPAGE_VAR_IMMICH_API_KEY already set and
-        # unchanged external_photo_dir does NOT prompt for Immich login.
+        # unchanged external_photo_dir (even with trailing slash in old .env) does NOT prompt.
         out2 = io.StringIO()
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
@@ -2492,12 +2505,209 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 113,
                 photo_dir=str(self.root / "immich-managed"),
                 external_photo_dir=str(self.root / "ext-photos"),
-                external_photo_dir_changed=False,
+                previous_external_photo_dir=f"{self.root / 'ext-photos'}/",
                 prompt_import_if_unset=False,
             )
         self.assertEqual(rc2, 0)
         ensure_ext2.assert_not_called()
         self.assertIn("/external-photos", out2.getvalue())
+
+    def test_external_library_auth_failure_ctrl_c_and_lifecycle_transitions(self):
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": ""}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+        (self.root / "homepage").mkdir()
+        mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+        mediabox.homepage_lib.fill_homepage_env_keys(
+            self.root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-set-key"}
+        )
+        import_src = self.root / "import-batch"
+        import_src.mkdir()
+        os.chdir(self.root)
+
+        # Case 1: Failed auth during external library registration must NOT cache rejected
+        # credentials for a subsequent photo import.
+        inputs = iter(["admin@example.com", "good-admin@example.com"])
+        passwords = iter(["wrong-pw", "right-pw"])
+        err1 = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.immich_lib.wait_for_immich_ready",
+                return_value={"isInitialized": True},
+            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+            mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+            mock.patch("mediabox.getpass.getpass", side_effect=lambda _p="": next(passwords)),
+            mock.patch(
+                "mediabox.immich_lib.ensure_external_library",
+                side_effect=RuntimeError("Immich login failed (HTTP 401)."),
+            ),
+            mock.patch(
+                "mediabox.immich_lib.import_directory_via_cli",
+                return_value="kyran",
+            ) as import_cli,
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err1),
+        ):
+            rc1 = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                True,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                external_photo_dir=str(self.root / "ext-new"),
+                previous_external_photo_dir="",
+                import_source=import_src,
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc1, 0)
+        import_cli.assert_called_once()
+        self.assertEqual(import_cli.call_args.args[1], "good-admin@example.com")
+        self.assertEqual(import_cli.call_args.args[2], "right-pw")
+
+        # Case 2: Ctrl-C during ensure_external_library skips cleanly and returns 0.
+        err2 = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.immich_lib.wait_for_immich_ready",
+                return_value={"isInitialized": True},
+            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+            mock.patch("builtins.input", return_value="admin@example.com"),
+            mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
+            mock.patch(
+                "mediabox.immich_lib.ensure_external_library",
+                side_effect=KeyboardInterrupt,
+            ),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err2),
+        ):
+            rc2 = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                True,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                external_photo_dir=str(self.root / "ext-new"),
+                previous_external_photo_dir="",
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc2, 0)
+        self.assertIn("Skipping Immich external library registration", err2.getvalue())
+
+        # Case 3: Repointing X -> Y warns about offline assets and does not prompt to register.
+        out3 = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=AssertionError("should not prompt on repoint"),
+            ),
+            mock.patch("mediabox.immich_lib.ensure_external_library") as ensure_repoint,
+            mock.patch("sys.stdout", out3),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc3 = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                True,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                external_photo_dir=str(self.root / "ext-b"),
+                previous_external_photo_dir=str(self.root / "ext-a"),
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc3, 0)
+        ensure_repoint.assert_not_called()
+        self.assertIn("offline", out3.getvalue().lower())
+        self.assertIn("External Libraries", out3.getvalue())
+
+        # Case 4: Disabling X -> "" prints a notice to remove the orphaned library in Immich UI.
+        out4 = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch("mediabox.immich_lib.ensure_external_library") as ensure_disable,
+            mock.patch("sys.stdout", out4),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc4 = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                True,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                external_photo_dir="",
+                previous_external_photo_dir=str(self.root / "ext-a"),
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc4, 0)
+        ensure_disable.assert_not_called()
+        self.assertIn("disabled", out4.getvalue().lower())
+        self.assertIn("External Libraries", out4.getvalue())
+        self.assertIn("/external-photos", out4.getvalue())
+        self.assertNotIn("offline", out4.getvalue().lower())
+
+    def test_readme_external_library_compose_and_overlap_docs(self):
+        readme_text = (Path(__file__).resolve().parent.parent / "README.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn(
+            "On hosts without a render node, `mediabox.py` omits `COMPOSE_FILE`",
+            readme_text,
+        )
+        setup_section = readme_text.split("Setup prompts", 1)[1].split("Day One", 1)[0]
+        self.assertIn("`IMMICH_EXTERNAL_PHOTODIR`", setup_section)
+        import_line = readme_text.split("Storage layout & importing existing photos", 1)[1].split(
+            "\n", 1
+        )[0]
+        self.assertIn("IMMICH_EXTERNAL_PHOTODIR", import_line)
+        ext_section = readme_text.split("**External photo library**:", 1)[1].split("\n-", 1)[0]
+        self.assertIn("COMPOSE_FILE", ext_section)
 
 
 class TestChangeVpnMain(unittest.TestCase):
