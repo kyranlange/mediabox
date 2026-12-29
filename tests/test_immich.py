@@ -1135,6 +1135,7 @@ class TestImmichClient(unittest.TestCase):
                         "ownerId": "u-7",
                         "name": immich_lib.EXTERNAL_LIBRARY_DEFAULT_NAME,
                         "importPaths": [immich_lib.EXTERNAL_LIBRARY_CONTAINER_PATH],
+                        "exclusionPatterns": list(immich_lib.DEFAULT_EXTERNAL_EXCLUSION_PATTERNS),
                     },
                 ),
                 ("POST", "/api/libraries/lib-1/scan", None),
@@ -1257,6 +1258,77 @@ class TestImmichClient(unittest.TestCase):
                 "pw",
             )
         self.assertTrue(logged_out)
+
+    def test_parse_external_exclusion_patterns_and_custom_override(self) -> None:
+        defaults = immich_lib.parse_external_exclusion_patterns(None)
+        self.assertEqual(defaults, immich_lib.DEFAULT_EXTERNAL_EXCLUSION_PATTERNS)
+        for required in (
+            "**/.private/**",
+            "**/.*/**",
+            "**/.stfolder/**",
+            "**/.stversions/**",
+            "**/.dtrash/**",
+            "**/@eaDir/**",
+            "**/._*",
+        ):
+            self.assertIn(required, defaults)
+
+        # Explicit empty string disables default exclusions.
+        self.assertEqual(immich_lib.parse_external_exclusion_patterns(""), ())
+        self.assertEqual(immich_lib.parse_external_exclusion_patterns("   "), ())
+
+        # Comma-separated list trims whitespace and deduplicates in order.
+        self.assertEqual(
+            immich_lib.parse_external_exclusion_patterns(
+                " **/.private/** , **/tmp/** , , **/.private/** "
+            ),
+            ("**/.private/**", "**/tmp/**"),
+        )
+        with self.assertRaises(ValueError):
+            immich_lib.parse_external_exclusion_patterns("**/.private/**\nbad")
+
+        captured_payloads: list[dict[str, Any]] = []
+
+        def handler(
+            method: str, path: str, body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            if path == "/api/auth/login":
+                return _FakeResponse(201, json.dumps({"accessToken": "tok-excl", "userId": "u-1"}))
+            if path == "/api/libraries" and method == "GET":
+                return _FakeResponse(200, json.dumps([]))
+            if path == "/api/users/me":
+                return _FakeResponse(200, json.dumps({"id": "u-1", "isAdmin": True}))
+            if path == "/api/libraries" and method == "POST":
+                assert body is not None
+                captured_payloads.append(json.loads(body.decode("utf-8")))
+                return _FakeResponse(201, json.dumps({"id": "lib-excl"}))
+            if path == "/api/libraries/lib-excl/scan" and method == "POST":
+                return _FakeResponse(204, "")
+            if path == "/api/auth/logout":
+                return _FakeResponse(200, json.dumps({"successful": True}))
+            raise AssertionError(f"Unexpected {method} {path}")
+
+        with mock.patch(
+            "lib.immich.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(handler, host, port, timeout),
+        ):
+            immich_lib.ensure_external_library(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+                exclusion_patterns=("**/.private/**", "**/secret/**"),
+            )
+            immich_lib.ensure_external_library(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "pw",
+                exclusion_patterns=(),
+            )
+
+        self.assertEqual(
+            captured_payloads[0]["exclusionPatterns"], ["**/.private/**", "**/secret/**"]
+        )
+        self.assertEqual(captured_payloads[1]["exclusionPatterns"], [])
 
 
 if __name__ == "__main__":

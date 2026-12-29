@@ -15,7 +15,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import quote, urlsplit
@@ -26,6 +26,15 @@ HOMEPAGE_API_KEY_PERMISSIONS: tuple[str, ...] = ("server.statistics",)
 IMPORT_API_KEY_NAME = "Mediabox One-Time Import"
 EXTERNAL_LIBRARY_CONTAINER_PATH = "/external-photos"
 EXTERNAL_LIBRARY_DEFAULT_NAME = "External Photos"
+DEFAULT_EXTERNAL_EXCLUSION_PATTERNS: tuple[str, ...] = (
+    "**/.private/**",
+    "**/.*/**",
+    "**/.stfolder/**",
+    "**/.stversions/**",
+    "**/.dtrash/**",
+    "**/@eaDir/**",
+    "**/._*",
+)
 DEFAULT_IMMICH_CLI_VERSION = "latest"
 IMMICH_CLI_IMAGE_PREFIX = "ghcr.io/immich-app/immich-cli"
 DOCKER_RM_TIMEOUT = 15.0
@@ -414,6 +423,43 @@ def _normalize_container_import_path(path: str) -> str:
     return cleaned.rstrip("/") or "/"
 
 
+def parse_external_exclusion_patterns(raw: str | None) -> tuple[str, ...]:
+    """Parse comma-separated IMMICH_EXTERNAL_EXCLUSIONS (None -> defaults, '' -> empty)."""
+    if raw is None:
+        return DEFAULT_EXTERNAL_EXCLUSION_PATTERNS
+    if any(ord(ch) < 32 for ch in raw):
+        raise ValueError(
+            "IMMICH_EXTERNAL_EXCLUSIONS cannot contain control characters or newlines."
+        )
+    cleaned = raw.strip()
+    if not cleaned:
+        return ()
+    patterns: list[str] = []
+    seen: set[str] = set()
+    for part in cleaned.split(","):
+        item = part.strip()
+        if item and item not in seen:
+            seen.add(item)
+            patterns.append(item)
+    return tuple(patterns)
+
+
+def _normalize_exclusion_patterns(exclusion_patterns: Iterable[str] | None) -> list[str]:
+    """Validate and normalize exclusion patterns for POST /api/libraries."""
+    if exclusion_patterns is None:
+        return list(DEFAULT_EXTERNAL_EXCLUSION_PATTERNS)
+    patterns: list[str] = []
+    seen: set[str] = set()
+    for raw in exclusion_patterns:
+        if any(ord(ch) < 32 for ch in raw):
+            raise ValueError("External library exclusion pattern cannot contain control chars.")
+        item = raw.strip()
+        if item and item not in seen:
+            seen.add(item)
+            patterns.append(item)
+    return patterns
+
+
 def ensure_external_library(
     base_url: str,
     email: str,
@@ -421,6 +467,7 @@ def ensure_external_library(
     *,
     import_path: str = EXTERNAL_LIBRARY_CONTAINER_PATH,
     name: str = EXTERNAL_LIBRARY_DEFAULT_NAME,
+    exclusion_patterns: Iterable[str] | None = None,
     scan: bool = True,
     request_timeout: float = 10.0,
     warning_stream: TextIO | None = None,
@@ -434,6 +481,7 @@ def ensure_external_library(
     if not email.strip() or not password:
         raise ValueError("Immich login email and password must be non-empty.")
     normalized_path = _normalize_container_import_path(import_path)
+    normalized_exclusions = _normalize_exclusion_patterns(exclusion_patterns)
     lib_name = name.strip() or EXTERNAL_LIBRARY_DEFAULT_NAME
 
     login_status, login_data = _json_request(
@@ -496,6 +544,7 @@ def ensure_external_library(
                 "ownerId": owner_id,
                 "name": lib_name,
                 "importPaths": [normalized_path],
+                "exclusionPatterns": normalized_exclusions,
             },
             bearer_token=access_token,
             timeout=request_timeout,

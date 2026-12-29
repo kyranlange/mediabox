@@ -720,6 +720,7 @@ def _provision_immich_external_library(
     *,
     external_photo_dir: str,
     previous_external_photo_dir: str,
+    exclusion_patterns: tuple[str, ...] | None = None,
     immich_creds: dict[str, str],
     immich_status: dict[str, bool],
 ) -> None:
@@ -811,7 +812,12 @@ def _provision_immich_external_library(
             prompted_creds = True
 
         try:
-            _lib_id, created = immich_lib.ensure_external_library(base_url, email, password)
+            _lib_id, created = immich_lib.ensure_external_library(
+                base_url,
+                email,
+                password,
+                exclusion_patterns=exclusion_patterns,
+            )
             if prompted_creds:
                 # Cache credentials only after authentication succeeds so rejected passwords
                 # are never reused by a queued post-launch photo import.
@@ -1202,6 +1208,7 @@ def _configure_post_launch(
     photo_dir: str = "",
     external_photo_dir: str = "",
     previous_external_photo_dir: str = "",
+    external_exclusions: tuple[str, ...] | None = None,
     cli_version: str = immich_lib.DEFAULT_IMMICH_CLI_VERSION,
     caller_cwd: Path | None = None,
     import_source: Path | None = None,
@@ -1456,6 +1463,7 @@ def _configure_post_launch(
             locip,
             external_photo_dir=external_photo_dir,
             previous_external_photo_dir=previous_external_photo_dir,
+            exclusion_patterns=external_exclusions,
             immich_creds=immich_creds,
             immich_status=immich_status,
         )
@@ -1908,6 +1916,12 @@ def main(argv: list[str] | None = None) -> int:
         env_lib.read_env_var(env_path, "IMMICH_CLI_VERSION")
         or immich_lib.DEFAULT_IMMICH_CLI_VERSION
     ).strip()
+    external_exclusions_raw = env_lib.read_env_var(env_path, "IMMICH_EXTERNAL_EXCLUSIONS")
+    try:
+        external_exclusions = immich_lib.parse_external_exclusion_patterns(external_exclusions_raw)
+    except ValueError as exc:
+        print(f"Warning: {exc}; using default Immich external exclusions.", file=sys.stderr)
+        external_exclusions = immich_lib.DEFAULT_EXTERNAL_EXCLUSION_PATTERNS
     rc = _configure_post_launch(
         locip,
         daemonun,
@@ -1920,6 +1934,7 @@ def main(argv: list[str] | None = None) -> int:
         photo_dir=dirs["PHOTODIR"],
         external_photo_dir=external_photo_dir,
         previous_external_photo_dir=previous_external_photodir,
+        external_exclusions=external_exclusions,
         cli_version=cli_version,
         caller_cwd=caller_cwd,
         import_source=import_source,

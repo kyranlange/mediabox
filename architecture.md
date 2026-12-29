@@ -1,0 +1,44 @@
+# Mediabox Architecture & Technical Reference
+
+Technical details, Compose overlays, permission invariants, and override knobs for Mediabox services. For installation and day-one usage, see [README.md](README.md).
+
+## Immich
+
+### Containers, Permissions, and Upgrades
+
+- **Topology:** `immich-server`, `immich-machine-learning`, `immich-postgres`, and `immich-redis` share the dedicated `immich` bridge network (`immich-postgres` and `immich-redis` publish no host ports).
+- **Users & permissions:** `immich-server`, `immich-machine-learning`, and `immich-redis` run as `user: "${PUID}:${PGID}"` (`mediabox`) with `no-new-privileges:true`. `mediabox.py` applies group-writable (`2775`) permissions to `${PHOTODIR}`, `immich/cache`, and `immich/model-cache` when the operator belongs to group `mediabox`. `immich-postgres` keeps its upstream entrypoint (UID `999`, mode `0700` on `immich/postgres/`) for `initdb` compatibility and database isolation; generated database credentials live in `immich/.env` (`chmod 600`).
+- **WUD exclusion:** All four Immich containers set `wud.trigger.exclude=dockercompose.local` so server and ML stay version-matched (`${IMMICH_VERSION:-v4}`) and PostgreSQL/VectorChord never undergo unplanned major upgrades.
+
+### Storage Layout and Template
+
+- `docker-compose.yml` enables Immich's storage template via `IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=${IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED:-true}` and `IMMICH_CONFIG_STORAGE_TEMPLATE_TEMPLATE={{y}}/{{MM}}/{{filename}}`, organizing managed uploads under `${PHOTODIR}/library/<storage_label>/YYYY/MM/<filename>`.
+- Those two fields are locked read-only in Immich's UI while set via environment variables:
+  - Set `IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=false` in `.env` to disable.
+  - Override `IMMICH_CONFIG_STORAGE_TEMPLATE_TEMPLATE` in `docker-compose.override.yml` if you want a different pattern.
+  - Run Immich's **Storage Template Migration** job under **Administration → Jobs** to reorganize pre-existing uploads out of `${PHOTODIR}/upload/` or after changing an existing user's storage label.
+- When `PHOTODIR` changes on an already-initialized database, `mediabox.py` migrates Immich's six system folders (`backups`, `encoded-video`, `library`, `profile`, `thumbs`, `upload`) before overwriting `.env` or starting containers.
+
+### Admin, Storage Label, and API Key Provisioning
+
+- When `HOMEPAGE_VAR_IMMICH_API_KEY` is blank in `homepage/.env`, `mediabox.py` prompts post-launch to create the initial admin or sign in as an existing admin, mints a `server.statistics`-only API key into `homepage/.env`, revokes the temporary login session, and recreates Homepage without storing the password.
+- Immich's `POST /api/auth/admin-sign-up` assigns `storageLabel: "admin"` by default. On fresh sign-up, `mediabox.py` replaces `"admin"` with the label entered during setup; on upgrades and `--import-immich`, existing labels are preserved (change an existing user's label under **Administration → Users → Edit**).
+
+### External Photo Library
+
+- Setting `IMMICH_EXTERNAL_PHOTODIR` activates `docker-compose.immich-external.yml` via `COMPOSE_FILE` in `.env`, mounting `${IMMICH_EXTERNAL_PHOTODIR}:/external-photos:rw` into `immich-server`. Read-write access lets Immich delete external originals (after Immich Trash is emptied) and write XMP sidecars; `mediabox.py` warns with a `chgrp`/`chmod`/`g+s` command if `mediabox` lacks write access.
+- Before stopping containers, `mediabox.py` verifies `IMMICH_EXTERNAL_PHOTODIR` is an existing real directory (not a symlink) disjoint from `PHOTODIR` and the Mediabox repository.
+- On initial enablement, `mediabox.py` idempotently registers `/external-photos` via `POST /api/libraries` with default exclusion patterns (`**/.private/**`, `**/.*/**`, `**/.stfolder/**`, `**/.stversions/**`, `**/.dtrash/**`, `**/@eaDir/**`, `**/._*`) and triggers an initial scan (`POST /api/libraries/{id}/scan`). Override the patterns in `.env` with comma-separated `IMMICH_EXTERNAL_EXCLUSIONS=...` (or `IMMICH_EXTERNAL_EXCLUSIONS=` to clear defaults).
+- Extra external mounts can be added in `docker-compose.override.yml`; re-run `./mediabox.sh` (or append `:docker-compose.override.yml` to `COMPOSE_FILE` in `.env`) so Docker Compose loads the override whenever `COMPOSE_FILE` is set.
+- Enter `none` at the `IMMICH_EXTERNAL_PHOTODIR` prompt on an upgrade to disable the mount, then remove the unused library under **Administration → External Libraries**.
+
+### Importing Existing Photos (`immich-cli`)
+
+- Upfront import setup in `./mediabox.sh` and standalone `./mediabox.sh --import-immich [PATH]` validate that the source directory does not overlap `PHOTODIR`, `IMMICH_EXTERNAL_PHOTODIR`, or the Mediabox repository.
+- Uploads run in an ephemeral non-root `ghcr.io/immich-app/immich-cli:latest` container as the operator's UID/GID with `/import:ro` and a temporary `chmod 600` `auth.yml` mounted via `IMMICH_CONFIG_DIR` (keeping `IMMICH_API_KEY` out of Docker `Config.Env`). The temporary upload API key, config directory, and login session are removed in `finally`.
+
+### Hardware Video Transcoding (VAAPI)
+
+- When `/dev/dri/renderD*` and the host `render`/`video` groups exist, `mediabox.py` adds `docker-compose.vaapi.yml` to `COMPOSE_FILE` in `.env` (preserving custom `COMPOSE_FILE` entries and keeping `docker-compose.override.yml` last), mounting `/dev/dri` and enabling `IMMICH_CONFIG_FFMPEG_ACCEL=vaapi` and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=true`.
+- On hosts without a render node, `mediabox.py` omits `docker-compose.vaapi.yml` (omitting `COMPOSE_FILE` when no other overlay or custom file is active) and falls back to CPU transcoding.
+- On hosts whose render node lacks VAAPI support (for example NVIDIA), set `IMMICH_CONFIG_FFMPEG_ACCEL=disabled` and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=false` in `.env`.

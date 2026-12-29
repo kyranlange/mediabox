@@ -1436,9 +1436,11 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
 
     def test_docs_cover_immich_storage_template_lock_and_cli_exception(self):
         repo_root = Path(__file__).resolve().parent.parent
+        arch_text = (repo_root / "architecture.md").read_text(encoding="utf-8")
+        self.assertIn("IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=false", arch_text)
+        self.assertIn("Storage Template Migration", arch_text)
         readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
-        self.assertIn("IMMICH_CONFIG_STORAGE_TEMPLATE_ENABLED=false", readme_text)
-        self.assertIn("Storage Template Migration", readme_text)
+        self.assertIn("architecture.md", readme_text)
         agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("IMMICH_CONFIG_STORAGE_TEMPLATE_", agents_text)
         self.assertIn("immich-cli", agents_text)
@@ -2350,6 +2352,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 "http://192.168.1.50:2283",
                 "admin@example.com",
                 "admin-pw",
+                exclusion_patterns=mediabox.immich_lib.DEFAULT_EXTERNAL_EXCLUSION_PATTERNS,
             )
 
     def test_upgrade_aborts_before_stop_when_external_photo_dir_overlaps_photodir(self):
@@ -2474,6 +2477,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             "http://192.168.1.50:2283",
             "admin@example.com",
             "immich-pw-123",
+            exclusion_patterns=None,
         )
 
         # Case 2: Subsequent upgrade with HOMEPAGE_VAR_IMMICH_API_KEY already set and
@@ -2693,21 +2697,113 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertNotIn("offline", out4.getvalue().lower())
 
     def test_readme_external_library_compose_and_overlap_docs(self):
-        readme_text = (Path(__file__).resolve().parent.parent / "README.md").read_text(
-            encoding="utf-8"
-        )
+        repo_root = Path(__file__).resolve().parent.parent
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        arch_text = (repo_root / "architecture.md").read_text(encoding="utf-8")
         self.assertNotIn(
             "On hosts without a render node, `mediabox.py` omits `COMPOSE_FILE`",
-            readme_text,
+            readme_text + arch_text,
         )
         setup_section = readme_text.split("Setup prompts", 1)[1].split("Day One", 1)[0]
         self.assertIn("`IMMICH_EXTERNAL_PHOTODIR`", setup_section)
-        import_line = readme_text.split("Storage layout & importing existing photos", 1)[1].split(
-            "\n", 1
-        )[0]
-        self.assertIn("IMMICH_EXTERNAL_PHOTODIR", import_line)
-        ext_section = readme_text.split("**External photo library**:", 1)[1].split("\n-", 1)[0]
+        import_section = arch_text.split("### Importing Existing Photos", 1)[1].split("\n### ", 1)[
+            0
+        ]
+        self.assertIn("IMMICH_EXTERNAL_PHOTODIR", import_section)
+        ext_section = arch_text.split("### External Photo Library", 1)[1].split("\n### ", 1)[0]
         self.assertIn("COMPOSE_FILE", ext_section)
+
+    def test_main_setup_passes_custom_immich_external_exclusions_from_env(self):
+        with tempfile.TemporaryDirectory() as media_tmp:
+            media_root = Path(media_tmp)
+            photo_dir = media_root / "immich-managed"
+            photo_dir.mkdir()
+            ext_dir = media_root / "existing-archive"
+            ext_dir.mkdir()
+
+            env_path = self._seed_existing_env()
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8").replace(
+                    "PHOTODIR=/tmp/photos\n",
+                    f"PHOTODIR={photo_dir}\n"
+                    "IMMICH_EXTERNAL_EXCLUSIONS=**/.private/**,**/drafts/**\n",
+                ),
+                encoding="utf-8",
+            )
+            (self.root / "delugevpn" / "config").mkdir(parents=True)
+            (self.root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": "", "move_completed": True}),
+                encoding="utf-8",
+            )
+            (self.root / "jackett" / "Jackett").mkdir(parents=True)
+            (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+                encoding="utf-8",
+            )
+            (self.root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+            mediabox.homepage_lib.fill_homepage_env_keys(
+                self.root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-set-key"}
+            )
+
+            inputs = iter(["", "", "", "", "", "", "", "", str(ext_dir), "", "admin@example.com"])
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                if args[:3] == ["docker", "ps", "-a"]:
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(mediabox, "REPO_ROOT", self.root),
+                mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+                mock.patch("mediabox.os.geteuid", return_value=1000),
+                mock.patch(
+                    "mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())
+                ),
+                mock.patch("mediabox.sys_lib.get_group_gid", return_value=None),
+                mock.patch(
+                    "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                    return_value=("192.168.1.50", "192.168.1.0/24"),
+                ),
+                mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                mock.patch(
+                    "mediabox.sys_lib.prompt_yes_no",
+                    side_effect=[False, False, False, False, False, True],
+                ),
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("mediabox.getpass.getpass", return_value="admin-pw"),
+                mock.patch(
+                    "mediabox.plex_lib.discover_plex_url",
+                    return_value=("http://192.168.1.50:32400", False),
+                ),
+                mock.patch(
+                    "mediabox.immich_lib.wait_for_immich_ready",
+                    return_value={"isInitialized": True},
+                ),
+                mock.patch(
+                    "mediabox.immich_lib.ensure_external_library",
+                    return_value=("lib-custom", True),
+                ) as ensure_ext,
+                mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+                mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                mock.patch("lib.migrate.subprocess.run", side_effect=fake_run),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                rc = mediabox.main()
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                mediabox.env_lib.read_env_var(env_path, "IMMICH_EXTERNAL_EXCLUSIONS"),
+                "**/.private/**,**/drafts/**",
+            )
+            ensure_ext.assert_called_once_with(
+                "http://192.168.1.50:2283",
+                "admin@example.com",
+                "admin-pw",
+                exclusion_patterns=("**/.private/**", "**/drafts/**"),
+            )
 
 
 class TestChangeVpnMain(unittest.TestCase):
