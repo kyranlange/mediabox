@@ -96,6 +96,21 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn('key: "{{HOMEPAGE_VAR_IMMICH_API_KEY}}"', immich_block)
         self.assertIn("version: 2", immich_block)
 
+    def test_syncthing_service_card_uses_widget_and_api_key(self):
+        services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
+        text = services_yaml.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^    - Syncthing:\n(.*?)(?=^    - |\Z)", text)
+        self.assertIsNotNone(match, "Syncthing service card missing from prep/services.yaml")
+        assert match is not None
+        st_block = match.group(1)
+        self.assertIn('icon: "syncthing.png"', st_block)
+        self.assertIn('href: "http://locip:8384"', st_block)
+        self.assertIn("container: syncthing", st_block)
+        self.assertIn("type: syncthing", st_block)
+        self.assertIn("url: http://locip:8384", st_block)
+        self.assertIn('key: "{{HOMEPAGE_VAR_SYNCTHING_API_KEY}}"', st_block)
+        self.assertIn("HOMEPAGE_VAR_SYNCTHING_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
+
     def test_set_homepage_plex_url_updates_defaults_but_preserves_custom_url(self):
         hdir = self.root / "homepage"
         homepage.ensure_homepage_env(hdir)

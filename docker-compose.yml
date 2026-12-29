@@ -668,6 +668,34 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
+    # SYNCTHING
+    # ----------------------------------------
+    syncthing:
+        image: syncthing/syncthing:latest
+        container_name: syncthing
+        hostname: ${HOSTNAME}
+        restart: unless-stopped
+        network_mode: "bridge"
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            - TZ=${TZ}
+            - UMASK=002
+            - STHOMEDIR=/var/syncthing/config
+        ports:
+            # Bind Web UI and sync listeners to the LAN host IP (never 0.0.0.0).
+            - '${IP_ADDRESS}:8384:8384'
+            - '${IP_ADDRESS}:22000:22000/tcp'
+            - '${IP_ADDRESS}:22000:22000/udp'
+            - '${IP_ADDRESS}:21027:21027/udp'
+        volumes:
+            - './syncthing:/var/syncthing'
+            # Read-only mount enforces Send-Only mirroring of Immich's managed library.
+            - '${PHOTODIR}/library:/data/immich-library:ro'
+            - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
     # TAUTULLI
     # ----------------------------------------
     tautulli:

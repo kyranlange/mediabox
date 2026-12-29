@@ -83,6 +83,24 @@ class TestKeyParsers(unittest.TestCase):
         self.assertIsNone(discovery.parse_plex_token('<Preferences PlexOnlineToken="" />'))
         self.assertIsNone(discovery.parse_plex_token("<Preferences bad"))
 
+    def test_parse_syncthing_api_key(self):
+        xml = (
+            '<configuration version="37">'
+            '<gui enabled="true"><address>0.0.0.0:8384</address>'
+            "<apikey>syncthing_api_key_123</apikey></gui>"
+            "</configuration>"
+        )
+        self.assertEqual(discovery.parse_syncthing_api_key(xml), "syncthing_api_key_123")
+        self.assertIsNone(
+            discovery.parse_syncthing_api_key("<configuration><gui /></configuration>")
+        )
+        self.assertIsNone(
+            discovery.parse_syncthing_api_key(
+                "<configuration><gui><apikey>has space</apikey></gui></configuration>"
+            )
+        )
+        self.assertIsNone(discovery.parse_syncthing_api_key("<broken"))
+
 
 class TestDiscoverServiceApiKeys(unittest.TestCase):
     def setUp(self):
@@ -118,6 +136,10 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
             "plex/Library/Application Support/Plex Media Server/Preferences.xml",
             '<Preferences PlexOnlineToken="plex_tok_6" />',
         )
+        self._write_file(
+            "syncthing/config/config.xml",
+            "<configuration><gui><apikey>syncthing_key_7</apikey></gui></configuration>",
+        )
 
         runner_calls: list[list[str]] = []
 
@@ -137,6 +159,7 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
                 "sabnzbd": "sab_key_4",
                 "tautulli": "tautulli_key_5",
                 "plex": "plex_tok_6",
+                "syncthing": "syncthing_key_7",
             },
         )
         self.assertEqual(res.warnings, [])

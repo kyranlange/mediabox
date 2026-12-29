@@ -42,3 +42,12 @@ Technical details, Compose overlays, permission invariants, and override knobs f
 - When `/dev/dri/renderD*` and the host `render`/`video` groups exist, `mediabox.py` adds `docker-compose.vaapi.yml` to `COMPOSE_FILE` in `.env` (preserving custom `COMPOSE_FILE` entries and keeping `docker-compose.override.yml` last), mounting `/dev/dri` and enabling `IMMICH_CONFIG_FFMPEG_ACCEL=vaapi` and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=true`.
 - On hosts without a render node, `mediabox.py` omits `docker-compose.vaapi.yml` (omitting `COMPOSE_FILE` when no other overlay or custom file is active) and falls back to CPU transcoding.
 - On hosts whose render node lacks VAAPI support (for example NVIDIA), set `IMMICH_CONFIG_FFMPEG_ACCEL=disabled` and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=false` in `.env`.
+
+## Syncthing
+
+- **Container & permissions:** Runs official `syncthing/syncthing:latest` as `user: "${PUID}:${PGID}"` (`mediabox`) with `no-new-privileges:true`, `UMASK=002`, and `STHOMEDIR=/var/syncthing/config`. Config and state live under `./syncthing/` (gitignored; `mediabox.py` pre-creates `syncthing/config` and applies group-writable `2775` permissions).
+- **Network binding & GUI auth:** Web UI (`8384/tcp`), sync listeners (`22000/tcp`, `22000/udp`), and local discovery (`21027/udp`) bind to `${IP_ADDRESS}` rather than `0.0.0.0`. Post-launch, when Syncthing's Web UI has no login configured yet, `mediabox.py` prompts to set a username and password via `PATCH /rest/config/gui` (Syncthing hashes the password with bcrypt into `syncthing/config/config.xml` without storing plaintext credentials on disk).
+- **Mounts:**
+  - `${PHOTODIR}/library:/data/immich-library:ro` — read-only bind mount enforcing Send-Only mirroring of Immich's managed library (`mediabox.py` pre-creates `${PHOTODIR}/library` so Docker never creates it as `root:root`). Because the mount is read-only, set the Syncthing folder's **Folder Marker Name** (Advanced → `markerName`) to `.immich` (Immich's existing marker) when configuring a Send-Only folder on `/data/immich-library`, or create `.stfolder` on the host.
+  - `${IMMICH_EXTERNAL_PHOTODIR}:/data/photos:rw` — enabled automatically via `docker-compose.immich-external.yml` whenever `IMMICH_EXTERNAL_PHOTODIR` is set, allowing two-way sync of the external photo archive.
+- **Homepage widget:** `lib/discovery.py` auto-discovers `<gui><apikey>` from `syncthing/config/config.xml` into `HOMEPAGE_VAR_SYNCTHING_API_KEY` in `homepage/.env`.

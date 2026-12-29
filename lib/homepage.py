@@ -36,6 +36,7 @@ HOMEPAGE_VAR_KEYS: tuple[str, ...] = (
     "HOMEPAGE_VAR_JELLYFIN_API_KEY",
     "HOMEPAGE_VAR_AUDIOBOOKSHELF_API_KEY",
     "HOMEPAGE_VAR_IMMICH_API_KEY",
+    "HOMEPAGE_VAR_SYNCTHING_API_KEY",
 )
 
 _PLEX_DIRECT_URL_RE = re.compile(r"^https://\d+-\d+-\d+-\d+\.[0-9a-f]{16,64}\.plex\.direct:\d+$")

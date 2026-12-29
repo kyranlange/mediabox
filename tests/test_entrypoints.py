@@ -2805,6 +2805,171 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 exclusion_patterns=("**/.private/**", "**/drafts/**"),
             )
 
+    def test_syncthing_compose_overlay_gitignore_and_permissions(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        speedtest_vpn_idx = compose_text.index("    speedtest-vpn:\n")
+        syncthing_idx = compose_text.index("    syncthing:\n")
+        tautulli_idx = compose_text.index("    tautulli:\n")
+        self.assertLess(speedtest_vpn_idx, syncthing_idx)
+        self.assertLess(syncthing_idx, tautulli_idx)
+
+        st_block = compose_text[syncthing_idx:tautulli_idx]
+        self.assertIn("image: syncthing/syncthing:latest", st_block)
+        self.assertIn('user: "${PUID}:${PGID}"', st_block)
+        self.assertIn("no-new-privileges:true", st_block)
+        self.assertIn("'${IP_ADDRESS}:8384:8384'", st_block)
+        self.assertIn("'${IP_ADDRESS}:22000:22000/tcp'", st_block)
+        self.assertIn("'${IP_ADDRESS}:22000:22000/udp'", st_block)
+        self.assertIn("'${IP_ADDRESS}:21027:21027/udp'", st_block)
+        self.assertIn("'./syncthing:/var/syncthing'", st_block)
+        self.assertIn("'${PHOTODIR}/library:/data/immich-library:ro'", st_block)
+
+        ext_text = (repo_root / "docker-compose.immich-external.yml").read_text(encoding="utf-8")
+        self.assertIn("syncthing:", ext_text)
+        self.assertIn("'${IMMICH_EXTERNAL_PHOTODIR}:/data/photos:rw'", ext_text)
+
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("syncthing", gitignore_lines)
+        self.assertIn("syncthing/config", mediabox.SERVICE_DIRS)
+
+        # _resolve_media_directories creates PHOTODIR/library so Docker never creates it as root.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            photo_dir = base / "immich-data"
+            resolved = mediabox._resolve_media_directories(
+                {
+                    "DLDIR": str(base / "dl"),
+                    "TVDIR": str(base / "tv"),
+                    "MISCDIR": str(base / "misc"),
+                    "MOVIEDIR": str(base / "movies"),
+                    "MUSICDIR": str(base / "music"),
+                    "BOOKDIR": str(base / "books"),
+                    "PODCASTDIR": str(base / "podcasts"),
+                    "PHOTODIR": str(photo_dir),
+                }
+            )
+            self.assertTrue((Path(resolved["PHOTODIR"]) / "library").is_dir())
+
+        # _warn_container_permissions checks syncthing/config and PHOTODIR/library.
+        err = io.StringIO()
+        (self.root / "photos" / "library").mkdir(parents=True)
+        (self.root / "syncthing" / "config").mkdir(parents=True)
+        (self.root / "immich" / "cache").mkdir(parents=True)
+        (self.root / "immich" / "model-cache").mkdir(parents=True)
+        os.chdir(self.root)
+        with (
+            mock.patch("mediabox.migrate.check_dir_writable_by_ids", return_value=False),
+            mock.patch("sys.stderr", err),
+        ):
+            mediabox._warn_container_permissions(112, 113, "/tmp/books", str(self.root / "photos"))
+        output = err.getvalue()
+        self.assertIn("syncthing", output)
+        self.assertIn("syncthing/config", output)
+        self.assertIn(str(self.root / "photos" / "library"), output)
+
+    def test_configure_post_launch_provisions_syncthing_gui_auth_once_without_leaking(self):
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": ""}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+        (self.root / "homepage").mkdir()
+        mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+        mediabox.homepage_lib.fill_homepage_env_keys(
+            self.root / "homepage",
+            {
+                "HOMEPAGE_VAR_IMMICH_API_KEY": "already-set",
+                "HOMEPAGE_VAR_SYNCTHING_API_KEY": "st-key-secret",
+            },
+        )
+        os.chdir(self.root)
+
+        # Case 1: Unconfigured Syncthing GUI prompts for username + confirmed password.
+        passwords = iter(["mismatch-1", "mismatch-2", "syncthing-pw-99", "syncthing-pw-99"])
+        out = io.StringIO()
+        err = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.syncthing_lib.wait_for_gui_config",
+                return_value={"enabled": True, "user": "", "password": ""},
+            ),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+            mock.patch("builtins.input", return_value="kyran"),
+            mock.patch("mediabox.getpass.getpass", side_effect=lambda _p="": next(passwords)),
+            mock.patch("mediabox.syncthing_lib.set_gui_credentials") as set_creds,
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                False,
+                112,
+                113,
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc, 0)
+        set_creds.assert_called_once_with(
+            "http://192.168.1.50:8384",
+            "st-key-secret",
+            "kyran",
+            "syncthing-pw-99",
+        )
+        combined = out.getvalue() + err.getvalue()
+        self.assertNotIn("syncthing-pw-99", combined)
+        self.assertNotIn("st-key-secret", combined)
+
+        # Case 2: Already-configured Syncthing GUI skips prompting silently.
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.syncthing_lib.wait_for_gui_config",
+                return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
+            ),
+            mock.patch(
+                "mediabox.sys_lib.prompt_yes_no",
+                side_effect=AssertionError("should not prompt when auth already set"),
+            ),
+            mock.patch("mediabox.syncthing_lib.set_gui_credentials") as set_creds2,
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc2 = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                True,
+                112,
+                113,
+                prompt_import_if_unset=False,
+            )
+        self.assertEqual(rc2, 0)
+        set_creds2.assert_not_called()
+
 
 class TestChangeVpnMain(unittest.TestCase):
     def setUp(self):

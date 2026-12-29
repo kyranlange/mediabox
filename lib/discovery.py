@@ -23,7 +23,7 @@ DOCKER_EXEC_TIMEOUT_SECONDS = 10.0
 # the target path is passed as positional $1 so sh never interpolates it.
 _CONTAINER_CAT_SH = 'test -f "$1" && test ! -L "$1" && exec cat -- "$1"'
 
-ConfigFormat = Literal["servarr_xml", "sabnzbd_ini", "tautulli_ini", "plex_xml"]
+ConfigFormat = Literal["servarr_xml", "sabnzbd_ini", "tautulli_ini", "plex_xml", "syncthing_xml"]
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[bytes]]
 
 
@@ -100,6 +100,15 @@ SERVICE_KEY_SOURCES: tuple[ServiceKeySource, ...] = (
         homepage_var="HOMEPAGE_VAR_PLEX_TOKEN",
         kometa_section="plex",
     ),
+    ServiceKeySource(
+        service="syncthing",
+        host_relpath=Path("syncthing/config/config.xml"),
+        container="syncthing",
+        container_path="/var/syncthing/config/config.xml",
+        format="syncthing_xml",
+        homepage_var="HOMEPAGE_VAR_SYNCTHING_API_KEY",
+        kometa_section=None,
+    ),
 )
 
 
@@ -162,6 +171,19 @@ def parse_plex_token(text: str) -> str | None:
     return value if _is_valid_api_key(value) else None
 
 
+def parse_syncthing_api_key(text: str) -> str | None:
+    """Extract <gui><apikey> from Syncthing config.xml."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    elem = root.find("gui/apikey")
+    if elem is None or elem.text is None:
+        return None
+    value = elem.text.strip()
+    return value if _is_valid_api_key(value) else None
+
+
 def _parse_service_config(source: ServiceKeySource, text: str) -> str | None:
     if source.format == "servarr_xml":
         return parse_servarr_api_key(text)
@@ -169,6 +191,8 @@ def _parse_service_config(source: ServiceKeySource, text: str) -> str | None:
         return parse_ini_section_value(text, "misc", "api_key")
     if source.format == "tautulli_ini":
         return parse_ini_section_value(text, "General", "api_key")
+    if source.format == "syncthing_xml":
+        return parse_syncthing_api_key(text)
     return parse_plex_token(text)
 
 

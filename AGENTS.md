@@ -34,7 +34,7 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   or custom scripts.
 - **Security from the start**, considered before any change is written:
   - Bind published ports to `${IP_ADDRESS}` (not `0.0.0.0`) and treat dashboards (Homepage,
-    Portainer, WUD, Kometa Quickstart, Glances, Netdata) as LAN-only on a trusted network.
+    Portainer, WUD, Kometa Quickstart, Glances, Netdata, Syncthing) as LAN-only on a trusted network.
   - Run setup scripts as a non-root user (`mediabox.py` and `change_vpn.py` exit when
     `os.geteuid() == 0`) and run containers as the `mediabox` system account (`PUID`/`PGID` or
     `user: "${PUID}:${PGID}"`).

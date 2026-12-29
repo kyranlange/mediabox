@@ -28,6 +28,7 @@ Components include:
 *   [SABnzbd Usenet download tool (routed via Gluetun VPN)](https://github.com/sabnzbd/sabnzbd)
 *   [Sonarr TV library manager](https://sonarr.tv/)
 *   [Speedtest Tracker](https://github.com/alexjustesen/speedtest-tracker) (direct and Gluetun VPN history)
+*   [Syncthing](https://syncthing.net/) (continuous file synchronization)
 *   [Tautulli Plex Media Server monitor](https://github.com/tautulli/tautulli)
 
 ## Prerequisites
@@ -115,7 +116,7 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, and Plex without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
+Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, Plex, and Syncthing without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
 
 If setup warns that it could not create a Speedtest token, create one with **Read Results** access at each tracker, then add it to `homepage/.env`:
 

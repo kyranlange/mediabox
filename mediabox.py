@@ -22,6 +22,7 @@ from lib import homepage as homepage_lib
 from lib import immich as immich_lib
 from lib import plex as plex_lib
 from lib import speedtest as speedtest_lib
+from lib import syncthing as syncthing_lib
 from lib import system as sys_lib
 from lib import vpn as vpn_lib
 
@@ -29,6 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 LOCAL_USERNAME = "mediabox"
 API_DISCOVERY_WAIT_TIMEOUT = 20.0
 IMMICH_READY_WAIT_TIMEOUT = 120.0
+SYNCTHING_READY_WAIT_TIMEOUT = 30.0
 
 ENV_HEADER = """\
 ###  ------------------------------------------------
@@ -67,6 +69,7 @@ SERVICE_DIRS: tuple[str, ...] = (
     "sonarr",
     "speedtest",
     "speedtest-vpn",
+    "syncthing/config",
     "tautulli",
     "wud/store",
 )
@@ -311,10 +314,11 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
             _safe_mkdir(target)
             resolved[key] = str(target)
 
-    # Match docker-compose.yml's `${BOOKDIR}/Audio Books:/audiobooks` and
-    # `${PHOTODIR}:/data` mounts so Docker does not auto-create them as root:root.
+    # Match docker-compose.yml's `${BOOKDIR}/Audio Books:/audiobooks`,
+    # `${PHOTODIR}:/data`, and `${PHOTODIR}/library:/data/immich-library:ro`
+    # mounts so Docker does not auto-create them as root:root.
     _safe_mkdir(Path(resolved["BOOKDIR"], "Audio Books"))
-    _safe_mkdir(Path(resolved["PHOTODIR"]))
+    _safe_mkdir(Path(resolved["PHOTODIR"], "library"))
     return resolved
 
 
@@ -457,8 +461,15 @@ def _find_unwritable_paths(paths: tuple[Path, ...]) -> list[Path]:
 
 
 def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
-    """Apply group-writable mediabox permissions on Immich bind mounts when permitted."""
-    for path in (Path(photo_dir), Path("immich/cache"), Path("immich/model-cache")):
+    """Apply group-writable mediabox permissions on user-mapped Immich/Syncthing mounts."""
+    for path in (
+        Path(photo_dir),
+        Path(photo_dir, "library"),
+        Path("immich/cache"),
+        Path("immich/model-cache"),
+        Path("syncthing"),
+        Path("syncthing/config"),
+    ):
         migrate.ensure_dir_group_writable(path, puid, pgid)
 
 
@@ -601,6 +612,57 @@ def _prompt_immich_import_source(
             )
         except ValueError as exc:
             print(f"Invalid import source ({exc}). Please try another path.", file=sys.stderr)
+
+
+def _provision_syncthing_gui_auth(locip: str, api_key: str) -> None:
+    """Optionally set Syncthing's Web UI username and password when unconfigured."""
+    if SYNCTHING_READY_WAIT_TIMEOUT <= 0 or not api_key.strip():
+        return
+    base_url = f"http://{locip}:8384"
+    try:
+        gui_cfg = syncthing_lib.wait_for_gui_config(
+            base_url, api_key, timeout=SYNCTHING_READY_WAIT_TIMEOUT
+        )
+        if gui_cfg is None:
+            print(
+                "Warning: Syncthing did not respond in time (check 'docker compose logs "
+                f"syncthing'); set a Web UI login under Settings -> GUI at {base_url}.",
+                file=sys.stderr,
+            )
+            return
+        if syncthing_lib.is_gui_auth_configured(gui_cfg):
+            return
+        if not sys_lib.prompt_yes_no(
+            "Syncthing has no Web UI login yet. Set a Syncthing Web UI username and password now?",
+            default=True,
+        ):
+            return
+        username = _prompt_text("  Syncthing Web UI username [admin]: ", default="admin")
+        if not username:
+            return
+        password = ""
+        while True:
+            password = getpass.getpass(
+                "  Syncthing Web UI password (Will not be echoed; press Enter to skip): "
+            )
+            print()
+            if not password:
+                return
+            confirm = getpass.getpass("  Confirm Syncthing Web UI password (Will not be echoed): ")
+            print()
+            if password != confirm:
+                print("Passwords did not match; please try again.", file=sys.stderr)
+                continue
+            break
+        syncthing_lib.set_gui_credentials(base_url, api_key, username, password)
+        print(f"Configured Syncthing Web UI login for '{username}'.")
+    except (KeyboardInterrupt, EOFError):
+        print(
+            "\nSkipping Syncthing Web UI login setup; configure it later under Settings -> GUI.",
+            file=sys.stderr,
+        )
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"Warning: could not set Syncthing Web UI login ({exc}).", file=sys.stderr)
 
 
 def _provision_immich_homepage_key(
@@ -1059,8 +1121,11 @@ def _warn_container_permissions(
         (Path("plex-meta-manager"), "kometa", False),
         (Path(book_dir, "Audio Books"), "audiobookshelf", False),
         (Path(photo_dir), "immich-server", False),
+        (Path(photo_dir, "library"), "immich-server", False),
         (Path("immich/cache"), "immich-server", False),
         (Path("immich/model-cache"), "immich-machine-learning", False),
+        (Path("syncthing"), "syncthing", False),
+        (Path("syncthing/config"), "syncthing", False),
     ]
     if external_photo_dir.strip():
         targets.append((Path(external_photo_dir), "immich-server (external photo library)", True))
@@ -1423,6 +1488,13 @@ def _configure_post_launch(
                 f"Warning: could not update homepage/.env with discovered keys ({exc}).",
                 file=sys.stderr,
             )
+
+    syncthing_api_key = (
+        discovered_keys.get("syncthing")
+        or (env_lib.read_env_var(Path("homepage/.env"), "HOMEPAGE_VAR_SYNCTHING_API_KEY") or "")
+    ).strip()
+    if syncthing_api_key:
+        _provision_syncthing_gui_auth(locip, syncthing_api_key)
 
     immich_creds: dict[str, str] = {}
     immich_status: dict[str, bool] = {}

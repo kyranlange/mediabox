@@ -108,6 +108,17 @@
         description: Kometa Configuration
         server: my-docker
         container: kometa-quickstart
+    - Syncthing:
+        icon: "syncthing.png"
+        href: "http://locip:8384"
+        ping: "http://locip:8384"
+        description: File Synchronization
+        server: my-docker
+        container: syncthing
+        widget:
+            type: syncthing
+            url: http://locip:8384
+            key: "{{HOMEPAGE_VAR_SYNCTHING_API_KEY}}"
 
 - Monitoring:
     - WUD:
