@@ -180,6 +180,64 @@ Immich is available at `http://<IP_ADDRESS>:2283`. Keep its managed storage (`PH
 
 See [architecture.md](architecture.md#immich) for storage template overrides, hardware transcoding (VAAPI), external library exclusion patterns, permissions, and Compose overlay details.
 
+### Syncthing & Multi-Device Photo Sync
+
+Syncthing is available at `http://<IP_ADDRESS>:8384` (LAN-only). On first launch, `mediabox.py` auto-populates its Homepage API key and prompts to set a Web UI login. See [architecture.md](architecture.md#syncthing) for mount and permission details.
+
+- **Phone (Immich mobile app)**:
+  1. Install the Immich app and sign in to `http://<IP_ADDRESS>:2283` (or your Tailscale HTTPS URL below).
+  2. Open **Backup** (cloud icon), select albums to back up (Camera, Screenshots, messaging, edited copies), and enable **Automatic Background Backup** (Wi-Fi only).
+  3. Set Immich's battery optimization to **Unrestricted** so the OS does not kill background uploads.
+  4. If using Google Photos' *Free up space*, confirm recent photos show backed up in Immich first.
+- **Laptop (Syncthing)**:
+  1. Install [Syncthing](https://syncthing.net/) on the laptop and pair it with the NAS (`http://<IP_ADDRESS>:8384` → **Add Remote Device**). Because Mediabox runs Syncthing in Docker bridge mode, set the NAS device's **Addresses** on the laptop to `dynamic, tcp://<IP_ADDRESS>:22000, quic://<IP_ADDRESS>:22000` so LAN sync connects directly instead of using external relays.
+  2. **Mirror phone uploads (`Send Only` → `Receive Only`)**: on the NAS, add `/data/immich-library`, set **Folder Type** to **Send Only**, and set **Advanced → Folder Marker Name** to `.immich` (required because `/data/immich-library` is mounted read-only; if syncing a single subfolder like `/data/immich-library/<storage_label>`, create `.stfolder` inside it on the host first). Accept it on the laptop as **Receive Only** (for example `~/Pictures/Immich_Mobile`) with **Staggered File Versioning** (30–90 days).
+  3. **Sync external photo archive (`Send & Receive`, when `IMMICH_EXTERNAL_PHOTODIR` is set)**: on the NAS, share `/data/photos` as **Send & Receive**; accept on the laptop (for example `~/Pictures/Photos`) with **Staggered File Versioning** (30–90 days). Add a `.stignore` file to exclude local app databases and trash (such as `digikam4.db*`, `thumbnails-digikam.db*`, `recognition.db*`, `similarity.db*`, `.dtrash`, `**/.immich`).
+
+### Remote Access & Sharing Services (Tailscale)
+
+Install [Tailscale](https://tailscale.com/download) natively on the Mediabox host (`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`), your phone, and your laptop.
+
+1. **Enable HTTPS Certificates (MagicDNS is already on by default)**:
+   - Open [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns), confirm **MagicDNS** is enabled, and click **Enable HTTPS** under **HTTPS Certificates**.
+   - Your Mediabox host now has a private TLS hostname (`https://<hostname>.<tailnet>.ts.net`).
+2. **Access your own services away from home**:
+   - **Web/mobile apps over HTTPS (`tailscale serve`)**: because Mediabox binds containers to your LAN `IP_ADDRESS`, proxy the apps you want on the Mediabox host (replace `<IP_ADDRESS>` with `IP_ADDRESS` from `.env`):
+
+     ```bash
+     # Immich -> https://<hostname>.<tailnet>.ts.net:2283
+     sudo tailscale serve --bg --https=2283 http://<IP_ADDRESS>:2283
+
+     # AudioBookShelf -> https://<hostname>.<tailnet>.ts.net:13378
+     sudo tailscale serve --bg --https=13378 http://<IP_ADDRESS>:13378
+     ```
+
+     *(To serve Homepage at `https://<hostname>.<tailnet>.ts.net`, proxy `--https=443 http://<IP_ADDRESS>:80` and add `<hostname>.<tailnet>.ts.net` to `HOMEPAGE_ALLOWED_HOSTS` via `docker-compose.override.yml`. Inspect routes with `tailscale serve status`.)*
+   - **Direct LAN access & Syncthing away from home (subnet routing)**: advertise your home LAN subnet from the Mediabox host so your own devices reach `<IP_ADDRESS>` (including Syncthing's `:22000`) directly:
+
+     ```bash
+     echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/99-tailscale.conf
+     sudo sysctl -p /etc/sysctl.d/99-tailscale.conf
+     sudo tailscale up --advertise-routes=<CIDR_ADDRESS>
+     ```
+
+     Approve the subnet route under **Admin Console → Machines → Edit route settings**.
+3. **Securely share specific services (e.g. AudioBookShelf) with relatives**:
+   - **Never invite relatives into your tailnet or grant them subnet routes.** Use **Node Sharing** + an `autogroup:shared` policy so they cannot reach SSH (`22`), Plex (`32400`), admin dashboards, or other LAN devices.
+   - First, restrict `autogroup:shared` in **Admin Console → Access Controls** to *only* the `tailscale serve` port(s) you want to share (replace `<mediabox-tailscale-ip>` with `tailscale ip -4` on the host):
+
+     ```json
+     {
+       "grants": [
+         { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+         { "src": ["autogroup:shared"], "dst": ["<mediabox-tailscale-ip>"], "ip": ["tcp:13378"] }
+       ]
+     }
+     ```
+
+   - Share only the Mediabox machine under **Admin Console → Machines → `...` → Share** and send your relative the invite link.
+   - **On the relative's device**: they create a free Tailscale account, install the Tailscale app, accept your share link, and sign into `https://<hostname>.<tailnet>.ts.net:13378` in the AudioBookShelf app or browser using an account you created for them in AudioBookShelf.
+
 ## Upgrading
 
 1.  Pull the latest repository changes with `git pull` (`mediabox.py` does not self-update Git).
