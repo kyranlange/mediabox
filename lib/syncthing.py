@@ -6,7 +6,10 @@ import errno
 import http.client
 import json
 import os
+import posixpath
 import re
+import ssl
+import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -29,7 +32,7 @@ VALID_FOLDER_TYPES = ("sendreceive", "sendonly", "receiveonly")
 # Exclude local desktop photo-manager databases, caches, and trash from sync while
 # keeping .private synced to the NAS (Immich excludes **/.private/** separately).
 DEFAULT_PHOTOS_STIGNORE = (
-    "# Local photo-manager databases, caches, and trash (managed by Mediabox)\n"
+    "// Local photo-manager databases, caches, and trash (managed by Mediabox)\n"
     "digikam4.db*\n"
     "thumbnails-digikam.db*\n"
     "recognition.db*\n"
@@ -92,6 +95,7 @@ def _json_request(
     payload: dict[str, Any] | None = None,
     *,
     timeout: float = 10.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> tuple[int, Any]:
     """Send a direct HTTP(S) JSON request with X-API-Key, no redirects, and bounded reads."""
     scheme, host, port, base_path = _parse_base_url(base_url)
@@ -103,8 +107,11 @@ def _json_request(
         headers["Content-Type"] = "application/json"
         body_bytes = json.dumps(payload).encode("utf-8")
 
-    conn_cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
-    conn = conn_cls(host, port, timeout=timeout)
+    conn: http.client.HTTPConnection
+    if scheme == "https":
+        conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ssl_context)
+    else:
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         conn.request(method, full_path, body=body_bytes, headers=headers)
         resp = conn.getresponse()
@@ -132,6 +139,7 @@ def wait_for_gui_config(
     timeout: float = 30.0,
     poll_interval: float = 1.0,
     request_timeout: float = 5.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> dict[str, Any] | None:
     """Poll GET /rest/config/gui until Syncthing responds with a JSON object or times out."""
     _parse_base_url(base_url)
@@ -141,8 +149,17 @@ def wait_for_gui_config(
     while True:
         try:
             status, data = _json_request(
-                base_url, "GET", "/rest/config/gui", api_key, timeout=request_timeout
+                base_url,
+                "GET",
+                "/rest/config/gui",
+                api_key,
+                timeout=request_timeout,
+                ssl_context=ssl_context,
             )
+        except ssl.SSLError as exc:
+            # Fail fast on TLS certificate or handshake errors rather than stalling
+            # until timeout (ssl.SSLError subclasses OSError).
+            raise RuntimeError(f"Syncthing TLS handshake failed: {exc}") from exc
         except (OSError, http.client.HTTPException, RuntimeError):
             pass
         else:
@@ -178,6 +195,7 @@ def set_gui_credentials(
     password: str,
     *,
     request_timeout: float = 10.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> None:
     """Set Syncthing Web UI user and password via PATCH /rest/config/gui.
 
@@ -199,6 +217,7 @@ def set_gui_credentials(
         api_key,
         {"user": cleaned_user, "password": password},
         timeout=request_timeout,
+        ssl_context=ssl_context,
     )
     if not 200 <= status < 300:
         raise RuntimeError(f"Syncthing GUI credential update failed (HTTP {status}).")
@@ -209,20 +228,32 @@ def get_system_status(
     api_key: str,
     *,
     request_timeout: float = 10.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
-    """Fetch GET /rest/system/status (including myID) from Syncthing."""
+    """Fetch GET /rest/system/status (including myID and tilde) from Syncthing."""
     status, data = _json_request(
-        base_url, "GET", "/rest/system/status", api_key, timeout=request_timeout
+        base_url,
+        "GET",
+        "/rest/system/status",
+        api_key,
+        timeout=request_timeout,
+        ssl_context=ssl_context,
     )
     if not (200 <= status < 300 and isinstance(data, dict)):
         raise RuntimeError(f"Syncthing system status request failed (HTTP {status}).")
     return data
 
 
-def _normalize_folder_path(path: str) -> str:
-    """Normalize a Syncthing folder path for idempotent duplicate checks."""
+def _normalize_folder_path(path: str, *, tilde_home: str | None = None) -> str:
+    """Normalize a Syncthing folder path, expanding leading '~' against tilde_home."""
     cleaned = path.strip()
-    return cleaned.rstrip("/") or "/"
+    if tilde_home:
+        home = tilde_home.strip().rstrip("/") or "/"
+        if cleaned == "~":
+            cleaned = home
+        elif cleaned.startswith("~/"):
+            cleaned = posixpath.join(home, cleaned[2:])
+    return posixpath.normpath(cleaned)
 
 
 def ensure_device(
@@ -233,6 +264,7 @@ def ensure_device(
     *,
     addresses: list[str] | None = None,
     request_timeout: float = 10.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> bool:
     """Idempotently add a remote Syncthing device using Syncthing's device defaults.
 
@@ -255,7 +287,12 @@ def ensure_device(
             raise ValueError("Syncthing device addresses cannot be empty.")
 
     status, existing = _json_request(
-        base_url, "GET", "/rest/config/devices", api_key, timeout=request_timeout
+        base_url,
+        "GET",
+        "/rest/config/devices",
+        api_key,
+        timeout=request_timeout,
+        ssl_context=ssl_context,
     )
     if not (200 <= status < 300 and isinstance(existing, list)):
         raise RuntimeError(f"Failed to list Syncthing devices (HTTP {status}).")
@@ -265,7 +302,12 @@ def ensure_device(
             return False
 
     def_status, default_dev = _json_request(
-        base_url, "GET", "/rest/config/defaults/device", api_key, timeout=request_timeout
+        base_url,
+        "GET",
+        "/rest/config/defaults/device",
+        api_key,
+        timeout=request_timeout,
+        ssl_context=ssl_context,
     )
     if not (200 <= def_status < 300 and isinstance(default_dev, dict)):
         raise RuntimeError(f"Failed to read Syncthing device defaults (HTTP {def_status}).")
@@ -277,11 +319,55 @@ def ensure_device(
         payload["addresses"] = cleaned_addresses
 
     post_status, _resp = _json_request(
-        base_url, "POST", "/rest/config/devices", api_key, payload, timeout=request_timeout
+        base_url,
+        "POST",
+        "/rest/config/devices",
+        api_key,
+        payload,
+        timeout=request_timeout,
+        ssl_context=ssl_context,
     )
     if not 200 <= post_status < 300:
         raise RuntimeError(f"Failed to add Syncthing device (HTTP {post_status}).")
     return True
+
+
+def find_folder_by_path(
+    base_url: str,
+    api_key: str,
+    path: str,
+    *,
+    tilde_home: str | None = None,
+    request_timeout: float = 10.0,
+    ssl_context: ssl.SSLContext | None = None,
+) -> dict[str, Any] | None:
+    """Return the first configured Syncthing folder matching normalized path, or None."""
+    cleaned_path = path.strip()
+    if not cleaned_path or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_path):
+        raise ValueError("Syncthing folder path must be non-empty without control characters.")
+
+    status, existing = _json_request(
+        base_url,
+        "GET",
+        "/rest/config/folders",
+        api_key,
+        timeout=request_timeout,
+        ssl_context=ssl_context,
+    )
+    if not (200 <= status < 300 and isinstance(existing, list)):
+        raise RuntimeError(f"Failed to list Syncthing folders (HTTP {status}).")
+
+    target_norm = _normalize_folder_path(cleaned_path, tilde_home=tilde_home)
+    for folder in existing:
+        if not isinstance(folder, dict):
+            continue
+        raw_existing_path = str(folder.get("path", "")).strip()
+        if (
+            raw_existing_path
+            and _normalize_folder_path(raw_existing_path, tilde_home=tilde_home) == target_norm
+        ):
+            return folder
+    return None
 
 
 def ensure_folder(
@@ -295,7 +381,9 @@ def ensure_folder(
     marker_name: str | None = None,
     staggered_max_age_days: int | None = None,
     device_ids: list[str] | None = None,
+    tilde_home: str | None = None,
     request_timeout: float = 10.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> bool:
     """Idempotently add a Syncthing folder using Syncthing's folder defaults.
 
@@ -333,22 +421,36 @@ def ensure_folder(
         normalized_devices = [validate_device_id(dev_id) for dev_id in device_ids]
 
     status, existing = _json_request(
-        base_url, "GET", "/rest/config/folders", api_key, timeout=request_timeout
+        base_url,
+        "GET",
+        "/rest/config/folders",
+        api_key,
+        timeout=request_timeout,
+        ssl_context=ssl_context,
     )
     if not (200 <= status < 300 and isinstance(existing, list)):
         raise RuntimeError(f"Failed to list Syncthing folders (HTTP {status}).")
 
-    target_norm_path = _normalize_folder_path(cleaned_path)
+    target_norm_path = _normalize_folder_path(cleaned_path, tilde_home=tilde_home)
     for folder in existing:
         if not isinstance(folder, dict):
             continue
         if str(folder.get("id", "")).strip() == cleaned_id:
             return False
-        if _normalize_folder_path(str(folder.get("path", ""))) == target_norm_path:
+        raw_existing_path = str(folder.get("path", "")).strip()
+        if (
+            raw_existing_path
+            and _normalize_folder_path(raw_existing_path, tilde_home=tilde_home) == target_norm_path
+        ):
             return False
 
     def_status, default_folder = _json_request(
-        base_url, "GET", "/rest/config/defaults/folder", api_key, timeout=request_timeout
+        base_url,
+        "GET",
+        "/rest/config/defaults/folder",
+        api_key,
+        timeout=request_timeout,
+        ssl_context=ssl_context,
     )
     if not (200 <= def_status < 300 and isinstance(default_folder, dict)):
         raise RuntimeError(f"Failed to read Syncthing folder defaults (HTTP {def_status}).")
@@ -375,40 +477,74 @@ def ensure_folder(
         ]
 
     post_status, _resp = _json_request(
-        base_url, "POST", "/rest/config/folders", api_key, payload, timeout=request_timeout
+        base_url,
+        "POST",
+        "/rest/config/folders",
+        api_key,
+        payload,
+        timeout=request_timeout,
+        ssl_context=ssl_context,
     )
     if not 200 <= post_status < 300:
         raise RuntimeError(f"Failed to add Syncthing folder '{cleaned_id}' (HTTP {post_status}).")
     return True
 
 
-def ensure_stignore(folder_path: Path, content: str = DEFAULT_PHOTOS_STIGNORE) -> bool:
+def ensure_stignore(
+    folder_path: Path,
+    content: str = DEFAULT_PHOTOS_STIGNORE,
+    *,
+    gid: int | None = None,
+    world_readable_fallback: bool = False,
+) -> bool:
     """Create .stignore in folder_path when absent without overwriting user edits.
 
-    Refuses symlinks on both folder_path and .stignore. Returns True if created,
-    or False if a regular .stignore already exists.
+    Opens folder_path via O_DIRECTORY | O_NOFOLLOW and operates through dir_fd to
+    prevent symlink traversal or non-regular file collisions. Returns True if
+    created, or False if a regular .stignore already exists.
     """
-    if folder_path.is_symlink():
-        raise RuntimeError(f"Refusing to write .stignore inside symlink directory: {folder_path}")
-    if not folder_path.is_dir():
-        raise RuntimeError(f"Syncthing folder directory does not exist: {folder_path}")
-
-    stignore = folder_path / ".stignore"
-    if stignore.is_symlink():
-        raise RuntimeError(f"Refusing to use symlink .stignore: {stignore}")
-
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(stignore, flags, 0o664)
-    except FileExistsError:
-        if stignore.is_symlink():
-            raise RuntimeError(f"Refusing to use symlink .stignore: {stignore}") from None
-        return False
+        dir_fd = os.open(folder_path, dir_flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise RuntimeError(f"Refusing to use symlink .stignore: {stignore}") from exc
+            raise RuntimeError(
+                f"Refusing to write .stignore inside symlink directory: {folder_path}"
+            ) from exc
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            raise RuntimeError(f"Syncthing folder directory does not exist: {folder_path}") from exc
         raise
 
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(content)
-    return True
+    stignore = folder_path / ".stignore"
+    try:
+        file_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(".stignore", file_flags, 0o664, dir_fd=dir_fd)
+        except FileExistsError:
+            st = os.lstat(".stignore", dir_fd=dir_fd)
+            if stat.S_ISLNK(st.st_mode):
+                raise RuntimeError(f"Refusing to use symlink .stignore: {stignore}") from None
+            if not stat.S_ISREG(st.st_mode):
+                raise RuntimeError(f"Refusing non-regular .stignore: {stignore}") from None
+            return False
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise RuntimeError(f"Refusing to use symlink .stignore: {stignore}") from exc
+            raise
+
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            # Ensure the Syncthing container account can read .stignore even under
+            # a restrictive operator umask (e.g. 0077) or missing group membership.
+            if gid is not None:
+                try:
+                    os.fchown(handle.fileno(), -1, gid)
+                    os.fchmod(handle.fileno(), 0o664)
+                except OSError:
+                    if world_readable_fallback:
+                        os.fchmod(handle.fileno(), 0o644)
+            elif world_readable_fallback:
+                os.fchmod(handle.fileno(), 0o644)
+        return True
+    finally:
+        os.close(dir_fd)

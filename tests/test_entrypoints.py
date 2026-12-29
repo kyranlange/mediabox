@@ -2912,6 +2912,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value={"enabled": True, "user": "", "password": ""},
             ),
             mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
+            mock.patch("mediabox.syncthing_lib.find_folder_by_path", return_value=None),
             mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
             mock.patch("builtins.input", return_value="kyran"),
             mock.patch("mediabox.getpass.getpass", side_effect=lambda _p="": next(passwords)),
@@ -2955,6 +2956,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
             ),
             mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
+            mock.patch("mediabox.syncthing_lib.find_folder_by_path", return_value=None),
             mock.patch(
                 "mediabox.sys_lib.prompt_yes_no",
                 side_effect=AssertionError("should not prompt when auth already set"),
@@ -3024,6 +3026,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
             ) as wait_gui,
             mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
+            mock.patch("mediabox.syncthing_lib.find_folder_by_path", return_value=None),
             mock.patch("sys.stdout", io.StringIO()),
             mock.patch("sys.stderr", io.StringIO()),
         ):
@@ -3241,6 +3244,94 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertEqual(folder_calls[1]["folder_type"], "sendreceive")
         self.assertEqual(folder_calls[1]["staggered_max_age_days"], 90)
         self.assertIn("CS7GN2D-AAAAAAA", out.getvalue())
+
+    def test_syncthing_provisioning_gates_photos_on_stignore_warns_nondefault_id_and_orders_after_immich(
+        self,
+    ):
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": ""}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+        (self.root / "homepage").mkdir()
+        mediabox.homepage_lib.ensure_homepage_env(self.root / "homepage")
+        mediabox.homepage_lib.fill_homepage_env_keys(
+            self.root / "homepage",
+            {"HOMEPAGE_VAR_SYNCTHING_API_KEY": "st-key-auto"},
+        )
+        ext_photos = self.root / "ext-photos"
+        ext_photos.mkdir()
+        os.chdir(self.root)
+
+        # f2: if ensure_stignore raises, external-photos MUST NOT be registered.
+        # c1: existing folder with non-default ID prints notice with --immich-folder-id.
+        # f12: Syncthing provisioning runs AFTER Immich readiness check on fresh install.
+        events: list[str] = []
+        folder_ids_registered: list[str] = []
+        out = io.StringIO()
+        err = io.StringIO()
+
+        def fake_immich_ready(*_args, **_kwargs):
+            events.append("immich_ready")
+            return {"isInitialized": True}
+
+        def fake_ensure_folder(*_args, **kwargs):
+            events.append(f"st_folder:{kwargs['folder_id']}")
+            folder_ids_registered.append(str(kwargs["folder_id"]))
+            return False
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch("mediabox.immich_lib.wait_for_immich_ready", side_effect=fake_immich_ready),
+            mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=False),
+            mock.patch(
+                "mediabox.syncthing_lib.wait_for_gui_config",
+                return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
+            ),
+            mock.patch(
+                "mediabox.syncthing_lib.ensure_stignore",
+                side_effect=RuntimeError("Refusing symlink .stignore"),
+            ),
+            mock.patch("mediabox.syncthing_lib.ensure_folder", side_effect=fake_ensure_folder),
+            mock.patch(
+                "mediabox.syncthing_lib.find_folder_by_path",
+                return_value={"id": "rand1-23456", "path": "/data/immich-library"},
+            ),
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = mediabox._configure_post_launch(
+                "192.168.1.50",
+                "mediabox",
+                "secret",
+                False,
+                112,
+                113,
+                photo_dir=str(self.root / "immich-managed"),
+                external_photo_dir=str(ext_photos),
+                previous_external_photo_dir=str(ext_photos),
+                prompt_import_if_unset=False,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(folder_ids_registered, ["immich-library"])
+        self.assertLess(events.index("immich_ready"), events.index("st_folder:immich-library"))
+        combined = out.getvalue() + err.getvalue()
+        self.assertIn("rand1-23456", combined)
+        self.assertIn("--immich-folder-id", combined)
 
 
 class TestChangeVpnMain(unittest.TestCase):

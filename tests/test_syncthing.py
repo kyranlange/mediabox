@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import ssl
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -381,6 +384,101 @@ class TestSyncthingClient(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 syncthing_lib.ensure_stignore(link_dir)
             self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+
+            # f9: header comment uses Syncthing '//' syntax, never '#'.
+            first_line = syncthing_lib.DEFAULT_PHOTOS_STIGNORE.splitlines()[0]
+            self.assertTrue(first_line.startswith("// "), f"unexpected header: {first_line!r}")
+
+            # f6: rejects non-regular existing .stignore (e.g. directory) and ensures
+            # readability under restrictive umask when world_readable_fallback=True.
+            dir_stignore = root / "DirStignore"
+            dir_stignore.mkdir()
+            (dir_stignore / ".stignore").mkdir()
+            with self.assertRaises(RuntimeError):
+                syncthing_lib.ensure_stignore(dir_stignore)
+
+            umask_dir = root / "UmaskPhotos"
+            umask_dir.mkdir()
+            old_umask = os.umask(0o077)
+            try:
+                self.assertTrue(
+                    syncthing_lib.ensure_stignore(
+                        umask_dir, gid=os.getgid(), world_readable_fallback=True
+                    )
+                )
+            finally:
+                os.umask(old_umask)
+            mode = stat.S_IMODE((umask_dir / ".stignore").stat().st_mode)
+            self.assertTrue(
+                mode & stat.S_IRGRP, f"expected group-readable .stignore, got {oct(mode)}"
+            )
+
+    def test_ensure_folder_deduplicates_tilde_and_noncanonical_paths_and_fails_fast_on_ssl(
+        self,
+    ) -> None:
+        # f3: existing '~/Pictures/Photos' matches '/home/kyran/Pictures/Photos' via tilde_home.
+        existing_folders: list[dict[str, Any]] = [
+            {"id": "a1b2c-d3e4f", "label": "Photos", "path": "~/Pictures/Photos/"}
+        ]
+
+        def handler(
+            method: str, path: str, _body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            if method == "GET" and path == "/rest/config/folders":
+                return _FakeResponse(200, json.dumps(existing_folders))
+            raise AssertionError(f"Unexpected {method} {path}")
+
+        with mock.patch(
+            "lib.syncthing.http.client.HTTPConnection",
+            side_effect=lambda host, port, timeout: _FakeConnection(handler, host, port, timeout),
+        ):
+            self.assertFalse(
+                syncthing_lib.ensure_folder(
+                    "http://127.0.0.1:8384",
+                    "st-key-1",
+                    folder_id="external-photos",
+                    label="Photos",
+                    path="/home/kyran/Pictures/./Photos",
+                    folder_type="sendreceive",
+                    tilde_home="/home/kyran",
+                )
+            )
+            matched = syncthing_lib.find_folder_by_path(
+                "http://127.0.0.1:8384",
+                "st-key-1",
+                "/home/kyran/Pictures/Photos",
+                tilde_home="/home/kyran",
+            )
+            self.assertIsNotNone(matched)
+            assert matched is not None
+            self.assertEqual(matched["id"], "a1b2c-d3e4f")
+
+        # f7: wait_for_gui_config fails fast on ssl.SSLError instead of polling until timeout.
+        ssl_attempts = 0
+
+        def ssl_fail_handler(
+            _method: str, _path: str, _body: bytes | None, _headers: dict[str, str]
+        ) -> _FakeResponse:
+            nonlocal ssl_attempts
+            ssl_attempts += 1
+            raise ssl.SSLCertVerificationError(1, "self-signed certificate")
+
+        with (
+            mock.patch(
+                "lib.syncthing.http.client.HTTPSConnection",
+                side_effect=lambda host, port, timeout, context=None: _FakeConnection(
+                    ssl_fail_handler, host, port, timeout
+                ),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            syncthing_lib.wait_for_gui_config(
+                "https://127.0.0.1:8384",
+                "st-key-1",
+                timeout=0.05,
+                poll_interval=0.01,
+            )
+        self.assertEqual(ssl_attempts, 1)
 
 
 if __name__ == "__main__":

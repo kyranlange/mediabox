@@ -12,12 +12,16 @@ from __future__ import annotations
 
 import argparse
 import errno
+import ipaddress
 import os
+import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from lib import discovery
 from lib import syncthing as syncthing_lib
@@ -26,6 +30,8 @@ DEFAULT_GUI_URL = "http://127.0.0.1:8384"
 CONFIG_WAIT_TIMEOUT = 15.0
 CONFIG_WAIT_INTERVAL = 0.5
 GUI_WAIT_TIMEOUT = 30.0
+
+_HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -38,22 +44,71 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--gui-url",
         default=DEFAULT_GUI_URL,
-        help=f"Local Syncthing GUI URL (default: {DEFAULT_GUI_URL}).",
+        help=f"Local loopback Syncthing GUI URL (default: {DEFAULT_GUI_URL}).",
+    )
+    parser.add_argument(
+        "--photos-folder-id",
+        default=syncthing_lib.EXTERNAL_PHOTOS_FOLDER_ID,
+        help=(
+            "Syncthing folder ID for Photos (must match NAS folder ID; "
+            f"default: {syncthing_lib.EXTERNAL_PHOTOS_FOLDER_ID})."
+        ),
+    )
+    parser.add_argument(
+        "--immich-folder-id",
+        default=syncthing_lib.IMMICH_LIBRARY_FOLDER_ID,
+        help=(
+            "Syncthing folder ID for Immich Library (must match NAS folder ID; "
+            f"default: {syncthing_lib.IMMICH_LIBRARY_FOLDER_ID})."
+        ),
     )
     return parser.parse_args(argv)
 
 
+def _validate_local_gui_url(raw: str) -> str:
+    """Validate --gui-url and restrict it to loopback hosts so local API keys never leave host."""
+    validated = syncthing_lib.validate_base_url(raw)
+    host = (urlsplit(validated).hostname or "").strip().lower()
+    if host == "localhost":
+        return validated
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return validated
+    except ValueError:
+        pass
+    raise ValueError(
+        f"Local --gui-url must use a loopback host (127.0.0.1, localhost, or ::1), got '{host}'."
+    )
+
+
+def _validate_folder_id(raw: str, flag_name: str) -> str:
+    """Validate a Syncthing folder ID CLI argument."""
+    cleaned = raw.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError(f"{flag_name} must be non-empty without whitespace or control characters.")
+    return cleaned
+
+
 def _validate_nas_host(raw: str) -> str:
-    """Validate a NAS IP address or hostname (without scheme, path, or port)."""
+    """Validate a NAS IPv4 address or RFC 1123 hostname (no scheme, port, or URL chars)."""
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError("NAS IP or hostname cannot be empty.")
-    if any(
-        ch.isspace() or ch in ("/", "\\", "@", ":") or ord(ch) < 32 or ord(ch) == 127
-        for ch in cleaned
-    ):
-        raise ValueError("Enter only the NAS IP or hostname (no http:// prefix, port, or spaces).")
-    return cleaned
+    try:
+        ipaddress.IPv4Address(cleaned)
+        return cleaned
+    except ValueError:
+        pass
+    if len(cleaned) > 253 or cleaned.startswith(".") or cleaned.endswith("."):
+        raise ValueError(
+            "Enter only the NAS IPv4 address or hostname (no http:// prefix, port, or special chars)."
+        )
+    labels = cleaned.split(".")
+    if all(_HOSTNAME_LABEL_RE.fullmatch(label) for label in labels):
+        return cleaned
+    raise ValueError(
+        "Enter only the NAS IPv4 address or hostname (no http:// prefix, port, or special chars)."
+    )
 
 
 def _prompt_nas_host() -> str:
@@ -98,18 +153,39 @@ def _paths_overlap(first: Path, second: Path) -> bool:
 
 
 def _candidate_config_paths() -> list[Path]:
-    """Return local Syncthing config.xml locations in XDG state/config priority order."""
+    """Return local Syncthing config.xml paths matching Syncthing's own resolution precedence.
+
+    Follows Syncthing v1.27+/v2.x rules: STHOMEDIR (alone), or STCONFDIR paired
+    with STDATADIR; otherwise XDG config dir before XDG state dir, replacing
+    (never appending alongside) default paths when XDG_* is set to an absolute path.
+    """
+    st_home = os.environ.get("STHOMEDIR", "").strip()
+    st_conf = os.environ.get("STCONFDIR", "").strip()
+    st_data = os.environ.get("STDATADIR", "").strip()
+
+    if st_home and not st_conf and not st_data:
+        return [Path(st_home).expanduser() / "config.xml"]
+    if st_conf and st_data and not st_home:
+        return [Path(st_conf).expanduser() / "config.xml"]
+
     home = Path.home()
-    candidates: list[Path] = []
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    if xdg_state and Path(xdg_state).is_absolute():
-        candidates.append(Path(xdg_state) / "syncthing" / "config.xml")
-    candidates.append(home / ".local" / "state" / "syncthing" / "config.xml")
-    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    if xdg_config and Path(xdg_config).is_absolute():
-        candidates.append(Path(xdg_config) / "syncthing" / "config.xml")
-    candidates.append(home / ".config" / "syncthing" / "config.xml")
-    # Preserve order while removing duplicates when XDG_* matches the default path.
+    raw_xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    xdg_config = (
+        Path(raw_xdg_config)
+        if raw_xdg_config and Path(raw_xdg_config).is_absolute()
+        else home / ".config"
+    )
+    raw_xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    xdg_state = (
+        Path(raw_xdg_state)
+        if raw_xdg_state and Path(raw_xdg_state).is_absolute()
+        else home / ".local" / "state"
+    )
+
+    candidates = [
+        xdg_config / "syncthing" / "config.xml",
+        xdg_state / "syncthing" / "config.xml",
+    ]
     deduped: list[Path] = []
     for path in candidates:
         if path not in deduped:
@@ -139,8 +215,8 @@ def _wait_for_local_api_key(
     *,
     timeout: float = CONFIG_WAIT_TIMEOUT,
     poll_interval: float = CONFIG_WAIT_INTERVAL,
-) -> str:
-    """Wait for local Syncthing config.xml and extract its GUI API key."""
+) -> tuple[str, Path]:
+    """Wait for local Syncthing config.xml and return (api_key, config_dir)."""
     deadline = time.monotonic() + max(0.0, timeout)
     candidates = _candidate_config_paths()
     while True:
@@ -150,7 +226,7 @@ def _wait_for_local_api_key(
             if cfg_path.is_file():
                 api_key = discovery.parse_syncthing_api_key(_read_regular_text(cfg_path))
                 if api_key:
-                    return api_key
+                    return api_key, cfg_path.parent
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             checked = ", ".join(str(p) for p in candidates)
@@ -159,6 +235,22 @@ def _wait_for_local_api_key(
                 "Start Syncthing once and retry."
             )
         time.sleep(min(poll_interval, remaining))
+
+
+def _build_local_ssl_context(gui_url: str, config_dir: Path) -> ssl.SSLContext | None:
+    """Pin local Syncthing's https-cert.pem when connecting to a loopback https:// GUI."""
+    if urlsplit(gui_url).scheme != "https":
+        return None
+    cert_path = config_dir / "https-cert.pem"
+    if cert_path.is_symlink() or not cert_path.is_file():
+        return None
+    ctx = ssl.create_default_context()
+    # Syncthing's self-signed GUI certificate uses CN=syncthing without a 127.0.0.1 SAN;
+    # pinning the exact local cert with CERT_REQUIRED verifies the local daemon on loopback.
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.load_verify_locations(cafile=str(cert_path))
+    return ctx
 
 
 def _enable_user_syncthing_service() -> None:
@@ -195,7 +287,9 @@ def main(argv: list[str] | None = None) -> int:
 
     args = _parse_args(argv)
     try:
-        gui_url = syncthing_lib.validate_base_url(args.gui_url)
+        gui_url = _validate_local_gui_url(args.gui_url)
+        photos_folder_id = _validate_folder_id(args.photos_folder_id, "--photos-folder-id")
+        immich_folder_id = _validate_folder_id(args.immich_folder_id, "--immich-folder-id")
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -260,8 +354,11 @@ def main(argv: list[str] | None = None) -> int:
     _enable_user_syncthing_service()
 
     try:
-        api_key = _wait_for_local_api_key()
-        gui_cfg = syncthing_lib.wait_for_gui_config(gui_url, api_key, timeout=GUI_WAIT_TIMEOUT)
+        api_key, config_dir = _wait_for_local_api_key()
+        ssl_ctx = _build_local_ssl_context(gui_url, config_dir)
+        gui_cfg = syncthing_lib.wait_for_gui_config(
+            gui_url, api_key, timeout=GUI_WAIT_TIMEOUT, ssl_context=ssl_ctx
+        )
         if gui_cfg is None:
             print(
                 f"Error: local Syncthing GUI did not respond at {gui_url}. "
@@ -270,8 +367,17 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
-        status = syncthing_lib.get_system_status(gui_url, api_key)
+        status = syncthing_lib.get_system_status(gui_url, api_key, ssl_context=ssl_ctx)
         laptop_id = str(status.get("myID", "")).strip()
+        tilde_home = str(status.get("tilde", "")).strip() or None
+
+        if laptop_id and nas_device_id == laptop_id.upper():
+            print(
+                "Error: the entered NAS Device ID matches this laptop's own Syncthing Device ID. "
+                f"Copy the NAS Device ID from http://{nas_host}:8384 (Actions -> Show ID).",
+                file=sys.stderr,
+            )
+            return 1
 
         nas_addresses = [
             "dynamic",
@@ -284,57 +390,82 @@ def main(argv: list[str] | None = None) -> int:
             nas_device_id,
             nas_name,
             addresses=nas_addresses,
+            ssl_context=ssl_ctx,
         )
-        print(
-            f"{'Added' if dev_created else 'Kept existing'} NAS device '{nas_name}' "
-            f"with LAN addresses ({nas_host}:22000)."
-        )
+        if dev_created:
+            print(f"Added NAS device '{nas_name}' with LAN addresses ({nas_host}:22000).")
+        else:
+            print(
+                f"Kept existing NAS device '{nas_name}' "
+                f"(verify Addresses include tcp://{nas_host}:22000, quic://{nas_host}:22000)."
+            )
 
-        configured_labels: list[str] = []
+        configured_folders: list[tuple[str, str]] = []
         if photos_dir is not None:
             created = syncthing_lib.ensure_folder(
                 gui_url,
                 api_key,
-                folder_id=syncthing_lib.EXTERNAL_PHOTOS_FOLDER_ID,
+                folder_id=photos_folder_id,
                 label=syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL,
                 path=str(photos_dir),
                 folder_type="sendreceive",
                 staggered_max_age_days=syncthing_lib.DEFAULT_STAGGERED_MAX_AGE_DAYS,
                 device_ids=[nas_device_id],
+                tilde_home=tilde_home,
+                ssl_context=ssl_ctx,
             )
-            configured_labels.append(syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL)
-            print(
-                f"{'Added' if created else 'Kept existing'} folder "
-                f"'{syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL}' ({photos_dir}, Send & Receive)."
+            configured_folders.append(
+                (syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL, photos_folder_id)
             )
+            if created:
+                print(
+                    f"Added folder '{syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL}' "
+                    f"(ID: {photos_folder_id}, {photos_dir}, Send & Receive)."
+                )
+            else:
+                print(
+                    f"Kept existing folder '{syncthing_lib.EXTERNAL_PHOTOS_FOLDER_LABEL}' at "
+                    f"{photos_dir} (verify folder ID '{photos_folder_id}', folder type, and "
+                    "NAS sharing)."
+                )
 
         if immich_dir is not None:
             created = syncthing_lib.ensure_folder(
                 gui_url,
                 api_key,
-                folder_id=syncthing_lib.IMMICH_LIBRARY_FOLDER_ID,
+                folder_id=immich_folder_id,
                 label=syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL,
                 path=str(immich_dir),
                 folder_type="receiveonly",
                 staggered_max_age_days=syncthing_lib.DEFAULT_STAGGERED_MAX_AGE_DAYS,
                 device_ids=[nas_device_id],
+                tilde_home=tilde_home,
+                ssl_context=ssl_ctx,
             )
-            configured_labels.append(syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL)
-            print(
-                f"{'Added' if created else 'Kept existing'} folder "
-                f"'{syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL}' ({immich_dir}, Receive Only)."
-            )
+            configured_folders.append((syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL, immich_folder_id))
+            if created:
+                print(
+                    f"Added folder '{syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL}' "
+                    f"(ID: {immich_folder_id}, {immich_dir}, Receive Only)."
+                )
+            else:
+                print(
+                    f"Kept existing folder '{syncthing_lib.IMMICH_LIBRARY_FOLDER_LABEL}' at "
+                    f"{immich_dir} (verify folder ID '{immich_folder_id}', folder type, and "
+                    "NAS sharing)."
+                )
     except (RuntimeError, ValueError, OSError) as exc:
         print(f"Error configuring local Syncthing: {exc}", file=sys.stderr)
         return 1
 
+    folder_summary = ", ".join(f"{label} (ID: {fid})" for label, fid in configured_folders)
     print("\nLocal Syncthing is configured. Finish pairing on the Mediabox NAS:")
     if laptop_id:
         print(f"  1. This laptop's Device ID: {laptop_id}")
     print(f"  2. Open NAS Syncthing at http://{nas_host}:8384 and accept this laptop.")
     print(
-        f"  3. Share {', '.join(configured_labels)} with this laptop under each folder's "
-        "Edit -> Sharing tab."
+        f"  3. Share {folder_summary} with this laptop under each folder's "
+        "Edit -> Sharing tab (NAS Folder IDs must match)."
     )
     print(
         "  4. Leave Encryption Password completely blank (browser password managers often "

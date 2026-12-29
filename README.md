@@ -198,7 +198,14 @@ Syncthing is available at `http://<IP_ADDRESS>:8384` (LAN-only). `mediabox.py` a
    - Debian / Ubuntu: `sudo apt install syncthing`
    - Fedora: `sudo dnf install syncthing`
 2. Get your NAS Device ID from `http://<IP_ADDRESS>:8384` (**Actions → Show ID**).
-3. Run `./setup_syncthing_client.py` as your regular user (not `sudo`) and follow the prompts.
+3. Clone this repository on the laptop and run the client setup script as your regular user (not `sudo`):
+
+   ```bash
+   git clone https://github.com/kyranlange/mediabox.git && cd mediabox
+   ./setup_syncthing_client.py
+   ```
+
+   *(If your NAS already has manually created folders with custom IDs, pass `--photos-folder-id <id>` and/or `--immich-folder-id <id>` so the IDs match.)*
 4. Finish pairing in NAS Syncthing (`http://<IP_ADDRESS>:8384`):
    - Accept the new laptop device.
    - Under **Photos** and **Immich Library**, open **Edit → Sharing** and tick the laptop.
