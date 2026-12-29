@@ -216,7 +216,7 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
                     "sabnzbd",
                     "sh",
                     "-c",
-                    'test -f "$1" && test ! -L "$1" && exec cat -- "$1"',
+                    discovery._CONTAINER_CAT_SH,
                     "_",
                     "/config/sabnzbd.ini",
                 ],
@@ -228,7 +228,7 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
                     "plex",
                     "sh",
                     "-c",
-                    'test -f "$1" && test ! -L "$1" && exec cat -- "$1"',
+                    discovery._CONTAINER_CAT_SH,
                     "_",
                     "/config/Library/Application Support/Plex Media Server/Preferences.xml",
                 ],
@@ -371,7 +371,7 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
 
         self.assertEqual(res.keys, {"radarr": "from_0700_dir"})
         self.assertEqual(len(exec_calls), 1)
-        self.assertIn('test ! -L "$1"', exec_calls[0][7])
+        self.assertIn('test -L "$1"', exec_calls[0][7])
 
     def test_skips_polling_for_stopped_containers_and_prints_wait_notice(self):
         sleep_calls: list[float] = []
@@ -431,6 +431,40 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
 
         self.assertEqual(res2.keys, {"radarr": "running_radarr_key"})
         self.assertIn("radarr", status_buf2.getvalue().lower())
+
+    def test_container_cat_sh_distinguishes_missing_files_from_dangling_symlinks(self):
+        missing = self.root / "missing.xml"
+        dangling = self.root / "dangling.xml"
+        dangling.symlink_to(self.root / "nowhere.xml")
+        regular = self.root / "config.xml"
+        regular.write_text("<configuration/>", encoding="utf-8")
+
+        missing_proc = subprocess.run(
+            ["sh", "-c", discovery._CONTAINER_CAT_SH, "_", str(missing)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(missing_proc.returncode, 0)
+        self.assertIn("no such file", missing_proc.stderr.lower())
+
+        dangling_proc = subprocess.run(
+            ["sh", "-c", discovery._CONTAINER_CAT_SH, "_", str(dangling)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(dangling_proc.returncode, 0)
+        self.assertNotIn("no such file", dangling_proc.stderr.lower())
+
+        regular_proc = subprocess.run(
+            ["sh", "-c", discovery._CONTAINER_CAT_SH, "_", str(regular)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(regular_proc.returncode, 0)
+        self.assertEqual(regular_proc.stdout, "<configuration/>")
 
 
 if __name__ == "__main__":

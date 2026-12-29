@@ -191,13 +191,13 @@ def _prompt_external_photo_dir_path(
     """Prompt for an optional existing Immich external photo directory (or 'none' to clear)."""
     if default:
         prompt = (
-            "Where is your optional Immich EXTERNAL photo library "
+            "Where is your optional Immich/Syncthing EXTERNAL photo library "
             "(mounted read-write in place; Enter to keep, 'none' to disable) "
             f"[{default}]: "
         )
     else:
         prompt = (
-            "Where is your optional Immich EXTERNAL photo library "
+            "Where is your optional Immich/Syncthing EXTERNAL photo library "
             "(mounted read-write in place; Enter to skip, full path - /path/to/existing-photos): "
         )
     effective_photo_dir = (
@@ -462,15 +462,71 @@ def _find_unwritable_paths(paths: tuple[Path, ...]) -> list[Path]:
 
 def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
     """Apply group-writable mediabox permissions on user-mapped Immich/Syncthing mounts."""
+    st_config = Path("syncthing/config")
     for path in (
         Path(photo_dir),
         Path(photo_dir, "library"),
         Path("immich/cache"),
         Path("immich/model-cache"),
         Path("syncthing"),
-        Path("syncthing/config"),
+        st_config,
     ):
         migrate.ensure_dir_group_writable(path, puid, pgid)
+    # Strip world permissions on syncthing/config (2770) so non-0600 index/metadata
+    # files are not world-readable when Syncthing runs non-root with UMASK=002.
+    with contextlib.suppress(OSError):
+        if st_config.is_dir() and not st_config.is_symlink():
+            mode = stat.S_IMODE(st_config.stat().st_mode)
+            if mode & 0o007:
+                os.chmod(st_config, mode & ~0o007)
+
+
+def _check_unchanged_immich_photodir_mounted(
+    old_photo_dir: str,
+    new_photo_dir: str,
+    *,
+    postgres_dir: Path = Path("immich/postgres"),
+) -> bool:
+    """Guard unchanged PHOTODIR against creating library/ inside an unmounted mountpoint.
+
+    Runs before `docker compose stop` on upgrades when Immich's database is
+    initialized and PHOTODIR did not change. Treats PermissionError on a
+    mediabox-owned 0700 PHOTODIR as mounted/initialized. Prompts before
+    proceeding when PHOTODIR is readable and completely empty.
+    """
+    if not old_photo_dir.strip() or not new_photo_dir.strip():
+        return True
+    if not _is_immich_db_initialized(postgres_dir):
+        return True
+    old_raw = Path(old_photo_dir).expanduser()
+    new_raw = Path(new_photo_dir).expanduser()
+    if old_raw.is_symlink() or new_raw.is_symlink():
+        return True
+    try:
+        if old_raw.resolve() != new_raw.resolve():
+            return True
+    except OSError:
+        return True
+    if not new_raw.is_dir():
+        return True
+    try:
+        with os.scandir(new_raw) as entries:
+            if any(True for _ in entries):
+                return True
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+
+    print(
+        f"Warning: PHOTODIR '{new_raw}' is completely empty even though Immich's database "
+        "is initialized — an external drive may be unmounted.",
+        file=sys.stderr,
+    )
+    return sys_lib.prompt_yes_no(
+        "Continue anyway (only answer yes if recovering from an interrupted first boot)?",
+        default=False,
+    )
 
 
 def _is_immich_db_initialized(postgres_dir: Path) -> bool:
@@ -662,7 +718,13 @@ def _provision_syncthing_gui_auth(locip: str, api_key: str) -> None:
             file=sys.stderr,
         )
     except (RuntimeError, ValueError, OSError) as exc:
-        print(f"Warning: could not set Syncthing Web UI login ({exc}).", file=sys.stderr)
+        print(
+            f"Warning: could not set Syncthing Web UI login ({exc}). "
+            "If GUI HTTPS is enabled or the API key was rotated, update "
+            f"HOMEPAGE_VAR_SYNCTHING_API_KEY in homepage/.env or configure Settings -> GUI at "
+            f"{base_url}.",
+            file=sys.stderr,
+        )
 
 
 def _provision_immich_homepage_key(
@@ -795,17 +857,19 @@ def _provision_immich_external_library(
         return
     if not current_ext:
         print(
-            f"Notice: IMMICH_EXTERNAL_PHOTODIR was disabled and {container_path} is no longer "
-            "mounted; remove the unused external library under Immich Administration -> "
-            "External Libraries."
+            f"Notice: IMMICH_EXTERNAL_PHOTODIR was disabled; {container_path} (Immich) and "
+            "/data/photos (Syncthing) are no longer mounted. Remove the unused external library "
+            "under Immich Administration -> External Libraries and pause/remove any /data/photos "
+            "folder in Syncthing."
         )
         return
     if previous_ext and previous_ext != current_ext:
         print(
             f"Notice: IMMICH_EXTERNAL_PHOTODIR changed from '{previous_ext}' to '{current_ext}' "
-            f"({container_path} now mounts the new host folder; existing assets from the previous "
-            "path will be marked offline on the next scan). Review and scan the external library "
-            "under Immich Administration -> External Libraries."
+            f"({container_path} in Immich and /data/photos in Syncthing now mount the new host "
+            "folder; existing Immich assets from the previous path will be marked offline on the "
+            "next scan). Review Immich Administration -> External Libraries and Syncthing before "
+            "scanning or syncing."
         )
         return
 
@@ -1128,7 +1192,9 @@ def _warn_container_permissions(
         (Path("syncthing/config"), "syncthing", False),
     ]
     if external_photo_dir.strip():
-        targets.append((Path(external_photo_dir), "immich-server (external photo library)", True))
+        targets.append(
+            (Path(external_photo_dir), "immich-server / syncthing (external photo library)", True)
+        )
     for path, service, suggest_group_write in targets:
         try:
             is_dir = path.is_dir()
@@ -1489,12 +1555,25 @@ def _configure_post_launch(
                 file=sys.stderr,
             )
 
-    syncthing_api_key = (
-        discovered_keys.get("syncthing")
-        or (env_lib.read_env_var(Path("homepage/.env"), "HOMEPAGE_VAR_SYNCTHING_API_KEY") or "")
-    ).strip()
+    syncthing_api_key = discovered_keys.get("syncthing", "").strip()
+    if not syncthing_api_key:
+        hp_st_values = [
+            val.strip()
+            for val in env_lib.read_env_values(
+                Path("homepage/.env"), "HOMEPAGE_VAR_SYNCTHING_API_KEY"
+            )
+            if val.strip()
+        ]
+        if hp_st_values:
+            syncthing_api_key = hp_st_values[-1]
     if syncthing_api_key:
         _provision_syncthing_gui_auth(locip, syncthing_api_key)
+    elif SYNCTHING_READY_WAIT_TIMEOUT > 0:
+        print(
+            "Warning: Syncthing API key was not discovered; set a Web UI login manually "
+            f"under Settings -> GUI at http://{locip}:8384.",
+            file=sys.stderr,
+        )
 
     immich_creds: dict[str, str] = {}
     immich_status: dict[str, bool] = {}
@@ -1844,6 +1923,15 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"Could not configure PIA WireGuard: {exc}", file=sys.stderr)
         return 1
+
+    if is_upgrade:
+        target_photodir_pre = dirs["PHOTODIR"] or str(REPO_ROOT / "content/photos")
+        if not _check_unchanged_immich_photodir_mounted(previous_photodir, target_photodir_pre):
+            print(
+                "Aborted before stopping containers; mount PHOTODIR and re-run ./mediabox.sh.",
+                file=sys.stderr,
+            )
+            return 1
 
     # Probe Plex's *.plex.direct TLS certificate while Plex is still running on upgrades.
     plex_url, plex_is_https = plex_lib.discover_plex_url(

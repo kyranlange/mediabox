@@ -1277,13 +1277,22 @@ class TestImmichClient(unittest.TestCase):
         self.assertEqual(immich_lib.parse_external_exclusion_patterns(""), ())
         self.assertEqual(immich_lib.parse_external_exclusion_patterns("   "), ())
 
-        # Comma-separated list trims whitespace and deduplicates in order.
+        # Comma-separated list trims whitespace, preserves brace-expansion globs, and deduplicates.
         self.assertEqual(
             immich_lib.parse_external_exclusion_patterns(
                 " **/.private/** , **/tmp/** , , **/.private/** "
             ),
             ("**/.private/**", "**/tmp/**"),
         )
+        self.assertEqual(
+            immich_lib.parse_external_exclusion_patterns(
+                "**/{.private,.secret}/**, **/*.{arw,dng}"
+            ),
+            ("**/{.private,.secret}/**", "**/*.{arw,dng}"),
+        )
+        for unbalanced in ("**/{.private/**", "**/.private}/**"):
+            with self.assertRaises(ValueError):
+                immich_lib.parse_external_exclusion_patterns(unbalanced)
         with self.assertRaises(ValueError):
             immich_lib.parse_external_exclusion_patterns("**/.private/**\nbad")
 

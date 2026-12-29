@@ -2661,8 +2661,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         ensure_repoint.assert_not_called()
         self.assertIn("offline", out3.getvalue().lower())
         self.assertIn("External Libraries", out3.getvalue())
+        self.assertIn("/data/photos", out3.getvalue())
 
-        # Case 4: Disabling X -> "" prints a notice to remove the orphaned library in Immich UI.
+        # Case 4: Disabling X -> "" prints a notice to remove the orphaned library in Immich UI
+        # and notes Syncthing's /data/photos mount was removed.
         out4 = io.StringIO()
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
@@ -2694,6 +2696,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertIn("disabled", out4.getvalue().lower())
         self.assertIn("External Libraries", out4.getvalue())
         self.assertIn("/external-photos", out4.getvalue())
+        self.assertIn("/data/photos", out4.getvalue())
         self.assertNotIn("offline", out4.getvalue().lower())
 
     def test_readme_external_library_compose_and_overlap_docs(self):
@@ -2821,7 +2824,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.assertIn("'${IP_ADDRESS}:8384:8384'", st_block)
         self.assertIn("'${IP_ADDRESS}:22000:22000/tcp'", st_block)
         self.assertIn("'${IP_ADDRESS}:22000:22000/udp'", st_block)
-        self.assertIn("'${IP_ADDRESS}:21027:21027/udp'", st_block)
+        self.assertNotIn(":21027:", st_block)
         self.assertIn("'./syncthing:/var/syncthing'", st_block)
         self.assertIn("'${PHOTODIR}/library:/data/immich-library:ro'", st_block)
 
@@ -2969,6 +2972,175 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             )
         self.assertEqual(rc2, 0)
         set_creds2.assert_not_called()
+
+    def test_syncthing_config_tightens_world_bits_handles_duplicate_env_and_warns_when_missing(
+        self,
+    ):
+        # f6: syncthing/config strips world bits (0o007) even when already group-writable (2775).
+        os.chdir(self.root)
+        photo_dir = self.root / "photos"
+        (photo_dir / "library").mkdir(parents=True)
+        (self.root / "immich" / "cache").mkdir(parents=True)
+        (self.root / "immich" / "model-cache").mkdir(parents=True)
+        st_cfg = self.root / "syncthing" / "config"
+        st_cfg.mkdir(parents=True)
+        os.chmod(st_cfg, 0o2775)
+        mediabox._prepare_immich_permissions(os.getuid(), os.getgid(), str(photo_dir))
+        self.assertEqual(stat.S_IMODE(st_cfg.stat().st_mode) & 0o007, 0)
+
+        (self.root / "delugevpn" / "config").mkdir(parents=True)
+        (self.root / "delugevpn" / "config" / "core.conf").write_text(
+            json.dumps({"allow_remote": True, "listen_interface": ""}),
+            encoding="utf-8",
+        )
+        (self.root / "jackett" / "Jackett").mkdir(parents=True)
+        (self.root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+            json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}),
+            encoding="utf-8",
+        )
+        (self.root / "homepage").mkdir()
+        (self.root / "homepage" / ".env").write_text(
+            "HOMEPAGE_VAR_IMMICH_API_KEY=already-set\n"
+            "HOMEPAGE_VAR_SYNCTHING_API_KEY=\n"
+            "HOMEPAGE_VAR_SYNCTHING_API_KEY=hand-edited-st-key\n",
+            encoding="utf-8",
+        )
+
+        # c1: duplicate blank + non-empty HOMEPAGE_VAR_SYNCTHING_API_KEY still uses hand-edited key.
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.syncthing_lib.wait_for_gui_config",
+                return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
+            ) as wait_gui,
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            rc = mediabox._configure_post_launch(
+                "192.168.1.50", "mediabox", "secret", True, 112, 113, prompt_import_if_unset=False
+            )
+        self.assertEqual(rc, 0)
+        wait_gui.assert_called_once_with(
+            "http://192.168.1.50:8384", "hand-edited-st-key", timeout=5.0
+        )
+
+        # f1: missing Syncthing API key prints a clear warning pointing to Settings -> GUI.
+        (self.root / "homepage" / ".env").write_text(
+            "HOMEPAGE_VAR_IMMICH_API_KEY=already-set\nHOMEPAGE_VAR_SYNCTHING_API_KEY=\n",
+            encoding="utf-8",
+        )
+        err_missing = io.StringIO()
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+            mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 5.0),
+            mock.patch("mediabox._docker_service_cmd"),
+            mock.patch(
+                "mediabox.plex_lib.discover_plex_url",
+                return_value=("http://192.168.1.50:32400", False),
+            ),
+            mock.patch(
+                "mediabox.discovery.discover_service_api_keys",
+                return_value=mediabox.discovery.DiscoveryResult(keys={}, warnings=[]),
+            ),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", err_missing),
+        ):
+            rc2 = mediabox._configure_post_launch(
+                "192.168.1.50", "mediabox", "secret", True, 112, 113, prompt_import_if_unset=False
+            )
+        self.assertEqual(rc2, 0)
+        self.assertIn("8384", err_missing.getvalue())
+        self.assertIn("Settings -> GUI", err_missing.getvalue())
+
+    def test_upgrade_preflights_empty_unchanged_photodir_before_stop(self):
+        with tempfile.TemporaryDirectory() as media_tmp:
+            media_root = Path(media_tmp)
+            empty_mount = media_root / "unmounted-photodir"
+            empty_mount.mkdir()
+            env_path = self._seed_existing_env()
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8").replace(
+                    "PHOTODIR=/tmp/photos\n", f"PHOTODIR={empty_mount}\n"
+                ),
+                encoding="utf-8",
+            )
+            pg_dir = self.root / "immich" / "postgres"
+            pg_dir.mkdir(parents=True)
+            (pg_dir / "PG_VERSION").write_text("19\n", encoding="utf-8")
+
+            docker_calls: list[list[str]] = []
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                docker_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with (
+                mock.patch.object(mediabox, "REPO_ROOT", self.root),
+                mock.patch("mediabox.os.geteuid", return_value=1000),
+                mock.patch(
+                    "mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())
+                ),
+                mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+                mock.patch(
+                    "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                    return_value=("192.168.1.50", "192.168.1.0/24"),
+                ),
+                mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                # dirs ok=True, PIA=False, VPN=False, Kometa=False, import=False,
+                # continue on empty PHOTODIR=False
+                mock.patch(
+                    "mediabox.sys_lib.prompt_yes_no",
+                    side_effect=[True, False, False, False, False, False],
+                ),
+                mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+                mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                mock.patch("mediabox._configure_post_launch", return_value=0),
+                mock.patch("builtins.input", return_value=""),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                rc = mediabox.main()
+
+            self.assertEqual(rc, 1)
+            self.assertNotIn(["docker", "compose", "stop"], docker_calls)
+            self.assertEqual(list(empty_mount.iterdir()), [])
+            self.assertIn("unmounted", err.getvalue().lower())
+
+            # PermissionError on a valid 0700 mediabox-owned PHOTODIR must NOT abort.
+            with mock.patch("mediabox.os.scandir", side_effect=PermissionError("denied")):
+                self.assertTrue(
+                    mediabox._check_unchanged_immich_photodir_mounted(
+                        str(empty_mount), str(empty_mount), postgres_dir=pg_dir
+                    )
+                )
+
+    def test_docs_cover_syncthing_coupling_bridge_addresses_and_architecture_md(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("architecture.md", agents_text)
+        self.assertIn("/data/immich-library:ro", agents_text)
+        self.assertIn("/data/photos:rw", agents_text)
+
+        arch_text = (repo_root / "architecture.md").read_text(encoding="utf-8")
+        st_arch = arch_text.split("## Syncthing", 1)[1]
+        self.assertIn("does not forward LAN UDP broadcasts", st_arch)
+        self.assertIn("2770", st_arch)
+        self.assertIn("tcp://<IP_ADDRESS>:22000", st_arch)
+
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        setup_section = readme_text.split("### Setup prompts", 1)[1].split("### ", 1)[0]
+        self.assertIn("syncthing", setup_section.lower())
 
 
 class TestChangeVpnMain(unittest.TestCase):

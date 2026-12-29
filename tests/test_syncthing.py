@@ -184,6 +184,41 @@ class TestSyncthingClient(unittest.TestCase):
         ):
             syncthing_lib.set_gui_credentials("http://192.168.1.50:8384", "key", "kyran", "pw")
 
+    def test_wait_for_gui_config_fails_fast_on_permanent_4xx(self) -> None:
+        for status_code in (400, 401, 403):
+            attempts = 0
+
+            def client_err_handler(
+                _method: str,
+                _path: str,
+                _body: bytes | None,
+                _headers: dict[str, str],
+                code: int = status_code,
+            ) -> _FakeResponse:
+                nonlocal attempts
+                attempts += 1
+                return _FakeResponse(code, "Client error")
+
+            with (
+                mock.patch(
+                    "lib.syncthing.http.client.HTTPConnection",
+                    side_effect=lambda host, port, timeout, h=client_err_handler: _FakeConnection(
+                        h, host, port, timeout
+                    ),
+                ),
+                self.assertRaises(RuntimeError) as ctx,
+            ):
+                syncthing_lib.wait_for_gui_config(
+                    "http://192.168.1.50:8384",
+                    "st-secret-key",
+                    timeout=0.05,
+                    poll_interval=0.01,
+                )
+
+            self.assertEqual(attempts, 1)
+            self.assertIn(str(status_code), str(ctx.exception))
+            self.assertNotIn("st-secret-key", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

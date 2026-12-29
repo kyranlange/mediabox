@@ -1,7 +1,8 @@
 # Mediabox - Agent Handbook
 
 Rules an agent would otherwise get wrong. The project overview, prerequisites, and service list are
-in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `change_vpn.py`
+in `README.md` (with technical internals in `architecture.md`); the stack is defined by
+`docker-compose.yml`, `mediabox.py`, `change_vpn.py`
 (with thin `mediabox.sh`/`change_vpn.sh` shims), `lib/`, `prep/`, and `plex-meta-manager/`.
 
 ## Project Instructions
@@ -83,8 +84,10 @@ in `README.md`; the stack is defined by `docker-compose.yml`, `mediabox.py`, `ch
   `user: "${PUID}:${PGID}"`; `mediabox.py` enables optional `docker-compose.vaapi.yml` via
   `COMPOSE_FILE` in `.env` when `/dev/dri/renderD*` and `render`/`video` groups exist, and
   optional `docker-compose.immich-external.yml` when `IMMICH_EXTERNAL_PHOTODIR` is set (mounting
-  `${IMMICH_EXTERNAL_PHOTODIR}:/external-photos:rw`, preserving custom `COMPOSE_FILE` entries and
-  keeping `docker-compose.override.yml` last); VAAPI mounts `/dev/dri` with
+  `${IMMICH_EXTERNAL_PHOTODIR}:/external-photos:rw` in `immich-server` and
+  `${IMMICH_EXTERNAL_PHOTODIR}:/data/photos:rw` in `syncthing`, preserving custom `COMPOSE_FILE`
+  entries and keeping `docker-compose.override.yml` last); `syncthing` also mounts
+  `${PHOTODIR}/library:/data/immich-library:ro` so it can mirror Immich's managed library Send-Only; VAAPI mounts `/dev/dri` with
   `RENDERGRP`/`VIDEOGRP` and sets `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`;
   fresh `POST /api/auth/admin-sign-up` auto-assigns `storageLabel: "admin"`, so fresh setup passes
   `replace_storage_label=True` while upgrades and `--import-immich` keep existing labels;

@@ -423,6 +423,31 @@ def _normalize_container_import_path(path: str) -> str:
     return cleaned.rstrip("/") or "/"
 
 
+def _split_top_level_commas(text: str) -> list[str]:
+    """Split text on commas outside brace expansions ({a,b}), rejecting unbalanced braces."""
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == "{":
+            depth += 1
+            current.append(ch)
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("Unbalanced braces in IMMICH_EXTERNAL_EXCLUSIONS.")
+            current.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    if depth != 0:
+        raise ValueError("Unbalanced braces in IMMICH_EXTERNAL_EXCLUSIONS.")
+    parts.append("".join(current))
+    return parts
+
+
 def parse_external_exclusion_patterns(raw: str | None) -> tuple[str, ...]:
     """Parse comma-separated IMMICH_EXTERNAL_EXCLUSIONS (None -> defaults, '' -> empty)."""
     if raw is None:
@@ -436,7 +461,7 @@ def parse_external_exclusion_patterns(raw: str | None) -> tuple[str, ...]:
         return ()
     patterns: list[str] = []
     seen: set[str] = set()
-    for part in cleaned.split(","):
+    for part in _split_top_level_commas(cleaned):
         item = part.strip()
         if item and item not in seen:
             seen.add(item)

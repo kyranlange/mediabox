@@ -20,8 +20,13 @@ MAX_CONFIG_BYTES = 1_048_576
 MAX_STDERR_BYTES = 4_096
 DOCKER_EXEC_TIMEOUT_SECONDS = 10.0
 # Guard against container-side symlinks even when the host directory is 0700;
-# the target path is passed as positional $1 so sh never interpolates it.
-_CONTAINER_CAT_SH = 'test -f "$1" && test ! -L "$1" && exec cat -- "$1"'
+# check test -L before ! test -e so dangling symlinks fail immediately while
+# genuinely missing files report "No such file" for retry until wait_timeout.
+_CONTAINER_CAT_SH = (
+    'if test -L "$1"; then echo "refusing symlink" >&2; exit 2; fi; '
+    'if ! test -e "$1"; then echo "No such file or directory" >&2; exit 3; fi; '
+    'test -f "$1" && exec cat -- "$1"'
+)
 
 ConfigFormat = Literal["servarr_xml", "sabnzbd_ini", "tautulli_ini", "plex_xml", "syncthing_xml"]
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[bytes]]

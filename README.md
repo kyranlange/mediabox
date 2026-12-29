@@ -96,7 +96,7 @@ On first setup, `mediabox.py` prompts for:
 
 2.  An optional Plex Claim Token from [plex.tv/claim](https://www.plex.tv/claim) to claim a new server on first boot.
 
-3.  Paths for downloads, TV, miscellaneous files, movies, music, books, podcasts, managed photo storage for Immich (`PHOTODIR`, kept separate from any existing photo archive), and an optional external photo library (`IMMICH_EXTERNAL_PHOTODIR`, mounted read-write in place inside `immich-server`). Press Tab to autocomplete paths, enter `?` to browse folders interactively, or press Enter to use default directories under the repository (or skip the optional external photo library).
+3.  Paths for downloads, TV, miscellaneous files, movies, music, books, podcasts, managed photo storage for Immich (`PHOTODIR`, kept separate from any existing photo archive), and an optional external photo library (`IMMICH_EXTERNAL_PHOTODIR`, mounted read-write in place inside `immich-server` and `syncthing`). Press Tab to autocomplete paths, enter `?` to browse folders interactively, or press Enter to use default directories under the repository (or skip the optional external photo library).
 
 4.  A username and password for the Deluge daemon.
 

@@ -92,10 +92,15 @@ def wait_for_gui_config(
             status, data = _json_request(
                 base_url, "GET", "/rest/config/gui", api_key, timeout=request_timeout
             )
-            if status == 200 and isinstance(data, dict):
-                return data
         except (OSError, http.client.HTTPException, RuntimeError):
             pass
+        else:
+            if status == 200 and isinstance(data, dict):
+                return data
+            # Fail fast on permanent client/auth errors (e.g. GUI HTTPS enabled -> 400,
+            # or rotated/stale API key -> 401/403) rather than stalling for timeout.
+            if status in (400, 401, 403):
+                raise RuntimeError(f"Syncthing GUI API returned HTTP {status}.")
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
