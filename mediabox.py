@@ -234,6 +234,7 @@ def _prompt_media_root_path(
     *,
     default: str = "",
     photo_dir: str = "",
+    external_photo_dir: str = "",
     browse_start: Path | None = None,
 ) -> str:
     """Prompt for an optional unified /data media root for hardlinks (or 'none' to clear)."""
@@ -250,6 +251,9 @@ def _prompt_media_root_path(
         )
     effective_photo_dir = (
         Path(photo_dir).expanduser() if photo_dir.strip() else REPO_ROOT / "content/photos"
+    )
+    effective_ext_photo_dir = (
+        Path(external_photo_dir).expanduser() if external_photo_dir.strip() else None
     )
     while True:
         with sys_lib.directory_tab_completion():
@@ -271,6 +275,7 @@ def _prompt_media_root_path(
                 candidate,
                 repo_root=REPO_ROOT,
                 photo_dir=effective_photo_dir,
+                external_photo_dir=effective_ext_photo_dir,
             )
         except ValueError as exc:
             print(
@@ -346,6 +351,7 @@ def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[st
     resolved["MEDIAROOT"] = _prompt_media_root_path(
         default=prev_media_root,
         photo_dir=resolved["PHOTODIR"],
+        external_photo_dir=resolved["IMMICH_EXTERNAL_PHOTODIR"],
         browse_start=media_root_browse_start,
     )
     return resolved
@@ -549,10 +555,12 @@ def _find_unwritable_paths(paths: tuple[Path, ...]) -> list[Path]:
     return unwritable
 
 
-def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
+def _prepare_immich_permissions(
+    puid: int, pgid: int, photo_dir: str, *, media_root: str = ""
+) -> None:
     """Apply group-writable mediabox permissions on user-mapped non-root container mounts."""
     st_config = Path("syncthing/config")
-    for path in (
+    paths: list[Path] = [
         Path("audiobookshelf"),
         Path("audiobookshelf/metadata"),
         Path(photo_dir),
@@ -561,7 +569,18 @@ def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
         Path("immich/model-cache"),
         Path("syncthing"),
         st_config,
-    ):
+    ]
+    if media_root.strip():
+        root_path = Path(media_root)
+        paths.extend(
+            [
+                root_path,
+                root_path / "usenet",
+                root_path / "media",
+                *(root_path / sub for sub in migrate.UNIFIED_MEDIA_SUBDIRS),
+            ]
+        )
+    for path in paths:
         migrate.ensure_dir_group_writable(path, puid, pgid)
     # Strip world permissions on syncthing/config (2770) so non-0600 index/metadata
     # files are not world-readable when Syncthing runs non-root with UMASK=002.
@@ -1455,14 +1474,21 @@ def _warn_container_permissions(
             )
         )
     if media_root.strip():
-        targets.append(
-            (
-                Path(media_root),
-                "downloaders / *arr / plex (unified /data media root)",
-                True,
-                False,
+        root_path = Path(media_root)
+        for path in (
+            root_path,
+            root_path / "usenet",
+            root_path / "media",
+            *(root_path / sub for sub in migrate.UNIFIED_MEDIA_SUBDIRS),
+        ):
+            targets.append(
+                (
+                    path,
+                    "downloaders / *arr / plex (unified /data media root)",
+                    True,
+                    False,
+                )
             )
-        )
     for path, service, suggest_group_write, check_tree in targets:
         truncated = False
         try:
@@ -1626,6 +1652,7 @@ def _configure_post_launch(
     caller_cwd: Path | None = None,
     import_source: Path | None = None,
     prompt_import_if_unset: bool = True,
+    unified_media: bool = False,
 ) -> int:
     print("Configuring Deluge and Jackett")
     print("This may take a few minutes...\n")
@@ -1645,7 +1672,9 @@ def _configure_post_launch(
         # Remove Deluge's stale backup file so it cannot shadow patched core.conf.
         Path("delugevpn/config/core.conf~").unlink(missing_ok=True)
         try:
-            deluge_res = migrate.patch_deluge_core_conf(core_conf, is_upgrade=is_upgrade)
+            deluge_res = migrate.patch_deluge_core_conf(
+                core_conf, is_upgrade=is_upgrade, unified_media=unified_media
+            )
             if deluge_res["cleared_listen_interface"]:
                 print("Cleared stale VPN IP from delugevpn/config/core.conf listen_interface.")
         except ValueError as exc:
@@ -2160,6 +2189,7 @@ def main(argv: list[str] | None = None) -> int:
                 Path(media_root).expanduser(),
                 repo_root=REPO_ROOT,
                 photo_dir=effective_photo_dir,
+                external_photo_dir=Path(external_photo_dir) if external_photo_dir else None,
             )
         except ValueError as exc:
             print(f"Error: invalid MEDIAROOT ({exc}).", file=sys.stderr)
@@ -2325,7 +2355,7 @@ def main(argv: list[str] | None = None) -> int:
         print(".env file creation complete\n")
 
         _archive_legacy_backups()
-        _prepare_immich_permissions(puid, pgid, dirs["PHOTODIR"])
+        _prepare_immich_permissions(puid, pgid, dirs["PHOTODIR"], media_root=media_root)
         _warn_container_permissions(
             puid,
             pgid,
@@ -2420,6 +2450,7 @@ def main(argv: list[str] | None = None) -> int:
         caller_cwd=caller_cwd,
         import_source=import_source,
         prompt_import_if_unset=False,
+        unified_media=bool(media_root),
     )
     if rc != 0:
         return rc

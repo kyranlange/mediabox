@@ -160,6 +160,23 @@ class TestDelugeMigration(unittest.TestCase):
             self.assertTrue(objs[0]["move_completed"])
             self.assertEqual(objs[0]["move_completed_path"], "/data/complete")
 
+            # Fresh install with unified_media=True defaults move_completed_path to /data/torrents
+            # and also catches upstream /home/nobody/Completed & /home/nobody/Downloads defaults.
+            unified_conf = Path(tmp) / "unified.conf"
+            unified_conf.write_text(
+                json.dumps(
+                    {
+                        "allow_remote": False,
+                        "move_completed": False,
+                        "move_completed_path": "/home/nobody/Completed",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            migrate.patch_deluge_core_conf(unified_conf, is_upgrade=False, unified_media=True)
+            unified_objs = self._parse_concatenated_json(unified_conf.read_text(encoding="utf-8"))
+            self.assertEqual(unified_objs[0]["move_completed_path"], "/data/torrents")
+
             # Custom move_completed_path on fresh install is preserved.
             custom_conf = Path(tmp) / "custom.conf"
             custom_conf.write_text(
@@ -907,6 +924,35 @@ class TestImmichStorageMigration(unittest.TestCase):
             ):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     migrate.validate_media_root(bad, repo_root=repo, photo_dir=photo_dir)
+
+            # Ancestor symlinks resolving to paths with ':' or '\n' must be rejected.
+            colon_target = root / "disk:1"
+            colon_target.mkdir()
+            colon_link = root / "mnt-colon"
+            colon_link.symlink_to(colon_target)
+            with self.assertRaises(ValueError):
+                migrate.validate_media_root(
+                    colon_link / "media", repo_root=repo, photo_dir=photo_dir
+                )
+
+            nl_target = root / "disk\n2"
+            nl_target.mkdir()
+            nl_link = root / "mnt-nl"
+            nl_link.symlink_to(nl_target)
+            with self.assertRaises(ValueError):
+                migrate.validate_media_root(nl_link / "media", repo_root=repo, photo_dir=photo_dir)
+
+            # Overlap with IMMICH_EXTERNAL_PHOTODIR must be rejected.
+            ext_photo_dir = root / "external-photos"
+            ext_photo_dir.mkdir()
+            for overlap in (ext_photo_dir, ext_photo_dir / "sub"):
+                with self.subTest(ext_overlap=overlap), self.assertRaises(ValueError):
+                    migrate.validate_media_root(
+                        overlap,
+                        repo_root=repo,
+                        photo_dir=photo_dir,
+                        external_photo_dir=ext_photo_dir,
+                    )
 
 
 if __name__ == "__main__":

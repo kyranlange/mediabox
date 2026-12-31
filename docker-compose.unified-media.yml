@@ -3,8 +3,13 @@
 ##
 ## Mounts ${MEDIAROOT}:/data across downloaders, *arr apps, and Plex so downloads under
 ## /data/torrents or /data/usenet and libraries under /data/media/{movies,tv,music,books}
-## share a single filesystem mountpoint without colliding with base docker-compose.yml's
-## legacy /data/complete or /data/{movies,tvshows,music} bind mounts.
+## share a single filesystem mountpoint.
+##
+## Note: Because Docker Compose merges volumes by target path, ${MEDIAROOT}:/data replaces
+## base docker-compose.yml's ${DLDIR}:/data mount in deluge and sabnzbd immediately (move
+## active downloads before enabling). Base legacy mounts at /data/complete (*arr) and
+## /data/{tvshows,movies,music} (plex) remain overmounted as separate child mounts, so
+## Docker may create empty mountpoint directories for them inside ${MEDIAROOT}.
 
 services:
     deluge:

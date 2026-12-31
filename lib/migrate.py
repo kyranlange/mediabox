@@ -128,12 +128,16 @@ def _is_ip_literal(value: str) -> bool:
     return True
 
 
-def patch_deluge_core_conf(path: Path, is_upgrade: bool) -> dict[str, bool]:
+def patch_deluge_core_conf(
+    path: Path, is_upgrade: bool, *, unified_media: bool = False
+) -> dict[str, bool]:
     """Update Deluge core.conf safely for Gluetun and remote daemon access.
 
     Handles Deluge 2.x's two concatenated JSON objects, clears any stale IP
     pinned in listen_interface by binhex/arch-delugevpn (preserving 'tun0' or
-    ''), and preserves existing move_completed on upgrades.
+    ''), and preserves existing move_completed settings on upgrades. On fresh
+    installs, aligns uncustomised move_completed_path defaults with /data/torrents
+    (when unified_media is enabled) or /data/complete.
     """
     # Deluge 2.x stores a metadata header object followed by the settings object.
     objs = _parse_concatenated_json(path.read_text(encoding="utf-8"))
@@ -142,10 +146,17 @@ def patch_deluge_core_conf(path: Path, is_upgrade: bool) -> dict[str, bool]:
 
     if not is_upgrade:
         config["move_completed"] = True
-        # Align fresh Deluge installs with docker-compose.yml's ${DLDIR}/complete:/data/complete
-        # mount while preserving custom paths and existing upgrade configs.
-        if config.get("move_completed_path") in (None, "", "/data/completed"):
-            config["move_completed_path"] = "/data/complete"
+        target_completed = "/data/torrents" if unified_media else "/data/complete"
+        # Align fresh Deluge installs with Mediabox's /data mount while preserving
+        # custom paths and existing upgrade configs.
+        if config.get("move_completed_path") in (
+            None,
+            "",
+            "/data/completed",
+            "/home/nobody/Downloads",
+            "/home/nobody/Completed",
+        ):
+            config["move_completed_path"] = target_completed
 
     # Legacy binhex/arch-delugevpn pinned the ephemeral VPN tunnel IP here, which
     # prevents Deluge from binding inside Gluetun's shared network namespace.
@@ -241,12 +252,14 @@ def validate_media_root(
     *,
     repo_root: Path,
     photo_dir: Path | None = None,
+    external_photo_dir: Path | None = None,
 ) -> Path:
     """Validate an optional unified MEDIAROOT path before mounting it at /data.
 
     Rejects relative paths, '/', symlinks, existing non-directories, colons or
-    newlines, and paths overlapping repo_root (which holds secret .env files) or
-    photo_dir (Immich's managed storage).
+    newlines (including after resolving ancestor symlinks), and paths overlapping
+    repo_root (secret .env files), photo_dir (Immich managed storage), or
+    external_photo_dir (Immich/Syncthing external photo library).
     """
     raw = str(candidate)
     if any(ch in raw for ch in (":", "\n", "\r")):
@@ -263,6 +276,10 @@ def validate_media_root(
         raise ValueError(f"MEDIAROOT '{expanded}' exists and is not a directory.")
 
     resolved = expanded.resolve()
+    if any(ch in str(resolved) for ch in (":", "\n", "\r")):
+        raise ValueError(
+            "MEDIAROOT resolved path cannot contain ':', newlines, or carriage returns."
+        )
     if resolved == Path("/"):
         raise ValueError("MEDIAROOT cannot be the host root directory '/'.")
 
@@ -279,6 +296,13 @@ def validate_media_root(
         photo_resolved = photo_dir.expanduser().resolve()
         if _overlaps(resolved, photo_resolved):
             raise ValueError(f"MEDIAROOT '{resolved}' overlaps Immich PHOTODIR '{photo_resolved}'.")
+
+    if external_photo_dir is not None:
+        ext_resolved = external_photo_dir.expanduser().resolve()
+        if _overlaps(resolved, ext_resolved):
+            raise ValueError(
+                f"MEDIAROOT '{resolved}' overlaps IMMICH_EXTERNAL_PHOTODIR '{ext_resolved}'."
+            )
 
     return resolved
 

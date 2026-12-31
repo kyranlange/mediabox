@@ -4464,6 +4464,85 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
         ):
             self.assertTrue((icons_dir / kept).is_file(), f"Expected icon {kept} missing")
 
+    def test_phase2_review_fixes_external_overlap_subdir_perms_deluge_and_docs(self):
+        repo_root = Path(__file__).resolve().parent.parent
+
+        # architecture.md and overlay document deluge/sabnzbd /data replacement & overmounts.
+        arch_text = (repo_root / "architecture.md").read_text(encoding="utf-8")
+        self.assertIn("replaces", arch_text.lower())
+        self.assertNotIn("allowing gradual migration", arch_text)
+        overlay_text = (repo_root / "docker-compose.unified-media.yml").read_text(encoding="utf-8")
+        self.assertIn("replaces", overlay_text.lower())
+
+        # _prompt_media_directories rejects MEDIAROOT overlapping IMMICH_EXTERNAL_PHOTODIR.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            photo_dir = base / "immich-data"
+            photo_dir.mkdir()
+            ext_dir = base / "external-photos"
+            ext_dir.mkdir()
+            good_root = base / "unified-data"
+            existing = {
+                "DLDIR": str(base / "dl"),
+                "TVDIR": str(base / "tv"),
+                "MISCDIR": str(base / "misc"),
+                "MOVIEDIR": str(base / "movies"),
+                "MUSICDIR": str(base / "music"),
+                "BOOKDIR": str(base / "books"),
+                "PODCASTDIR": str(base / "podcasts"),
+                "PHOTODIR": str(photo_dir),
+                "IMMICH_EXTERNAL_PHOTODIR": str(ext_dir),
+                "MEDIAROOT": "",
+            }
+            inputs = iter(["", "", "", "", "", "", "", "", "", str(ext_dir), str(good_root)])
+            err = io.StringIO()
+            with (
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                result = mediabox._prompt_media_directories(existing=existing)
+            self.assertEqual(result["MEDIAROOT"], str(good_root))
+            self.assertIn("overlaps", err.getvalue().lower())
+
+            # _warn_container_permissions catches unwritable UNIFIED_MEDIA_SUBDIRS and
+            # intermediate parents (usenet, media) even when top-level MEDIAROOT is writable.
+            media_root = base / "writable-root"
+            for sub in mediabox.migrate.UNIFIED_MEDIA_SUBDIRS:
+                (media_root / sub).mkdir(parents=True, exist_ok=True)
+            os.chmod(media_root, 0o777)
+            for rel in ("usenet", "media", *mediabox.migrate.UNIFIED_MEDIA_SUBDIRS):
+                os.chmod(media_root / rel, 0o755)
+            books_dir = base / "books"
+            (books_dir / "Audio Books").mkdir(parents=True, exist_ok=True)
+            os.chmod(books_dir / "Audio Books", 0o777)
+            os.chmod(photo_dir, 0o777)
+            err_perms = io.StringIO()
+            orig = Path.cwd()
+            os.chdir(base)
+            try:
+                with mock.patch("sys.stderr", err_perms):
+                    mediabox._warn_container_permissions(
+                        os.getuid() + 1,
+                        os.getgid() + 1,
+                        str(books_dir),
+                        str(photo_dir),
+                        media_root=str(media_root),
+                    )
+            finally:
+                os.chdir(orig)
+            perm_output = err_perms.getvalue()
+            self.assertIn(str(media_root / "torrents"), perm_output)
+            self.assertIn(str(media_root / "usenet"), perm_output)
+            self.assertIn(str(media_root / "media"), perm_output)
+
+        # AGENTS.md documents new per-service Compose invariants and Plex VAAPI.
+        agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("logging: *default-logging", agents_text)
+        self.assertIn("networks: [mediabox]", agents_text)
+        self.assertIn("lscr.io/linuxserver/", agents_text)
+        self.assertIn("immich-server` and `plex`", agents_text)
+
 
 if __name__ == "__main__":
     unittest.main()

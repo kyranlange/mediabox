@@ -61,7 +61,10 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
 ### Stack Conventions
 
 - **Adding or removing a service touches five places**: `docker-compose.yml` (keep services in
-  alphabetical order, check for host port collisions, and bind to `${IP_ADDRESS}`), `mediabox.py`
+  alphabetical order, check for host port collisions, bind to `${IP_ADDRESS}`, attach
+  `logging: *default-logging`, join `networks: [mediabox]` instead of `network_mode: "bridge"`,
+  set `TZ=${TZ}` + `/etc/localtime:/etc/localtime:ro`, use `lscr.io/linuxserver/*:latest` for
+  LinuxServer images, and specify explicit image tags), `mediabox.py`
   (create persistent directories and any `chmod 600` env files), `.gitignore` (ignore runtime data
   directories and backups), `prep/services.yaml` (plus any local icon in `prep/icons/`), and
   `README.md`.
@@ -91,7 +94,7 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   auto-recreate (`wud.trigger.exclude=dockercompose.local`) so WUD does not drop the external
   library overlay mount, and mounts
   `${PHOTODIR}/library:/data/immich-library:ro` so it can mirror Immich's managed library Send-Only; VAAPI mounts `/dev/dri` with
-  `RENDERGRP`/`VIDEOGRP` and sets `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`;
+  `RENDERGRP`/`VIDEOGRP` into `immich-server` and `plex` (setting `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE` on `immich-server`);
   fresh `POST /api/auth/admin-sign-up` auto-assigns `storageLabel: "admin"`, so fresh setup passes
   `replace_storage_label=True` while upgrades and `--import-immich` keep existing labels;
   `immich-server` also sets `IMMICH_CONFIG_STORAGE_TEMPLATE_*` with a hardcoded
