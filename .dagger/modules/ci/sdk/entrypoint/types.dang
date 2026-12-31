@@ -10,7 +10,7 @@ type ModuleTypes {
         )
         .withFunction(
           function("secret_scan", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Scan tracked repository files for accidentally committed credentials or tokens.")
+            .withDescription("Scan non-gitignored working-tree files (including .dagger/) for leaked secrets.")
             .withCheck
         )
         .withFunction(

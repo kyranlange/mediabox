@@ -6,7 +6,7 @@ from dagger_clients.core import Container, Directory, Workspace, core
 PYTHON_IMAGE = "python:3.12-slim"
 SHELLCHECK_IMAGE = "docker.io/koalaman/shellcheck-alpine:stable"
 DOCKER_CLI_IMAGE = "docker:28-cli"
-GITLEAKS_IMAGE = "docker.io/zricethezav/gitleaks:latest"
+GITLEAKS_IMAGE = "ghcr.io/gitleaks/gitleaks:latest"
 
 _SHIM_SCRIPTS = ["mediabox.sh", "change_vpn.sh"]
 
@@ -16,6 +16,7 @@ class Ci:
     """Mediabox-specific CI checks not covered by official Dagger modules."""
 
     source: Directory
+    secret_scan_source: Directory
 
     @classmethod
     def create(cls, ws: Workspace) -> Ci:
@@ -25,6 +26,18 @@ class Ci:
                 exclude=[
                     ".dagger",
                     "**/.dagger",
+                    ".git",
+                    "**/.git",
+                    "**/__pycache__",
+                    "reviews",
+                ],
+                gitignore=True,
+            ),
+            # Include tracked .dagger/ files in secret_scan while preserving gitignore=True
+            # so local runs never upload live gitignored .env secrets into the Dagger engine.
+            secret_scan_source=ws.directory(
+                "/",
+                exclude=[
                     ".git",
                     "**/.git",
                     "**/__pycache__",
@@ -135,12 +148,12 @@ class Ci:
     @check
     @function
     async def secret_scan(self) -> None:
-        """Scan tracked repository files for accidentally committed credentials or tokens."""
+        """Scan non-gitignored working-tree files (including .dagger/) for leaked secrets."""
         await (
             core()
             .container()
             .from_(GITLEAKS_IMAGE)
-            .with_directory("/src", self.source)
+            .with_directory("/src", self.secret_scan_source)
             .with_workdir("/src")
             .with_exec(["gitleaks", "dir", "/src", "--no-banner", "--redact", "--verbose"])
             .sync()

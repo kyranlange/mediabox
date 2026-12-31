@@ -209,25 +209,23 @@ def patch_jackett_flaresolverr_url(config_path: Path, locip: str) -> bool:
     return True
 
 
+def _has_mode_bits_for_ids(st: os.stat_result, uid: int, gid: int, required: int) -> bool:
+    """Return True when uid/gid holds the required POSIX permission bits (e.g. 0o6 or 0o7).
+
+    Evaluates POSIX first-match semantics (owner -> group -> other) rather than
+    falling through from a matching UID or GID to weaker permission classes.
+    """
+    mode = stat.S_IMODE(st.st_mode)
+    if st.st_uid == uid:
+        return ((mode >> 6) & required) == required
+    if st.st_gid == gid:
+        return ((mode >> 3) & required) == required
+    return (mode & required) == required
+
+
 def check_dir_writable_by_ids(path: Path, uid: int, gid: int) -> bool:
     """Return True if uid/gid has POSIX rwx access to directory path."""
-    st = path.stat()
-    mode = stat.S_IMODE(st.st_mode)
-    if st.st_uid == uid and (mode & 0o700) == 0o700:
-        return True
-    if st.st_gid == gid and (mode & 0o070) == 0o070:
-        return True
-    return (mode & 0o007) == 0o007
-
-
-def _has_mode_bits_for_ids(st: os.stat_result, uid: int, gid: int, required: int) -> bool:
-    """Return True when uid/gid holds the required POSIX permission bits (e.g. 0o6 or 0o7)."""
-    mode = stat.S_IMODE(st.st_mode)
-    if st.st_uid == uid and ((mode >> 6) & required) == required:
-        return True
-    if st.st_gid == gid and ((mode >> 3) & required) == required:
-        return True
-    return (mode & required) == required
+    return _has_mode_bits_for_ids(path.stat(), uid, gid, 0o7)
 
 
 def check_tree_writable_by_ids(
@@ -236,41 +234,40 @@ def check_tree_writable_by_ids(
     gid: int,
     *,
     max_entries: int = 1000,
-) -> bool:
-    """Return True if path and its nested dirs/files are writable by uid:gid.
+) -> tuple[bool, bool]:
+    """Return (writable, truncated) for path and its nested dirs/files under uid:gid.
 
     Catches legacy root-owned files (such as AudioBookShelf's absdatabase.sqlite)
-    inside an otherwise writable host directory. Never follows symlinks and
-    bounds traversal to max_entries so large trees cannot stall setup.
+    inside an otherwise writable host directory. Never follows symlinks, lets
+    PermissionError from os.scandir propagate so unreadable mediabox-owned 0700
+    subdirectories are reported as uninspectable rather than unwritable, and
+    signals truncation when traversal hits max_entries.
     """
     if not check_dir_writable_by_ids(path, uid, gid):
-        return False
+        return False, False
 
     stack: list[Path] = [path]
     inspected = 0
-    while stack and inspected < max_entries:
+    while stack:
         current = stack.pop()
-        try:
-            with os.scandir(current) as entries:
-                for entry in entries:
-                    if inspected >= max_entries:
-                        break
-                    inspected += 1
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        return False
-                    if stat.S_ISLNK(st.st_mode):
-                        continue
-                    if stat.S_ISDIR(st.st_mode):
-                        if not _has_mode_bits_for_ids(st, uid, gid, 0o7):
-                            return False
-                        stack.append(Path(entry.path))
-                    elif stat.S_ISREG(st.st_mode) and not _has_mode_bits_for_ids(st, uid, gid, 0o6):
-                        return False
-        except PermissionError:
-            return False
-    return True
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if inspected >= max_entries:
+                    return True, True
+                inspected += 1
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    return False, False
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    if not _has_mode_bits_for_ids(st, uid, gid, 0o7):
+                        return False, False
+                    stack.append(Path(entry.path))
+                elif stat.S_ISREG(st.st_mode) and not _has_mode_bits_for_ids(st, uid, gid, 0o6):
+                    return False, False
+    return True, False
 
 
 def ensure_dir_group_writable(path: Path, uid: int, gid: int) -> bool:

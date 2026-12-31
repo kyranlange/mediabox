@@ -21,8 +21,12 @@ services:
         user: "${PUID}:${PGID}"
         security_opt:
             - no-new-privileges:true
+        environment:
+            # Bind an unprivileged container port so non-root startup does not rely on
+            # Docker's net.ipv4.ip_unprivileged_port_start=0 sysctl override.
+            - PORT=13378
         ports:
-        - ${IP_ADDRESS}:13378:80
+        - ${IP_ADDRESS}:13378:13378
         volumes:
         - ${BOOKDIR}/Audio Books:/audiobooks
         - ${PODCASTDIR}:/podcasts

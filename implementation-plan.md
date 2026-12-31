@@ -19,7 +19,7 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 
 ## Phased Roadmap
 
-### Phase 1: Security & Critical Bug Fixes *(Implemented — awaiting validation & commit)*
+### Phase 1: Security & Critical Bug Fixes *(Done)*
 
 - **Adversarial review:** Always required (Docker socket proxy, VPN firewall ports, container privilege changes, WUD/env handling).
 

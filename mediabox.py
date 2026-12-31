@@ -1356,12 +1356,13 @@ def _warn_container_permissions(
             )
         )
     for path, service, suggest_group_write, check_tree in targets:
+        truncated = False
         try:
             is_dir = path.is_dir()
             if not is_dir:
                 writable = True
             elif check_tree:
-                writable = migrate.check_tree_writable_by_ids(path, puid, pgid)
+                writable, truncated = migrate.check_tree_writable_by_ids(path, puid, pgid)
             else:
                 writable = migrate.check_dir_writable_by_ids(path, puid, pgid)
         except OSError as exc:
@@ -1370,20 +1371,28 @@ def _warn_container_permissions(
                 file=sys.stderr,
             )
             continue
+        quoted = shlex.quote(str(path))
         if is_dir and not writable:
             if suggest_group_write:
-                quoted = shlex.quote(str(path))
                 fix_hint = (
                     f"  sudo chgrp -R {LOCAL_USERNAME} {quoted} && "
                     f"sudo chmod -R g+rwX {quoted} && "
                     f"sudo find {quoted} -type d -exec chmod g+s {{}} +"
                 )
             else:
-                fix_hint = f"  sudo chown -R {puid}:{pgid} '{path}'"
+                fix_hint = f"  sudo chown -R {puid}:{pgid} {quoted}"
             print(
                 f"Warning: '{path}' is not writable by '{LOCAL_USERNAME}' ({puid}:{pgid}), "
                 f"which '{service}' runs as. Fix with:\n"
                 f"{fix_hint}",
+                file=sys.stderr,
+            )
+        elif is_dir and truncated:
+            print(
+                f"Note: permission check on '{path}' for '{service}' stopped after inspecting "
+                "the first 1000 entries. If upgrading from an older release where it ran as root, "
+                "ensure full ownership with:\n"
+                f"  sudo chown -R {puid}:{pgid} {quoted}",
                 file=sys.stderr,
             )
 

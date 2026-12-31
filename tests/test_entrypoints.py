@@ -3733,6 +3733,18 @@ class TestPhase1SecurityHardening(unittest.TestCase):
             lines.append(line)
         return "\n".join(lines)
 
+    def _network_block(self, compose_text: str, network_name: str) -> str:
+        networks_section = compose_text.split("\nnetworks:\n", 1)[1]
+        marker = f"    {network_name}:\n"
+        self.assertIn(marker, networks_section, f"Network '{network_name}' missing")
+        after = networks_section.split(marker, 1)[1]
+        lines: list[str] = []
+        for line in after.splitlines():
+            if line and not line.startswith("        ") and not line.startswith("    #"):
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
     def test_dockerproxy_isolated_on_internal_network_and_glances_uses_proxy(self):
         repo_root = Path(__file__).resolve().parent.parent
         compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
@@ -3740,7 +3752,7 @@ class TestPhase1SecurityHardening(unittest.TestCase):
         proxy_block = self._service_block(compose_text, "dockerproxy")
         self.assertNotIn("ports:", proxy_block)
         self.assertNotIn("network_mode:", proxy_block)
-        self.assertIn("dockerproxy", proxy_block)
+        self.assertIn("        networks:\n            - dockerproxy", proxy_block)
         self.assertIn("CONTAINERS=1", proxy_block)
         self.assertIn("INFO=1", proxy_block)
         self.assertIn("VERSION=1", proxy_block)
@@ -3759,9 +3771,8 @@ class TestPhase1SecurityHardening(unittest.TestCase):
         self.assertIn("- default", glances_block)
         self.assertIn("- dockerproxy", glances_block)
 
-        networks_section = compose_text.split("\nnetworks:\n", 1)[1]
-        self.assertIn("dockerproxy:", networks_section)
-        self.assertIn("internal: true", networks_section)
+        proxy_net_block = self._network_block(compose_text, "dockerproxy")
+        self.assertIn("internal: true", proxy_net_block)
 
     def test_syncthing_excluded_from_wud_and_gluetun_firewall_uses_container_port_80(self):
         repo_root = Path(__file__).resolve().parent.parent
@@ -3782,6 +3793,8 @@ class TestPhase1SecurityHardening(unittest.TestCase):
         abs_block = self._service_block(compose_text, "audiobookshelf")
         self.assertIn('user: "${PUID}:${PGID}"', abs_block)
         self.assertIn("no-new-privileges:true", abs_block)
+        self.assertIn("- PORT=13378", abs_block)
+        self.assertIn("${IP_ADDRESS}:13378:13378", abs_block)
 
         for service in ("metube", "kometa", "flaresolverr"):
             with self.subTest(service=service):
@@ -3798,7 +3811,7 @@ class TestPhase1SecurityHardening(unittest.TestCase):
             db_file.write_text("sqlite", encoding="utf-8")
             books_dir = root / "books"
             (books_dir / "Audio Books").mkdir(parents=True)
-            podcast_dir = root / "podcasts"
+            podcast_dir = root / "pod's casts"
             podcast_dir.mkdir()
             photo_dir = root / "photos"
             photo_dir.mkdir()
@@ -3827,8 +3840,31 @@ class TestPhase1SecurityHardening(unittest.TestCase):
 
             output = err.getvalue()
             self.assertIn("audiobookshelf", output)
-            self.assertIn(f"sudo chown -R {st.st_uid + 1}:{st.st_gid} 'audiobookshelf'", output)
-            self.assertIn(str(podcast_dir), output)
+            self.assertIn(f"sudo chown -R {st.st_uid + 1}:{st.st_gid} audiobookshelf", output)
+            # Single quotes in PODCASTDIR must be shell-escaped via shlex.quote.
+            self.assertIn("pod'\"'\"'s casts", output)
+
+            # Truncated tree scan emits a warning rather than silently assuming writability.
+            err_trunc = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch(
+                        "mediabox.migrate.check_tree_writable_by_ids",
+                        return_value=(True, True),
+                    ),
+                    mock.patch("sys.stderr", err_trunc),
+                ):
+                    mediabox._warn_container_permissions(
+                        st.st_uid + 1,
+                        st.st_gid,
+                        str(books_dir),
+                        str(photo_dir),
+                    )
+            finally:
+                os.chdir(orig)
+            self.assertIn("audiobookshelf", err_trunc.getvalue())
+            self.assertIn("entries", err_trunc.getvalue().lower())
 
     def test_ci_enables_ruff_security_rules_and_gitleaks_secret_scan(self):
         repo_root = Path(__file__).resolve().parent.parent
@@ -3838,7 +3874,10 @@ class TestPhase1SecurityHardening(unittest.TestCase):
         # Dagger's Ci.tests excludes .dagger/ from its source mount; verify when running on host.
         ci_path = repo_root / ".dagger" / "modules" / "ci" / "src" / "ci" / "__init__.py"
         if ci_path.is_file():
-            self.assertIn("gitleaks", ci_path.read_text(encoding="utf-8"))
+            ci_text = ci_path.read_text(encoding="utf-8")
+            self.assertIn("ghcr.io/gitleaks/gitleaks", ci_text)
+            self.assertIn("@check\n    @function\n    async def secret_scan", ci_text)
+            self.assertIn("secret_scan_source", ci_text)
 
 
 if __name__ == "__main__":

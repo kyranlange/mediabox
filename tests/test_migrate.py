@@ -286,34 +286,77 @@ class TestContainerDirPermissions(unittest.TestCase):
             os.chmod(db_file, 0o664)
 
             # Matching group with group-writable dirs and files passes for container uid.
-            self.assertTrue(migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid))
+            self.assertEqual(
+                migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid),
+                (True, False),
+            )
 
             # Unwritable nested file (e.g. legacy root-owned 0644 SQLite DB) fails even when
             # the top-level directory is writable.
             os.chmod(db_file, 0o644)
-            self.assertFalse(migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid))
+            self.assertEqual(
+                migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid),
+                (False, False),
+            )
 
             # Restoring file mode passes again; unwritable nested subdir fails.
             os.chmod(db_file, 0o664)
             os.chmod(meta_dir, 0o755)
-            self.assertFalse(migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid))
+            self.assertEqual(
+                migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid),
+                (False, False),
+            )
+            os.chmod(meta_dir, 0o775)
 
-            # Unreadable nested subdir (e.g. 0700 owned by another uid) fails cleanly without
-            # raising PermissionError.
-            os.chmod(meta_dir, 0o000)
-            try:
-                self.assertFalse(
-                    migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid)
-                )
-            finally:
-                os.chmod(meta_dir, 0o775)
+            # POSIX first-match: owner read-only (0460) and group-none/other-rw (0006) deny access.
+            os.chmod(db_file, 0o460)
+            self.assertEqual(
+                migrate.check_tree_writable_by_ids(abs_dir, st.st_uid, st.st_gid),
+                (False, False),
+            )
+            os.chmod(db_file, 0o006)
+            self.assertEqual(
+                migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid),
+                (False, False),
+            )
+            os.chmod(db_file, 0o664)
+
+            # PermissionError from os.scandir on an already-writable subdir (e.g. mediabox-owned
+            # 0700 dir unreadable by the operator) propagates instead of returning False.
+            real_scandir = os.scandir
+
+            def deny_meta(path):
+                if Path(path) == meta_dir:
+                    raise PermissionError("operator cannot list mediabox 0700 dir")
+                return real_scandir(path)
+
+            with (
+                mock.patch("lib.migrate.os.scandir", side_effect=deny_meta),
+                self.assertRaises(PermissionError),
+            ):
+                migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid)
+
+            # Truncation at max_entries is surfaced as (True, True) rather than silently passing.
+            for idx in range(5):
+                extra = meta_dir / f"item-{idx}.json"
+                extra.write_text("{}", encoding="utf-8")
+                os.chmod(extra, 0o664)
+            self.assertEqual(
+                migrate.check_tree_writable_by_ids(
+                    abs_dir, st.st_uid + 1, st.st_gid, max_entries=3
+                ),
+                (True, True),
+            )
 
             # Symlinks inside the tree are ignored rather than followed.
             outside = root / "outside-ro"
             outside.write_text("ro", encoding="utf-8")
             os.chmod(outside, 0o444)
             (abs_dir / "link-to-outside").symlink_to(outside)
-            self.assertTrue(migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid))
+            self.assertEqual(
+                migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid),
+                (True, False),
+            )
 
 
 class TestEnsureKometaConfig(unittest.TestCase):
