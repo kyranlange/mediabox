@@ -39,7 +39,8 @@ Technical details, Compose overlays, permission invariants, and override knobs f
 
 ### Hardware Video Transcoding (VAAPI)
 
-- When `/dev/dri/renderD*` and the host `render`/`video` groups exist, `mediabox.py` adds `docker-compose.vaapi.yml` to `COMPOSE_FILE` in `.env` (preserving custom `COMPOSE_FILE` entries and keeping `docker-compose.override.yml` last), mounting `/dev/dri` and enabling `IMMICH_CONFIG_FFMPEG_ACCEL=vaapi` and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=true`.
+- When `/dev/dri/renderD*` and the host `render`/`video` groups exist, `mediabox.py` adds `docker-compose.vaapi.yml` to `COMPOSE_FILE` in `.env` (preserving custom `COMPOSE_FILE` entries and keeping `docker-compose.override.yml` last), mounting `/dev/dri` with `RENDERGRP`/`VIDEOGRP` into both `immich-server` and `plex` and enabling `IMMICH_CONFIG_FFMPEG_ACCEL=vaapi` and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=true`.
+- For Plex hardware transcoding, enable **Use hardware acceleration when available** under **Settings → Transcoder** (requires Plex Pass).
 - On hosts without a render node, `mediabox.py` omits `docker-compose.vaapi.yml` (omitting `COMPOSE_FILE` when no other overlay or custom file is active) and falls back to CPU transcoding.
 - On hosts whose render node lacks VAAPI support (for example NVIDIA), set `IMMICH_CONFIG_FFMPEG_ACCEL=disabled` and `IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=false` in `.env`.
 
@@ -55,8 +56,14 @@ Technical details, Compose overlays, permission invariants, and override knobs f
 
 ## Docker Socket Proxy & Non-Root Hardening
 
-- **Internal `dockerproxy` network:** `dockerproxy` joins only the `internal: true` `dockerproxy` bridge network with no published host ports, preventing LAN hosts from querying `/containers/{id}/json` and reading `Config.Env` secrets. `homepage` (via `prep/docker.yaml`'s `host: dockerproxy`) and `glances` (via `DOCKER_HOST=tcp://dockerproxy:2375`) join both `default` and `dockerproxy` to read container metadata/stats without mounting `/var/run/docker.sock`.
+- **Internal `dockerproxy` network:** `dockerproxy` joins only the `internal: true` `dockerproxy` bridge network with no published host ports, preventing LAN hosts from querying `/containers/{id}/json` and reading `Config.Env` secrets. `homepage` (via `prep/docker.yaml`'s `host: dockerproxy`) and `glances` (via `DOCKER_HOST=tcp://dockerproxy:2375`) join both `mediabox` and `dockerproxy` to read container metadata/stats without mounting `/var/run/docker.sock`.
 - **Non-root AudioBookShelf & `no-new-privileges`:** `audiobookshelf` runs as `user: "${PUID}:${PGID}"` (`mediabox`) with `no-new-privileges:true`. `mediabox.py` pre-applies group-writable permissions on `audiobookshelf/` and `audiobookshelf/metadata/`, and recursively checks `audiobookshelf/` (via `lib.migrate.check_tree_writable_by_ids`) to detect legacy root-owned files (such as `absdatabase.sqlite`) on upgrades. `dockerproxy`, `flaresolverr`, `kometa`, and `metube` also set `no-new-privileges:true`.
+
+## Networking, Log Rotation & Memory Limits
+
+- **Compose networks:** Standard bridge services share the dedicated `mediabox` bridge network for container-name DNS and isolation from Docker's legacy default bridge. `dockerproxy` stays isolated on internal `dockerproxy`, Immich's four services stay on `immich`, `plex` keeps `network_mode: host` for DLNA/GDM LAN discovery, and `deluge`/`sabnzbd`/`speedtest-vpn` share `gluetun`'s network namespace (`service:gluetun`).
+- **Log rotation:** `docker-compose.yml` applies a shared `x-logging` anchor (`json-file`, `max-size: "10m"`, `max-file: "3"`) to every service, capping container logs at 30 MB per service.
+- **Memory limit knobs:** `immich-machine-learning` (`IMMICH_ML_MEM_LIMIT`) and `plex` (`PLEX_MEM_LIMIT`) accept optional RAM limits in `.env` (default `0`, unlimited, preserved across upgrades by `mediabox.py`). On memory-constrained hosts, start with `IMMICH_ML_MEM_LIMIT=4g` (raise to `6g` for larger CLIP models) and `PLEX_MEM_LIMIT=4g`; Docker OOM-kills a container that exceeds `mem_limit`.
 
 ## Downloads & Unified Media Layout (Hardlinks)
 

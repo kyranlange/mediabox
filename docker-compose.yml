@@ -9,6 +9,13 @@
 ##
 ## Have docker-compose.yml and .env in the same directory to launch the stack
 
+# Cap per-container JSON logs to 3 x 10 MB so noisy containers cannot exhaust host disk.
+x-logging: &default-logging
+    driver: json-file
+    options:
+        max-size: "10m"
+        max-file: "3"
+
 services:
 
     # ----------------------------------------
@@ -18,6 +25,9 @@ services:
         image: ghcr.io/advplyr/audiobookshelf:latest
         container_name: audiobookshelf
         restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
         user: "${PUID}:${PGID}"
         security_opt:
             - no-new-privileges:true
@@ -25,14 +35,15 @@ services:
             # Bind an unprivileged container port so non-root startup does not rely on
             # Docker's net.ipv4.ip_unprivileged_port_start=0 sysctl override.
             - PORT=13378
+            - TZ=${TZ}
         ports:
-        - ${IP_ADDRESS}:13378:13378
+            - ${IP_ADDRESS}:13378:13378
         volumes:
-        - ${BOOKDIR}/Audio Books:/audiobooks
-        - ${PODCASTDIR}:/podcasts
-        - './audiobookshelf:/config'
-        - './audiobookshelf/metadata:/metadata'
-        - '/etc/localtime:/etc/localtime:ro'
+            - ${BOOKDIR}/Audio Books:/audiobooks
+            - ${PODCASTDIR}:/podcasts
+            - './audiobookshelf:/config'
+            - './audiobookshelf/metadata:/metadata'
+            - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
     # DELUGE
@@ -41,6 +52,7 @@ services:
         image: binhex/arch-deluge:latest
         container_name: deluge
         restart: unless-stopped
+        logging: *default-logging
         # Shares gluetun's network namespace so all torrent traffic uses the VPN.
         network_mode: "service:gluetun"
         depends_on:
@@ -59,7 +71,7 @@ services:
             # Reuses the existing delugevpn host directory for zero-migration upgrades.
             - './delugevpn/config:/config'
             - '/etc/localtime:/etc/localtime:ro'
-    
+
     # ----------------------------------------
     # Docker Proxy
     # ----------------------------------------
@@ -67,6 +79,7 @@ services:
         image: ghcr.io/tecnativa/docker-socket-proxy:latest
         container_name: dockerproxy
         restart: unless-stopped
+        logging: *default-logging
         # Isolated on an internal bridge network with no published ports so LAN
         # hosts cannot query container Config.Env secrets over port 2375.
         networks:
@@ -78,8 +91,10 @@ services:
             - INFO=1 # Read-only Docker daemon info for Glances
             - VERSION=1 # Read-only Docker API version for Glances/Homepage
             - POST=0 # Disallow any POST operations (effectively read-only)
+            - TZ=${TZ}
         volumes:
             - /var/run/docker.sock:/var/run/docker.sock:ro # Mounted as read-only
+            - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
     # FLARESOLVERR
@@ -88,17 +103,20 @@ services:
         image: ghcr.io/flaresolverr/flaresolverr:latest
         container_name: flaresolverr
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         security_opt:
             - no-new-privileges:true
         environment:
             - LOG_LEVEL=${LOG_LEVEL:-info}
             - LOG_HTML=${LOG_HTML:-false}
             - CAPTCHA_SOLVER=${CAPTCHA_SOLVER:-none}
+            - TZ=${TZ}
         ports:
             - '${IP_ADDRESS}:8191:8191'
         volumes:
-            - /etc/localtime:/etc/localtime:ro
+            - '/etc/localtime:/etc/localtime:ro'
             - ./flaresolverr:/storage
 
     # ----------------------------------------
@@ -108,8 +126,9 @@ services:
         image: nicolargo/glances:latest
         container_name: glances
         restart: unless-stopped
+        logging: *default-logging
         networks:
-            - default
+            - mediabox
             - dockerproxy
         depends_on:
             - dockerproxy
@@ -125,6 +144,7 @@ services:
             - DOCKER_HOST=tcp://dockerproxy:2375
         volumes:
             - './glances:/config'
+            - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
     # GLUETUN (VPN gateway for Deluge and SABnzbd)
@@ -133,7 +153,9 @@ services:
         image: qmcgaw/gluetun:latest
         container_name: gluetun
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         labels:
             # Watch for updates in WUD, but skip auto-recreate so deluge and
             # sabnzbd are not orphaned on a dead network namespace.
@@ -193,9 +215,10 @@ services:
         image: ghcr.io/gethomepage/homepage:latest
         container_name: homepage
         restart: unless-stopped
-        # Joins default for LAN widget requests and internal dockerproxy for container stats.
+        logging: *default-logging
+        # Joins mediabox for LAN/service widget requests and internal dockerproxy for container stats.
         networks:
-            - default
+            - mediabox
             - dockerproxy
         depends_on:
             - dockerproxy
@@ -212,6 +235,7 @@ services:
         volumes:
             - './homepage:/app/config'
             - './prep/icons:/app/public/icons:ro'
+            - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
     # IMMICH MACHINE LEARNING
@@ -220,6 +244,9 @@ services:
         image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-v4}
         container_name: immich-machine-learning
         restart: unless-stopped
+        logging: *default-logging
+        # Optional RAM cap (0 = unlimited; set IMMICH_ML_MEM_LIMIT=4g in .env on constrained hosts).
+        mem_limit: ${IMMICH_ML_MEM_LIMIT:-0}
         # Dedicated bridge network provides service DNS for Immich components.
         networks:
             - immich
@@ -243,6 +270,7 @@ services:
             - XDG_CONFIG_HOME=/cache/config
         volumes:
             - './immich/model-cache:/cache'
+            - '/etc/localtime:/etc/localtime:ro'
         healthcheck:
             disable: false
 
@@ -253,6 +281,7 @@ services:
         image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0
         container_name: immich-postgres
         restart: unless-stopped
+        logging: *default-logging
         # Dedicated bridge network isolates PostgreSQL from non-Immich services (no host ports).
         networks:
             - immich
@@ -266,9 +295,11 @@ services:
             - './immich/.env'
         environment:
             - POSTGRES_INITDB_ARGS=--data-checksums
+            - TZ=${TZ}
         volumes:
             # Local disk only; Immich does not support PostgreSQL data on network shares.
             - './immich/postgres:/var/lib/postgresql/data'
+            - '/etc/localtime:/etc/localtime:ro'
         shm_size: 128mb
         healthcheck:
             disable: false
@@ -280,6 +311,7 @@ services:
         image: docker.io/valkey/valkey:9
         container_name: immich-redis
         restart: unless-stopped
+        logging: *default-logging
         networks:
             - immich
         user: "${PUID}:${PGID}"
@@ -291,6 +323,10 @@ services:
             # Pinned cache image; skip WUD watching and auto-recreate.
             - wud.watch=false
             - wud.trigger.exclude=dockercompose.local
+        environment:
+            - TZ=${TZ}
+        volumes:
+            - '/etc/localtime:/etc/localtime:ro'
         healthcheck:
             test: ["CMD", "valkey-cli", "ping"]
             interval: 20s
@@ -304,6 +340,7 @@ services:
         image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v4}
         container_name: immich-server
         restart: unless-stopped
+        logging: *default-logging
         networks:
             - immich
         user: "${PUID}:${PGID}"
@@ -347,15 +384,18 @@ services:
     # JACKETT
     # ----------------------------------------
     jackett:
-        image: linuxserver/jackett:latest
+        image: lscr.io/linuxserver/jackett:latest
         container_name: jackett
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:9117:9117'
         environment:
             - PUID=${PUID}
             - PGID=${PGID}
+            - TZ=${TZ}
         volumes:
             - './jackett:/config'
             - '${DLDIR}/complete:/downloads'
@@ -368,11 +408,15 @@ services:
     #     image: jellyfin/jellyfin:latest
     #     container_name: jellyfin
     #     restart: unless-stopped
-    #     network_mode: "bridge"
+    #     logging: *default-logging
+    #     networks:
+    #         - mediabox
     #     user: "${PUID}:${PGID}"
     #     group_add:
     #         - "${RENDERGRP}"
     #         - "${VIDEOGRP}"
+    #     environment:
+    #         - TZ=${TZ}
     #     ports:
     #         - '${IP_ADDRESS}:8096:8096'
     #     volumes:
@@ -386,14 +430,57 @@ services:
     #         - /dev/dri/renderD128:/dev/dri/renderD128
 
     # ----------------------------------------
+    # Kometa (Plex Meta Manager)
+    # ----------------------------------------
+    kometa:
+        image: kometateam/kometa:latest
+        container_name: kometa
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            - TZ=${TZ}
+        volumes:
+            - './plex-meta-manager:/config:rw'
+            - '/etc/localtime:/etc/localtime:ro'
+        depends_on:
+            - plex
+
+    # ----------------------------------------
+    # Kometa Quickstart
+    # ----------------------------------------
+    kometa-quickstart:
+        image: kometateam/quickstart:latest
+        container_name: kometa-quickstart
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        environment:
+            - QS_PORT=7171
+            - TZ=${TZ}
+        ports:
+            - '${IP_ADDRESS}:7171:7171'
+        volumes:
+            - './kometa-quickstart:/config:rw'
+            - './plex-meta-manager:/kometa-config:rw'
+            - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
     # LazyLibrarian
     # Book Management
     # ----------------------------------------
     lazylibrarian:
-        image: linuxserver/lazylibrarian:latest
+        image: lscr.io/linuxserver/lazylibrarian:latest
         container_name: lazylibrarian
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:5299:5299'
         environment:
@@ -411,15 +498,18 @@ services:
     # LIDARR
     # ----------------------------------------
     lidarr:
-        image: linuxserver/lidarr:latest
+        image: lscr.io/linuxserver/lidarr:latest
         container_name: lidarr
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:8686:8686'
         environment:
             - PUID=${PUID}
             - PGID=${PGID}
+            - TZ=${TZ}
         volumes:
             - './lidarr:/config'
             - '${DLDIR}/complete:/data/complete'
@@ -433,14 +523,17 @@ services:
         image: alexta69/metube:latest
         container_name: metube
         restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
         user: "${PUID}:${PGID}"
         security_opt:
             - no-new-privileges:true
-        network_mode: "bridge"
         ports:
             - '${IP_ADDRESS}:8281:8081'
         environment:
             - UMASK=002
+            - TZ=${TZ}
         volumes:
             - '${MISCDIR}:/downloads'
             - './metube:/state'
@@ -454,7 +547,9 @@ services:
         container_name: netdata
         hostname: '${HOSTNAME}'
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:19999:19999'
         cap_add:
@@ -463,56 +558,32 @@ services:
             - apparmor:unconfined
         environment:
             - PGID=${DOCKERGRP}
+            - TZ=${TZ}
         volumes:
             - '/proc:/host/proc:ro'
             - '/sys:/host/sys:ro'
             - '/var/run/docker.sock:/var/run/docker.sock:rw'
+            - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
     # OMBI
     # ----------------------------------------
     ombi:
-        image: linuxserver/ombi:latest
+        image: lscr.io/linuxserver/ombi:latest
         container_name: ombi
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:3579:3579'
         environment:
             - PUID=${PUID}
             - PGID=${PGID}
+            - TZ=${TZ}
         volumes:
             - './ombi:/config'
             - '/etc/localtime:/etc/localtime:ro'
-
-    # ----------------------------------------
-    # WHAT'S UP DOCKER
-    # ----------------------------------------
-    wud:
-        image: getwud/wud:latest
-        container_name: wud
-        restart: unless-stopped
-        network_mode: "bridge"
-        env_file:
-            - './wud/.env'
-        ports:
-            - '${IP_ADDRESS}:3000:3000'
-        environment:
-            WUD_WATCHER_LOCAL_CRON: "0 */6 * * *"
-            WUD_WATCHER_LOCAL_WATCHBYDEFAULT: "true"
-            WUD_WATCHER_LOCAL_WATCHDIGESTDEFAULT: "true"
-            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_AUTO: "true"
-            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_INCLUDEBYDEFAULT: "true"
-            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_FILE: /opt/mediabox/docker-compose.yml
-            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_BACKUP: "true"
-            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_PRUNE: "true"
-            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_SELFUPDATE: "true"
-            TZ: ${TZ}
-        volumes:
-            - '/var/run/docker.sock:/var/run/docker.sock'
-            - './docker-compose.yml:/opt/mediabox/docker-compose.yml:rw'
-            - './.env:/opt/mediabox/.env:ro'
-            - './wud/store:/store:rw'
 
     # ----------------------------------------
     # PLEX
@@ -521,6 +592,9 @@ services:
         container_name: plex
         image: plexinc/pms-docker:latest
         restart: unless-stopped
+        logging: *default-logging
+        # Optional RAM cap (0 = unlimited; set PLEX_MEM_LIMIT=4g in .env on constrained hosts).
+        mem_limit: ${PLEX_MEM_LIMIT:-0}
         # Host networking enables DLNA/GDM LAN discovery and direct port 32400
         # access without Docker NAT; Compose ignores `ports:` in host mode.
         network_mode: "host"
@@ -530,6 +604,7 @@ services:
             - ALLOWED_NETWORKS=${CIDR_ADDRESS}
             - PLEX_UID=${PUID}
             - PLEX_GID=${PGID}
+            - TZ=${TZ}
         hostname: ${HOSTNAME}
         volumes:
             - './plex:/config'
@@ -540,52 +615,21 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
-    # Kometa (Plex Meta Manager)
-    # ----------------------------------------
-    kometa:
-        image: kometateam/kometa
-        container_name: kometa
-        restart: unless-stopped
-        network_mode: "bridge"
-        user: "${PUID}:${PGID}"
-        security_opt:
-            - no-new-privileges:true
-        volumes:
-            - './plex-meta-manager:/config:rw'
-            - '/etc/localtime:/etc/localtime:ro'
-        depends_on:
-            - plex
-
-    # ----------------------------------------
-    # Kometa Quickstart
-    # ----------------------------------------
-    kometa-quickstart:
-        image: kometateam/quickstart:latest
-        container_name: kometa-quickstart
-        restart: unless-stopped
-        network_mode: "bridge"
-        environment:
-            - QS_PORT=7171
-        ports:
-            - '${IP_ADDRESS}:7171:7171'
-        volumes:
-            - './kometa-quickstart:/config:rw'
-            - './plex-meta-manager:/kometa-config:rw'
-            - '/etc/localtime:/etc/localtime:ro'
-
-    # ----------------------------------------
     # PORTAINER
     # ----------------------------------------
     portainer:
         image: portainer/portainer-ce:latest
         container_name: portainer
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:9000:9000'
         environment:
             - PUID=${PUID}
             - PGID=${PGID}
+            - TZ=${TZ}
         volumes:
             - './portainer:/data'
             - '/var/run/docker.sock:/var/run/docker.sock'
@@ -596,15 +640,18 @@ services:
     # RADARR
     # ----------------------------------------
     radarr:
-        image: linuxserver/radarr:latest
+        image: lscr.io/linuxserver/radarr:latest
         container_name: radarr
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:7878:7878'
         environment:
             - PUID=${PUID}
             - PGID=${PGID}
+            - TZ=${TZ}
         volumes:
             - './radarr:/config'
             - '${DLDIR}/complete:/data/complete'
@@ -618,6 +665,7 @@ services:
         image: binhex/arch-sabnzbd:latest
         container_name: sabnzbd
         restart: unless-stopped
+        logging: *default-logging
         # Shares gluetun's network namespace so all Usenet traffic uses the VPN.
         network_mode: "service:gluetun"
         depends_on:
@@ -637,10 +685,12 @@ services:
     # SONARR
     # ----------------------------------------
     sonarr:
-        image: linuxserver/sonarr:latest
+        image: lscr.io/linuxserver/sonarr:latest
         container_name: sonarr
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:8989:8989'
         environment:
@@ -660,7 +710,9 @@ services:
         image: lscr.io/linuxserver/speedtest-tracker:latest
         container_name: speedtest-tracker
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:8765:80'
         environment:
@@ -672,6 +724,7 @@ services:
             - DISPLAY_TIMEZONE=${TZ}
         volumes:
             - './speedtest:/config'
+            - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
     # SPEEDTEST (GLUETUN)
@@ -680,6 +733,7 @@ services:
         image: lscr.io/linuxserver/speedtest-tracker:latest
         container_name: speedtest-tracker-vpn
         restart: unless-stopped
+        logging: *default-logging
         # Measures the same VPN route as SABnzbd without changing its configuration.
         network_mode: "service:gluetun"
         depends_on:
@@ -704,7 +758,9 @@ services:
         container_name: syncthing
         hostname: ${HOSTNAME}
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         user: "${PUID}:${PGID}"
         security_opt:
             - no-new-privileges:true
@@ -738,7 +794,9 @@ services:
         image: tautulli/tautulli:latest
         container_name: tautulli
         restart: unless-stopped
-        network_mode: "bridge"
+        logging: *default-logging
+        networks:
+            - mediabox
         ports:
             - '${IP_ADDRESS}:8181:8181'
         environment:
@@ -748,8 +806,41 @@ services:
         volumes:
             - './tautulli:/config'
             - './plex/Library/Application Support/Plex Media Server/Logs:/logs:ro'
+            - '/etc/localtime:/etc/localtime:ro'
         depends_on:
             - plex
+
+    # ----------------------------------------
+    # WHAT'S UP DOCKER
+    # ----------------------------------------
+    wud:
+        image: getwud/wud:latest
+        container_name: wud
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        env_file:
+            - './wud/.env'
+        ports:
+            - '${IP_ADDRESS}:3000:3000'
+        environment:
+            WUD_WATCHER_LOCAL_CRON: "0 */6 * * *"
+            WUD_WATCHER_LOCAL_WATCHBYDEFAULT: "true"
+            WUD_WATCHER_LOCAL_WATCHDIGESTDEFAULT: "true"
+            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_AUTO: "true"
+            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_INCLUDEBYDEFAULT: "true"
+            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_FILE: /opt/mediabox/docker-compose.yml
+            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_BACKUP: "true"
+            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_PRUNE: "true"
+            WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_SELFUPDATE: "true"
+            TZ: ${TZ}
+        volumes:
+            - '/var/run/docker.sock:/var/run/docker.sock'
+            - './docker-compose.yml:/opt/mediabox/docker-compose.yml:rw'
+            - './.env:/opt/mediabox/.env:ro'
+            - './wud/store:/store:rw'
+            - '/etc/localtime:/etc/localtime:ro'
 
 networks:
     # Internal bridge network isolates dockerproxy from LAN/internet while serving
@@ -759,4 +850,8 @@ networks:
         internal: true
     # Dedicated bridge network so Immich's four containers resolve each other by service name.
     immich:
+        driver: bridge
+    # Dedicated bridge network for standard Mediabox services (container-name DNS and
+    # isolation from Docker's legacy default bridge).
+    mediabox:
         driver: bridge

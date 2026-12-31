@@ -3884,14 +3884,14 @@ class TestPhase1SecurityHardening(unittest.TestCase):
 
         homepage_block = self._service_block(compose_text, "homepage")
         self.assertNotIn("network_mode:", homepage_block)
-        self.assertIn("- default", homepage_block)
+        self.assertIn("- mediabox", homepage_block)
         self.assertIn("- dockerproxy", homepage_block)
 
         glances_block = self._service_block(compose_text, "glances")
         self.assertNotIn("network_mode:", glances_block)
         self.assertNotIn("/var/run/docker.sock", glances_block)
         self.assertIn("DOCKER_HOST=tcp://dockerproxy:2375", glances_block)
-        self.assertIn("- default", glances_block)
+        self.assertIn("- mediabox", glances_block)
         self.assertIn("- dockerproxy", glances_block)
 
         proxy_net_block = self._network_block(compose_text, "dockerproxy")
@@ -4267,6 +4267,202 @@ class TestPhase2StorageAndHardlinks(unittest.TestCase):
             ci_text = ci_path.read_text(encoding="utf-8")
             self.assertIn("docker-compose.unified-media.yml", ci_text)
             self.assertIn("MEDIAROOT=", ci_text)
+
+
+class TestPhase2ComposeHygiene(unittest.TestCase):
+    def _parse_services(self, compose_text: str) -> list[tuple[str, str]]:
+        """Return ordered (service_name, block_text) pairs for active services."""
+        services_body = compose_text.split("\nservices:\n", 1)[1].split("\nnetworks:\n", 1)[0]
+        services: list[tuple[str, str]] = []
+        current_name: str | None = None
+        current_lines: list[str] = []
+        for line in services_body.splitlines():
+            if (
+                line.startswith("    ")
+                and not line.startswith("        ")
+                and not line.lstrip().startswith("#")
+                and line.rstrip().endswith(":")
+            ):
+                if current_name is not None:
+                    services.append((current_name, "\n".join(current_lines)))
+                current_name = line.strip()[:-1]
+                current_lines = []
+            elif current_name is not None:
+                current_lines.append(line)
+        if current_name is not None:
+            services.append((current_name, "\n".join(current_lines)))
+        return services
+
+    def test_vaapi_overlay_passes_dri_and_gpu_groups_to_plex(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        base_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        base_services = dict(self._parse_services(base_text))
+        self.assertNotIn("/dev/dri", base_services["plex"])
+        self.assertNotIn("group_add:", base_services["plex"])
+
+        vaapi_text = (repo_root / "docker-compose.vaapi.yml").read_text(encoding="utf-8")
+        self.assertIn("\n    plex:\n", vaapi_text)
+        plex_vaapi_block = vaapi_text.split("\n    plex:\n", 1)[1]
+        self.assertIn("/dev/dri:/dev/dri", plex_vaapi_block)
+        self.assertIn("${RENDERGRP}", plex_vaapi_block)
+        self.assertIn("${VIDEOGRP}", plex_vaapi_block)
+
+    def test_compose_defines_log_rotation_anchor_and_memory_limit_knobs(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+
+        self.assertIn("x-logging: &default-logging", compose_text)
+        self.assertIn("driver: json-file", compose_text)
+        self.assertIn('max-size: "10m"', compose_text)
+        self.assertIn('max-file: "3"', compose_text)
+
+        services = self._parse_services(compose_text)
+        self.assertGreater(len(services), 20)
+        for name, block in services:
+            with self.subTest(service=name):
+                self.assertIn("logging: *default-logging", block)
+
+        service_map = dict(services)
+        self.assertIn(
+            "mem_limit: ${IMMICH_ML_MEM_LIMIT:-0}", service_map["immich-machine-learning"]
+        )
+        self.assertIn("mem_limit: ${PLEX_MEM_LIMIT:-0}", service_map["plex"])
+
+    def test_bridge_services_use_named_mediabox_network(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        networks_section = compose_text.split("\nnetworks:\n", 1)[1]
+        self.assertIn("\n    mediabox:\n", f"\n{networks_section}")
+
+        services = dict(self._parse_services(compose_text))
+        for name, block in services.items():
+            with self.subTest(service=name):
+                self.assertNotIn('network_mode: "bridge"', block)
+                self.assertNotIn("- default", block)
+
+        self.assertIn('network_mode: "host"', services["plex"])
+        for vpn_client in ("deluge", "sabnzbd", "speedtest-vpn"):
+            self.assertIn('network_mode: "service:gluetun"', services[vpn_client])
+        self.assertIn("        networks:\n            - dockerproxy", services["dockerproxy"])
+        self.assertNotIn("- mediabox", services["dockerproxy"])
+
+        for immich_svc in (
+            "immich-machine-learning",
+            "immich-postgres",
+            "immich-redis",
+            "immich-server",
+        ):
+            self.assertIn("- immich", services[immich_svc])
+            self.assertNotIn("- mediabox", services[immich_svc])
+
+        for dual_net_svc in ("glances", "homepage"):
+            self.assertIn("- mediabox", services[dual_net_svc])
+            self.assertIn("- dockerproxy", services[dual_net_svc])
+
+        mediabox_only = set(services) - {
+            "plex",
+            "deluge",
+            "sabnzbd",
+            "speedtest-vpn",
+            "dockerproxy",
+            "immich-machine-learning",
+            "immich-postgres",
+            "immich-redis",
+            "immich-server",
+            "glances",
+            "homepage",
+        }
+        for name in sorted(mediabox_only):
+            with self.subTest(mediabox_service=name):
+                self.assertIn("- mediabox", services[name])
+                self.assertNotIn("network_mode:", services[name])
+
+    def test_images_timezones_alphabetical_order_and_obsolete_prep_assets(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        services = self._parse_services(compose_text)
+        names = [name for name, _ in services]
+        self.assertEqual(names, sorted(names), "docker-compose.yml services are not alphabetical")
+
+        for name, block in services:
+            with self.subTest(service=name):
+                image_lines = [
+                    line.strip() for line in block.splitlines() if line.strip().startswith("image:")
+                ]
+                self.assertEqual(len(image_lines), 1)
+                image = image_lines[0].split("image:", 1)[1].strip()
+                self.assertFalse(
+                    image.startswith("linuxserver/"),
+                    f"{name} should use lscr.io/linuxserver/... instead of {image}",
+                )
+                self.assertIn(":", image, f"{name} image '{image}' must specify an explicit tag")
+                self.assertTrue(
+                    "TZ=${TZ}" in block or "TZ: ${TZ}" in block,
+                    f"{name} must set TZ=${{TZ}}",
+                )
+                self.assertIn("/etc/localtime:/etc/localtime:ro", block)
+
+        self.assertIn("image: kometateam/kometa:latest", dict(services)["kometa"])
+        for lsio in (
+            "jackett",
+            "lazylibrarian",
+            "lidarr",
+            "ombi",
+            "radarr",
+            "sonarr",
+            "speedtest",
+            "speedtest-vpn",
+        ):
+            self.assertIn("image: lscr.io/linuxserver/", dict(services)[lsio])
+
+        # Obsolete Homer/Muximux welcome page and 21 retired icons removed; active & planned kept.
+        self.assertFalse((repo_root / "prep" / "mediaboxconfig.html").exists())
+        icons_dir = repo_root / "prep" / "icons"
+        for removed in (
+            "adminer.png",
+            "couchpotato.png",
+            "duplicati.png",
+            "emby.png",
+            "favicon-16x16.png",
+            "favicon-32x32.png",
+            "filebrowser.png",
+            "headphones.png",
+            "icon-any.png",
+            "icon-any.svg",
+            "icon-maskable.png",
+            "librespeed.png",
+            "minio.png",
+            "nzbget.png",
+            "nzbhydra.png",
+            "overseerr.png",
+            "requestrr.png",
+            "sickchill.png",
+            "tdarr.png",
+            "tubesync.png",
+            "youtubedl.png",
+        ):
+            self.assertFalse(
+                (icons_dir / removed).exists(), f"Obsolete icon {removed} still exists"
+            )
+        for kept in (
+            "kometa-quickstart.webp",
+            "deluge.png",
+            "dozzle.png",
+            "glances.png",
+            "jackett.png",
+            "jellyfin.png",
+            "lidarr.png",
+            "netdata.png",
+            "ombi.png",
+            "plex.png",
+            "portainer.png",
+            "prowlarr.png",
+            "radarr.png",
+            "sabnzbd.png",
+            "sonarr.png",
+            "tautulli.png",
+        ):
+            self.assertTrue((icons_dir / kept).is_file(), f"Expected icon {kept} missing")
 
 
 if __name__ == "__main__":

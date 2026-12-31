@@ -17,3 +17,11 @@ services:
             # IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=false if your GPU lacks VAAPI).
             - IMMICH_CONFIG_FFMPEG_ACCEL=${IMMICH_CONFIG_FFMPEG_ACCEL:-vaapi}
             - IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=${IMMICH_CONFIG_FFMPEG_ACCEL_DECODE:-true}
+
+    plex:
+        group_add:
+            # Host GPU render/video groups allow hardware transcoding via /dev/dri.
+            - "${RENDERGRP}"
+            - "${VIDEOGRP}"
+        devices:
+            - /dev/dri:/dev/dri

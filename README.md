@@ -14,14 +14,13 @@ Components include:
 *   [Immich Photo and Video Library](https://immich.app/)
 *   [Jackett Tracker API and Proxy](https://github.com/Jackett/Jackett)
 *   [Jellyfin Free Software Media System](https://github.com/jellyfin/jellyfin)
-*   [LazyLibrarian Book collection manager](https://lazylibrarian.gitlab.io/)
-*   [Lidarr Music collection manager](https://lidarr.audio/)
 *   [Kometa](https://kometa.wiki/)
 *   [Kometa Quickstart](https://kometa.wiki/en/latest/kometa/scripts/quickstart/)
+*   [LazyLibrarian Book collection manager](https://lazylibrarian.gitlab.io/)
+*   [Lidarr Music collection manager](https://lidarr.audio/)
 *   [MeTube Web GUI for youtube-dl](https://github.com/alexta69/metube)
 *   [NetData System Monitoring](https://github.com/netdata/netdata)
 *   [Ombi media assistant](http://www.ombi.io/)
-*   [WUD - What's Up Docker](https://getwud.app/)
 *   [Plex media server](https://www.plex.tv/)
 *   [Portainer Docker Container manager](https://portainer.io/)
 *   [Radarr movie library manager](https://radarr.video/)
@@ -30,6 +29,7 @@ Components include:
 *   [Speedtest Tracker](https://github.com/alexjustesen/speedtest-tracker) (direct and Gluetun VPN history)
 *   [Syncthing](https://syncthing.net/) (continuous file synchronization)
 *   [Tautulli Plex Media Server monitor](https://github.com/tautulli/tautulli)
+*   [WUD - What's Up Docker](https://getwud.app/)
 
 ## Prerequisites
 
@@ -288,6 +288,7 @@ Notes for upgrades:
 - **Homepage configs**: `mediabox.py` 3-way merges `prep/*.yaml` updates into `homepage/*.yaml` against saved baselines in `homepage/.base/`. On a first upgrade without a baseline, `mediabox.py` leaves live `homepage/*.yaml` files untouched, writes `homepage/<file>.new` for review (`diff -u homepage/<file> homepage/<file>.new`), and seeds `homepage/.base/<file>` so future updates merge automatically. Merge conflicts likewise leave live files and `.base/` untouched and write `.new`.
 - **Upgrading from older checkouts**:
   - `mediabox.py` now pre-creates `${DLDIR}/complete`, `${DLDIR}/complete/books`, and `${DLDIR}/incomplete` to match `docker-compose.yml` (and warns if Docker previously created them as `root:root`). Any existing `${DLDIR}/completed` directory is left untouched; see [architecture.md](architecture.md#downloads--unified-media-layout-hardlinks) for optional unified `/data` hardlink setup (`MEDIAROOT`).
+  - Bridge services (including `gluetun`) now share the dedicated `mediabox` Compose network; if applying `docker-compose.yml` manually instead of via `./mediabox.sh`, recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together (`docker compose up -d --force-recreate gluetun deluge sabnzbd speedtest-vpn`).
   - `audiobookshelf` now runs as the non-root `mediabox` user (`PUID:PGID`); if upgrading from an older checkout where `audiobookshelf` ran as `root`, fix ownership on `audiobookshelf/` (`sudo chown -R <PUID>:<PGID> audiobookshelf`, reported automatically by `mediabox.py`) as well as any legacy root-owned subfolders AudioBookShelf created under `${PODCASTDIR}` (and `${BOOKDIR}/Audio Books` if it writes metadata/covers there).
   - `dockerproxy` is now isolated on an internal Docker network (no LAN port `2375`); `mediabox.py` merges `host: dockerproxy` into `homepage/docker.yaml` automatically, or writes `homepage/docker.yaml.new` if `homepage/docker.yaml` was customised or lacks a `homepage/.base/docker.yaml` baseline (Homepage Docker widgets stay disconnected until `.new` is applied and `homepage` is restarted).
   - If `plex-meta-manager/config.yml` was tracked in Git on your checkout, back it up before `git pull` and restore it as an untracked file afterwards.

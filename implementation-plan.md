@@ -37,21 +37,21 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 - [x] **P1-5: Tighten CI security checks** (`.dagger/modules/ci/src/ci/__init__.py`, `ruff.toml`)
   - Enable Ruff security rules (`S` / Bandit subset) and add a containerised secret scanner (e.g. `gitleaks`) to `dagger check`.
 
-### Phase 2: Compose Hygiene, Storage, Hardlinks & VAAPI
+### Phase 2: Compose Hygiene, Storage, Hardlinks & VAAPI *(Done)*
 
 - **Adversarial review:** Worth one (multi-service `docker-compose.yml`, `docker-compose.vaapi.yml`, and `mediabox.py` storage mount changes).
 
 - [x] **P2-1: Reconcile download directory naming (`complete` vs `completed`) and add opt-in unified `/data` layout** (`docker-compose.yml`, `docker-compose.unified-media.yml`, `mediabox.py`, `architecture.md`, `README.md`)
   - Align `mediabox.py` and `docker-compose.yml` non-destructively on existing deployments (preserving live paths while eliminating `root:root` auto-created `complete/` mismatches).
   - Add an opt-in unified media root overlay (e.g. `${MEDIAROOT}:/data`) so Deluge/SABnzbd/`*arr` on the same filesystem can use zero-copy hardlinks and instant atomic moves.
-- [ ] **P2-2: Enable VAAPI hardware transcoding for Plex** (`docker-compose.vaapi.yml`, `architecture.md`)
+- [x] **P2-2: Enable VAAPI hardware transcoding for Plex** (`docker-compose.vaapi.yml`, `architecture.md`)
   - Extend `docker-compose.vaapi.yml` to pass `/dev/dri` and `RENDERGRP`/`VIDEOGRP` to `plex` alongside `immich-server`.
-- [ ] **P2-3: Add Docker log rotation and container memory limits** (`docker-compose.yml`)
+- [x] **P2-3: Add Docker log rotation and container memory limits** (`docker-compose.yml`, `architecture.md`)
   - Add a shared YAML anchor for `logging` (`json-file`, `max-size: "10m"`, `max-file: "3"`) across services so logs cannot exhaust host disk.
   - Add configurable memory limits (or override guidance) for bursty workloads (`immich-machine-learning`, `plex`).
-- [ ] **P2-4: Migrate flat `network_mode: "bridge"` services to a dedicated Compose network** (`docker-compose.yml`)
+- [x] **P2-4: Migrate flat `network_mode: "bridge"` services to a dedicated Compose network** (`docker-compose.yml`, `architecture.md`, `README.md`)
   - Move standard bridge services onto a named `mediabox` network for container-name DNS and cleaner isolation from Docker's default bridge.
-- [ ] **P2-5: Standardise images, tags, timezones, ordering, and legacy files** (`docker-compose.yml`, `prep/`)
+- [x] **P2-5: Standardise images, tags, timezones, ordering, and legacy files** (`docker-compose.yml`, `prep/`)
   - Switch `linuxserver/*:latest` to `lscr.io/linuxserver/*:latest` (avoids Docker Hub pull rate limits).
   - Tag `kometa` explicitly (`kometateam/kometa:latest`).
   - Standardise `TZ=${TZ}` and `/etc/localtime:/etc/localtime:ro` across all services.
