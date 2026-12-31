@@ -1,137 +1,113 @@
 # Mediabox Implementation Plan & Backlog
 
-Running project backlog and implementation tracker for Mediabox across sessions.
+Running project backlog, decisions, and phased implementation roadmap for Mediabox across sessions.
 
 ---
 
-## Active Work
+## Decisions
 
-### `mediabox.sh` Upgrade & Hardening (`branch: harden-mediabox-upgrade`)
-
-Goal: Make `mediabox.sh` safe and idempotent for upgrading a long-running, pre-Gluetun, manually-updated deployment (as well as fresh installs) without losing configuration or secrets.
-
-#### Decisions
-
-- **Implementation language:** Stdlib-only Python 3 (Python 3.12+ on Ubuntu 24.04+ with zero external packages) in `lib/*.py`, `mediabox.py`, and `change_vpn.py`, keeping thin `./mediabox.sh` and `./change_vpn.sh` `exec python3` shims so existing CLI entrypoints stay unchanged.
-- **Git self-update:** Drop automatic `git stash` / `git pull` / self-re-exec from `mediabox.sh`. Update the checkout with `git pull` manually before running `./mediabox.sh`.
-- **Homepage updates:** Use 3-way merge (`git merge-file`) against saved rendered baselines in `homepage/.base/`, with a safe fallback (leave live `homepage/*.yaml` untouched and write `homepage/*.yaml.new` on first upgrade or conflict). Move widget API keys/passwords to `HOMEPAGE_VAR_*` in a gitignored `chmod 600` `homepage/.env`.
-- **Kometa config:** Convert tracked `plex-meta-manager/config.yml` to `plex-meta-manager/config.yml.template` and gitignore `plex-meta-manager/config.yml` so live tokens and Kometa Quickstart edits never conflict with `git pull`.
-
-#### Phase 1: Core `mediabox.py` Upgrade Flow, `.env` Preservation, and Host Detection *(done — ready for commit)*
-
-- **Commit scope:** `mediabox.py`, `change_vpn.py`, `mediabox.sh`, `change_vpn.sh`, `lib/*.py`, `tests/*.py` (removing `lib/vpn.sh`, `tests/test_vpn_scripts.sh`), `.gitignore`, `README.md`, `AGENTS.md`
-- **Adversarial review:** Required (credentials and state-migrating changes in `mediabox.py`)
-
-- [x] **P1-1: Drop Git self-update and anchor working directory** (`mediabox.py`)
-  - `os.chdir(REPO_ROOT)` at startup so relative paths work from any CWD.
-  - Non-root check returns exit status `1`.
-  - Removed `git stash`, `git pull`, `git diff-tree`, `1.env` handoff, and self-re-exec.
-  - Detect existing deployments directly via `Path(".env").is_file()`.
-- [x] **P1-2: Add tested `.env` parsing, preservation, and safe serialization helpers** (`lib/env.py`, `mediabox.py`)
-  - Parse existing `.env` with exact `KEY=` matching (preserving `=` in passwords/tokens/`APP_KEY`).
-  - Preserve `APP_KEY` (Speedtest-Tracker) and extra user-defined keys verbatim while dropping deprecated `VPN_REMOTE`.
-  - Quote/escape `.env` values safely for Docker Compose dotenv parsing (protecting `$`, `#`, spaces, and quotes).
-  - Write `CPDAEMONUN` and `CPDAEMONPASS` together with the rest of `.env`.
-  - Preserve existing `.env` permissions on atomic rewrite so WUD's `./.env:/opt/mediabox/.env:ro` mount stays readable.
-- [x] **P1-3: Fix upgrade prompt bugs and backup ordering** (`lib/system.py`, `mediabox.py`)
-  - Replaced broken Bash `read` prompts with `prompt_yes_no` (`y`/`Y`/`n`/`N` and safe defaults on Enter).
-  - Prompt specifically when a legacy `.env` is missing `PODCASTDIR`.
-  - Use `getpass.getpass` for PIA and Deluge daemon passwords.
-  - Complete all prompts and credential generation (`wud/.env` and `gluetun/*`) before stopping containers or backing up `.env`.
-  - Copy `.env` backup to `historical/env_files/%Y-%m-%d_%H:%M:%S.env` and atomically replace `.env` so `.env` is never missing on cancel/failure.
-- [x] **P1-4: Create `wud/.env` securely before `docker compose stop`** (`lib/env.py`, `mediabox.py`)
-  - Create `wud/store` and `wud/.env` (`O_NOFOLLOW`, atomic `0600`) before `docker compose stop`.
-  - Report non-zero exit status from `docker compose stop`.
-- [x] **P1-5: Fix host group, timezone, IP, and CIDR detection** (`lib/system.py`, `mediabox.py`)
-  - Query `grp.getgrnam` for `video`, `render`, and `docker`.
-  - Resolve `TZ` on Ubuntu 24.04+ via `timedatectl` -> `/etc/localtime` symlink -> `/etc/timezone`.
-  - Detect primary IPv4 via `ip -j -4` and mask exact CIDR with `ipaddress.IPv4Interface`.
-
-#### Phase 2: Safe Container Migration, Deluge/Jackett Config, and Ownership Checks *(done — ready for commit)*
-
-- **Commit scope:** `mediabox.py`, `lib/migrate.py`, `tests/test_migrate.py`, `implementation-plan.md`
-- **Adversarial review:** Required (VPN migration and container state changes)
-
-- [x] **P2-1: Gracefully stop retired containers before removal** (`lib/migrate.py`, `mediabox.py`)
-  - Run `docker stop` before `docker rm` for present legacy containers (`muximux`, `delugevpn`, `sabnzbdvpn`, `homer`, `ouroboros`, `plex-meta-manager`) instead of `docker rm -f` (`SIGKILL`).
-  - Avoid nesting `muximux/` inside `historical/muximux/` when the destination already exists (`archive_legacy_dir`).
-- [x] **P2-2: Fix Deluge migration, `auth` deduplication, and ordering** (`lib/migrate.py`, `mediabox.py`)
-  - Parse Deluge 2.x concatenated two-object JSON cleanly and clear any stale IP literal in `"listen_interface"` left by `binhex/arch-delugevpn` (preserving `"tun0"` and `""`).
-  - Preserve existing `"move_completed"` on upgrades (only set `true` on fresh installs).
-  - Update `delugevpn/config/auth` while `deluge` is stopped and only append `$daemonun:$daemonpass:10` if the username is absent.
-  - Print a security warning listing obsolete OpenVPN `credentials.conf` / `*.ovpn` files left under `delugevpn/config/openvpn/` and `sabnzbdvpn/config/openvpn/`.
-- [x] **P2-3: Bound Jackett/Homepage waits and fix `FlareSolverrUrl` update** (`lib/migrate.py`, `mediabox.py`)
-  - Replace unbounded wait loops for Jackett and Homepage with `wait_for_file(..., timeout=120.0)` and clear log hints.
-  - Update Jackett's `FlareSolverrUrl` via JSON parsing (handling fresh `null` and existing URLs).
-- [x] **P2-4: Audit host `$USER` vs `mediabox` (`PUID:PGID`) permissions** (`lib/migrate.py`, `mediabox.py`)
-  - Catch and report `PermissionError` clearly on post-launch edits (`delugevpn/config`, `jackett/Jackett`, `homepage`).
-  - Create `${BOOKDIR}/Audio Books` in `mediabox.py` (matching `docker-compose.yml`) so Docker does not auto-create it as `root:root`.
-  - Audited `qmcgaw/gluetun`: runs as root inside the container and only applies `PUID`/`PGID` to files Gluetun writes, not mounted `/gluetun/auth/config.toml`.
-  - Warn with exact `sudo chown` commands when `./metube`, `./plex-meta-manager`, or `${BOOKDIR}/Audio Books` lack `mediabox` (`PUID:PGID`) write access.
-
-#### Phase 3: Homepage `HOMEPAGE_VAR_*` Secrets and 3-Way Merge *(done — ready for commit)*
-
-- **Commit scope:** `docker-compose.yml`, `mediabox.py`, `lib/homepage.py`, `tests/test_homepage.py`, `prep/services.yaml`, `prep/settings.yaml`, `.dagger/modules/ci/src/ci/__init__.py`, `README.md`, `AGENTS.md`, `implementation-plan.md`
-- **Adversarial review:** Worth one (multi-service change spanning `docker-compose.yml`, `mediabox.py`, `prep/`, and credential file)
-
-- [x] **P3-1: Fix `prep/settings.yaml` hostname placeholder** (`prep/settings.yaml#L5`)
-  - Changed `title: thisishost Media Box` to `title: thishost Media Box`.
-- [x] **P3-2: Move Homepage widget secrets to `homepage/.env` (`HOMEPAGE_VAR_*`)** (`docker-compose.yml`, `prep/services.yaml`, `lib/homepage.py`, `mediabox.py`)
-  - Added `env_file: ./homepage/.env` to `homepage` in `docker-compose.yml`.
-  - Created `ensure_homepage_env` (`O_NOFOLLOW`, `chmod 600`, gitignored) generating starter `HOMEPAGE_VAR_*` keys for all 11 widget services without rotating existing entries.
-  - Updated `prep/services.yaml` to reference `"{{HOMEPAGE_VAR_*}}"` and removed `$daemonpass` substitution.
-  - Ensured `homepage/.env` exists before `docker compose stop` and `docker compose up`.
-  - Documented in `README.md` that `HOMEPAGE_VAR_DELUGE_PASSWORD` is the Deluge Web UI password.
-- [x] **P3-3: Implement tested 3-way merge for `homepage/*.yaml` with `.new` fallback** (`lib/homepage.py`, `tests/test_homepage.py`, `mediabox.py`)
-  - Implemented `render_homepage_template` (literal `locip`/`thishost` substitution) and `sync_homepage_file` (`git merge-file` against `homepage/.base/` with `.new` safe fallback on first upgrade or conflict).
-  - Synced `homepage/*.yaml` before `docker compose up` (while `homepage` is stopped) with `PermissionError` handling and `diff -u` instructions.
-  - Updated `.dagger/modules/ci/src/ci/__init__.py` (`git` in `python_env` and `homepage/.env` placeholder in `yaml_and_compose`), `README.md`, and `AGENTS.md`.
-
-#### Phase 4: Kometa `config.yml.template` Conversion *(done — ready for commit)*
-
-- **Commit scope:** `plex-meta-manager/config.yml.template` (renamed from `config.yml`), `.gitignore`, `lib/migrate.py`, `tests/test_migrate.py`, `mediabox.py`, `.dagger/modules/ci/src/ci/__init__.py`, `README.md`, `AGENTS.md`, `implementation-plan.md`
-- **Adversarial review:** Never (branch-wide review covers Phases 1–3)
-
-- [x] **P4-1: Rename `plex-meta-manager/config.yml` to `config.yml.template`** (`plex-meta-manager/config.yml.template`, `.gitignore`)
-  - Renamed `plex-meta-manager/config.yml` to `plex-meta-manager/config.yml.template`.
-  - Added `plex-meta-manager/config.yml` to `.gitignore` so live tokens and Kometa Quickstart edits stay untracked.
-- [x] **P4-2: Initialise `plex-meta-manager/config.yml` safely in `mediabox.py`** (`lib/migrate.py`, `tests/test_migrate.py`, `mediabox.py`, `.dagger/modules/ci/src/ci/__init__.py`, `README.md`, `AGENTS.md`)
-  - Replaced hardcoded `192.168.1.10` with `locip` in `config.yml.template`.
-  - Added `ensure_kometa_config` to render `config.yml.template` with `locip` and optional hidden token prompts (`plex`, `tmdb`, `tautulli`, `radarr`, `sonarr`) only when `config.yml` is missing, never overwriting an existing live `config.yml`.
-  - Added `plex-meta-manager/config.yml.template` to CI YAML validation and documented the one-time server migration step in `README.md` and `AGENTS.md`.
-
-#### Live-Server Pre-Gluetun Upgrade Runbook
-
-Follow these precautions on the existing server **before** running the updated `mediabox.sh` (the old `mediabox.sh` currently on the server still has the broken self-update and overwrite bugs):
-
-1. Back up live configs outside the repo: `.env`, `homepage/`, `plex-meta-manager/config.yml`, `delugevpn/config/core.conf`, and `delugevpn/config/auth`.
-2. Run `git status` and `git diff` on the server to inspect any manual edits to tracked files (`docker-compose.yml`, `prep/services.yaml`, `plex-meta-manager/config.yml`).
-3. **Do not run the old `./mediabox.sh` to self-update**; pull updates with `git pull` first.
-4. After pulling Phase 4 (`config.yml` -> `config.yml.template`), restore your backed-up `plex-meta-manager/config.yml` as an untracked file.
-5. Verify `APP_KEY` is present in `.env` before running the updated `./mediabox.sh`.
-6. Run `./mediabox.sh` and pick a PIA port-forwarding region when prompted.
-7. Verify post-upgrade: `gluetun` health and VPN IP, `deluge` port forwarding and peers (confirm `listen_interface` is empty), `sabnzbd` downloads, `speedtest-tracker`, `kometa`, `wud` dashboard, and `homepage` widgets.
-8. Migrate existing Homepage widget API keys from `homepage/services.yaml` into `homepage/.env` (`HOMEPAGE_VAR_*`) and merge new service cards (`Gluetun`, `WUD`, `Kometa Quickstart`) from `homepage/services.yaml.new`.
-9. Remove obsolete plaintext OpenVPN credential files from `delugevpn/config/openvpn/` and `sabnzbdvpn/config/openvpn/` once Gluetun is confirmed working.
+- **Stack structure:** Keep one flat always-on stack (no Compose `profiles`) with existing optional services retained (`kometa`, `kometa-quickstart`, `portainer`, `metube`, `lidarr`, `lazylibrarian`, `jellyfin` commented out, and Gluetun's authenticated `:8118` HTTP proxy).
+- **WUD update policy:** Keep current auto-recreate behaviour and add `wud.trigger.exclude=dockercompose.local` to `syncthing` so WUD never strips `docker-compose.immich-external.yml`'s `/data/photos:rw` mount.
+- **Networking & HTTPS:** Keep plain HTTP on LAN ports + Tailscale Serve for remote HTTPS (no Caddy reverse proxy). Move internal Docker API access (`dockerproxy`) off the LAN onto an internal Compose network.
+- **Monitoring & logs:** Drop `netdata`; keep `glances` (hardened via `dockerproxy`), and add **Beszel** (MIT, host + per-container metrics/history/alerts) and **Dozzle** (MIT, live container logs via `dockerproxy`).
+- **Backups:** Add **Backrest** (GPLv3, Restic Web UI) to browse/check/prune the laptop's existing Restic repo on the NAS and optionally run daily encrypted snapshots of Mediabox DBs/configs alongside existing weekly `rdiff-backup` to external drives.
+- **Alerting & uptime:** Add **ntfy** (Apache-2.0 / GPLv2, mobile push inbox) and **Uptime Kuma** (MIT, HTTP/service outage checks + status dashboard).
+- **Media stack upgrades:** Replace `jackett` → **Prowlarr** (GPL-3.0) and `ombi` → **Seerr** (MIT); add **Bazarr** (GPL-3.0), **Cleanuparr** (GPL-3.0), and **Recyclarr** / **Profilarr** (MIT — choose one per `*arr` instance before enabling sync so they do not overwrite each other's custom formats).
+- **Download layout:** Reconcile `complete` vs `completed` non-destructively, plus design an opt-in unified `/data` mount layout for zero-copy hardlinks and atomic moves.
 
 ---
 
-## Backlog
+## Phased Roadmap
 
-Future project workstreams and known tech debt to prioritise after active work:
+### Phase 1: Security & Critical Bug Fixes *(Next Up)*
 
-- [x] **Auto-discover local service API keys post-launch**: Added `lib/discovery.py` to parse Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, and claimed Plex configs after startup (with `docker exec --user` fallback for `0600` `mediabox`-owned configs), filling only empty `homepage/.env` (`HOMEPAGE_VAR_*`) keys and blank `plex-meta-manager/config.yml` tokens without overwriting existing entries.
-- [ ] **Reconcile download directory naming (`complete` vs `completed`)**: `*arr` services and `jackett` mount `${DLDIR}/complete` in `docker-compose.yml`, while `mediabox.py` creates `completed` and `incomplete`. Decide whether to standardise with a non-destructive migration or document explicitly.
-- [x] **Audit unused `.env` / Compose fields**: Dropped `PMSTAG` (keeping `plexinc/pms-docker:latest`), `PWD`, and `LOCALUSER` via `DEPRECATED_ENV_KEYS`; generated Speedtest-Tracker's `APP_KEY` when missing (preserving existing values); switched `DISPLAY_TIMEZONE` to `${TZ}` and fixed YAML quoting on `SPEEDTEST_SCHEDULE`; removed ignored `ports:` under Plex's `network_mode: "host"`.
-- [ ] **Audit direct Docker socket mounts**: Review `glances` (`/var/run/docker.sock:ro`), `netdata` (`/var/run/docker.sock:rw`), `portainer`, and `wud` against `dockerproxy` where feasible.
+- **Adversarial review:** Always required (Docker socket proxy, VPN firewall ports, container privilege changes, WUD/env handling).
+
+- [ ] **P1-1: Isolate `dockerproxy` off the LAN (`:2375`)** (`docker-compose.yml`, `prep/docker.yaml`, `README.md`, `architecture.md`)
+  - Remove `ports: ['${IP_ADDRESS}:2375:2375']` from `dockerproxy` so LAN devices cannot query `GET /containers/{id}/json` and read `Config.Env` secrets (`PIAUNAME`, `PIAPASS`, `WIREGUARD_PRIVATE_KEY`, `DB_PASSWORD`, `HOMEPAGE_VAR_*`, `WUD_AUTH_ADMIN_PASSWORD`, `APP_KEY`).
+  - Place `dockerproxy`, `homepage`, `glances` (and future `beszel-agent`, `dozzle`) on a dedicated internal Compose network (`dockerproxy`) and update `prep/docker.yaml` to `host: dockerproxy`.
+- [ ] **P1-2: Prevent WUD from stripping `syncthing`'s external photo mount** (`docker-compose.yml`, `AGENTS.md`, `README.md`)
+  - Add `wud.watch=true` and `wud.trigger.exclude=dockercompose.local` to `syncthing` so WUD watches updates without recreating `syncthing` from `docker-compose.yml` alone (which drops `docker-compose.immich-external.yml`'s `/data/photos:rw` mount).
+- [ ] **P1-3: Fix Gluetun `FIREWALL_INPUT_PORTS` for `speedtest-vpn`** (`docker-compose.yml`)
+  - Replace host port `8766` with container port `80` in `FIREWALL_INPUT_PORTS` (`8112,8118,58846,8080,8090,80`) so container-side firewall rules match `speedtest-vpn`'s listener.
+- [ ] **P1-4: Harden container privileges & remove `glances` direct socket mount** (`docker-compose.yml`, `mediabox.py`)
+  - Run `audiobookshelf` as `user: "${PUID}:${PGID}"` with `security_opt: [no-new-privileges:true]` (ensure host dir write checks cover `./audiobookshelf` and `./audiobookshelf/metadata`).
+  - Switch `glances` from `/var/run/docker.sock:ro` to `DOCKER_HOST=tcp://dockerproxy:2375` over the `dockerproxy` network.
+  - Add `security_opt: [no-new-privileges:true]` to non-s6 containers (`metube`, `kometa`, `dockerproxy`; verify `flaresolverr` and `kometa-quickstart` compatibility).
+- [ ] **P1-5: Tighten CI security checks** (`.dagger/modules/ci/src/ci/__init__.py`, `ruff.toml`)
+  - Enable Ruff security rules (`S` / Bandit subset) and add a containerised secret scanner (e.g. `gitleaks`) to `dagger check`.
+
+### Phase 2: Compose Hygiene, Storage, Hardlinks & VAAPI
+
+- **Adversarial review:** Worth one (multi-service `docker-compose.yml`, `docker-compose.vaapi.yml`, and `mediabox.py` storage mount changes).
+
+- [ ] **P2-1: Reconcile download directory naming (`complete` vs `completed`) and add opt-in unified `/data` layout** (`docker-compose.yml`, `mediabox.py`, `architecture.md`, `README.md`)
+  - Align `mediabox.py` and `docker-compose.yml` non-destructively on existing deployments (preserving live paths while eliminating `root:root` auto-created `complete/` mismatches).
+  - Add an opt-in unified media root overlay (e.g. `${MEDIAROOT}:/data`) so Deluge/SABnzbd/`*arr` on the same filesystem can use zero-copy hardlinks and instant atomic moves.
+- [ ] **P2-2: Enable VAAPI hardware transcoding for Plex** (`docker-compose.vaapi.yml`, `architecture.md`)
+  - Extend `docker-compose.vaapi.yml` to pass `/dev/dri` and `RENDERGRP`/`VIDEOGRP` to `plex` alongside `immich-server`.
+- [ ] **P2-3: Add Docker log rotation and container memory limits** (`docker-compose.yml`)
+  - Add a shared YAML anchor for `logging` (`json-file`, `max-size: "10m"`, `max-file: "3"`) across services so logs cannot exhaust host disk.
+  - Add configurable memory limits (or override guidance) for bursty workloads (`immich-machine-learning`, `plex`).
+- [ ] **P2-4: Migrate flat `network_mode: "bridge"` services to a dedicated Compose network** (`docker-compose.yml`)
+  - Move standard bridge services onto a named `mediabox` network for container-name DNS and cleaner isolation from Docker's default bridge.
+- [ ] **P2-5: Standardise images, tags, timezones, ordering, and legacy files** (`docker-compose.yml`, `prep/`)
+  - Switch `linuxserver/*:latest` to `lscr.io/linuxserver/*:latest` (avoids Docker Hub pull rate limits).
+  - Tag `kometa` explicitly (`kometateam/kometa:latest`).
+  - Standardise `TZ=${TZ}` and `/etc/localtime:/etc/localtime:ro` across all services.
+  - Restore strict alphabetical ordering in `docker-compose.yml` (`kometa`, `kometa-quickstart`, `wud`).
+  - Audit and clean up obsolete assets (`prep/mediaboxconfig.html`, unused icons in `prep/icons/`).
+
+### Phase 3: Monitoring, Logs, Alerting & Backups
+
+- **Adversarial review:** Always required (new container images, Docker socket proxy endpoints, backup/NAS mounts, notification credentials).
+
+- [ ] **P3-1: Replace `netdata` with Beszel + Dozzle** (`docker-compose.yml`, `mediabox.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
+  - Retire `netdata` cleanly via `LEGACY_CONTAINERS` (eliminating `docker.sock:rw`, `SYS_PTRACE`, and `apparmor:unconfined`).
+  - Add **Beszel** (`henrygd/beszel` hub + `henrygd/beszel-agent`, **MIT**) connected to `dockerproxy` via `DOCKER_HOST` (zero direct `docker.sock` mount) with `chmod 600` secret env and Homepage card/widget.
+  - Add **Dozzle** (`amir20/dozzle:latest`, **MIT**) connected to `dockerproxy` via `DOCKER_HOST` (read-only container logs, `prep/icons/dozzle.png` already bundled).
+- [ ] **P3-2: Add ntfy & Uptime Kuma for proactive alerting** (`docker-compose.yml`, `mediabox.py`, `change_vpn.py`, `prep/services.yaml`, `README.md`)
+  - Add **ntfy** (`binwiederhier/ntfy`, **Apache-2.0 / GPLv2**) bound to `${IP_ADDRESS}` with auth/access control configured.
+  - Add **Uptime Kuma** (`louislam/uptime-kuma`, **MIT**) with Homepage widget.
+  - Wire optional ntfy triggers into WUD (notifying on updates for excluded containers: `gluetun`, `immich-server`, `immich-machine-learning`, `syncthing`), `change_vpn.sh --if-unhealthy` failures, Beszel, and Backrest.
+- [ ] **P3-3: Add Backrest (Restic Web UI)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`, `architecture.md`)
+  - Add **Backrest** (`garethgeorge/backrest`, **GPLv3**) running non-root (`${PUID}:${PGID}`) with `no-new-privileges:true`, optional mount for the laptop's existing Restic repo on the NAS (browse/restore/check/prune without interfering with laptop backup locks), and optional daily encrypted snapshots of Mediabox DBs/configs (e.g. `${PHOTODIR}/backups`, `*arr` configs, `*.env`) alongside existing weekly `rdiff-backup`.
+
+### Phase 4: Media Stack Upgrades & Automation
+
+- **Adversarial review:** Always required (new container images, credential/API key discovery, legacy container retirement).
+
+- [ ] **P4-1: Replace Jackett with Prowlarr** (`docker-compose.yml`, `mediabox.py`, `lib/discovery.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
+  - Add **Prowlarr** (`lscr.io/linuxserver/prowlarr:latest`, **GPL-3.0**) with `config.xml` `<ApiKey>` auto-discovery, Homepage widget (`prep/icons/prowlarr.png` bundled), and FlareSolverr proxy docs; provide safe side-by-side migration path before retiring `jackett`.
+- [ ] **P4-2: Replace Ombi with Seerr** (`docker-compose.yml`, `mediabox.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
+  - Add **Seerr** (`seerr-team/seerr`, **MIT**) supporting Plex, Jellyfin, and Emby with Homepage widget; provide safe migration path before retiring `ombi`.
+- [ ] **P4-3: Add Bazarr (subtitles)** (`docker-compose.yml`, `mediabox.py`, `lib/discovery.py`, `prep/services.yaml`, `README.md`)
+  - Add **Bazarr** (`lscr.io/linuxserver/bazarr:latest`, **GPL-3.0**) mounted to `${MOVIEDIR}` and `${TVDIR}` with Homepage widget and API key auto-discovery.
+- [ ] **P4-4: Add Cleanuparr (queue hygiene)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)
+  - Add **Cleanuparr** (`Cleanuparr/Cleanuparr`, **GPL-3.0**) to clear stalled/failed/malicious downloads across Deluge and `*arr`.
+- [ ] **P4-5: Add TRaSH Guides sync (Recyclarr / Profilarr)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)
+  - Evaluate **Profilarr** (Web UI, **MIT**) vs **Recyclarr** (YAML/CLI, **MIT**) before wiring both — do not enable both against the same Sonarr/Radarr instance simultaneously, as they manage the same custom formats and quality profiles and will overwrite each other. Pick the preferred UI/workflow (or clearly document single-owner usage) and integrate cleanly.
+
+### Phase 5: Operations, Diagnostics & Code Modularity
+
+- **Adversarial review:** Worth one (refactoring `mediabox.py` and adding new CLI flags).
+
+- [ ] **P5-1: Add `./mediabox.sh --doctor` (read-only health, security & permission audit)** (`mediabox.py`, `lib/`)
+  - Check `0600` permissions on `.env` and `*/.env`, `mediabox` write access on mounts, Gluetun tunnel health + forwarded port, WUD overlay safety, disk space, and stale legacy files without stopping containers.
+- [ ] **P5-2: Modularise `mediabox.py` and add non-disruptive subcommands** (`mediabox.py`, `lib/`, `.dagger/modules/ci/src/ci/__init__.py`)
+  - Split `mediabox.py` (2,272 lines) into focused `lib/` modules so the entrypoint is a thin orchestrator, extend CI coverage beyond `lib/` to include CLI entrypoints, and support targeted actions (`--sync-homepage`, `--discover-keys`) without stopping the entire stack.
+- [ ] **P5-3: Expand API key auto-discovery** (`lib/discovery.py`)
+  - Extend post-launch discovery to newly added services (Prowlarr `config.xml`, Bazarr `config.yaml`, Seerr where safe) to minimise manual day-one configuration.
 
 ---
 
 ## Completed
 
-- [x] Replace archived binhex VPN images with Gluetun, Deluge, and SABnzbd (`37dc700`, `7b1e98a` on `main`).
-- [x] Phase 1: Rewrite Mediabox setup scripts in stdlib-only Python 3 with thin `.sh` shims and hardened upgrades (`c0a4e9b` on `harden-mediabox-upgrade`).
-- [x] Set up Dagger v1.0.0 CI (`dagger check` + `.github/workflows/ci.yml`) running unit tests with `lib/` coverage, Ruff lint/format, Mypy, ShellCheck, YAML, and `docker compose config -q` (`f82cb45` on `harden-mediabox-upgrade`).
-- [x] Phase 2: Safe legacy container retirement, Deluge/Jackett JSON patching, bounded waits, and permission audits (`dadd517` on `harden-mediabox-upgrade`).
-- [x] Phase 3: Homepage `HOMEPAGE_VAR_*` secrets in `chmod 600` `homepage/.env`, `thishost` fix, and 3-way merge with `.new` safe fallback (`4fad427` on `harden-mediabox-upgrade`).
-- [x] Phase 4: Convert `plex-meta-manager/config.yml` to tracked `config.yml.template`, gitignore live `config.yml`, and initialise only when missing.
+- [x] Replace archived binhex VPN images with Gluetun, Deluge, and SABnzbd (`37dc700`, `7b1e98a`).
+- [x] Rewrite Mediabox setup scripts in stdlib-only Python 3 with thin `.sh` shims, safe `.env` preservation, legacy container retirement, Deluge/Jackett JSON patching, Homepage `HOMEPAGE_VAR_*` + 3-way merge, and Kometa `config.yml.template` (`harden-mediabox-upgrade` Phases 1–4, merged to `main`).
+- [x] Set up Dagger v1.0.0 CI (`dagger check` + `.github/workflows/ci.yml`) with unit tests + `lib/` coverage, Ruff, Mypy, ShellCheck, YAML, and `docker compose config -q`.
+- [x] Auto-discover local service API keys post-launch (`lib/discovery.py`) for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, Plex, and Syncthing, plus Plex `*.plex.direct` TLS setup and Speedtest API v2 token minting.
+- [x] Audit and remove unused `.env` / Compose fields (`PMSTAG`, `PWD`, `LOCALUSER`, ignored Plex `ports:`).
+- [x] Switch Gluetun to PIA WireGuard with automated refresh (`--refresh` / `--if-unhealthy`), 25s keepalive, gateway rotation, and VPN Speedtest Tracker (`speedtest-vpn`).
+- [x] Add Immich photo/video library with dedicated `immich` network, non-root execution, VAAPI hardware transcoding overlay, `YYYY/MM` storage template, `PHOTODIR` migration, external photo library + exclusions, and containerised `--import-immich` helper.
+- [x] Add Syncthing service with automated NAS folder provisioning (`immich-library` Send-Only, `external-photos` Send & Receive), GUI auth prompt, Linux laptop setup helper (`setup_syncthing_client.py`), and Tailscale remote-access/sharing docs.
