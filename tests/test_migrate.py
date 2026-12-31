@@ -113,6 +113,7 @@ class TestDelugeMigration(unittest.TestCase):
                 "allow_remote": False,
                 "listen_interface": "10.37.112.14",
                 "move_completed": False,
+                "move_completed_path": "/data/completed",
                 "max_active_limit": 8,
             }
             core_conf.write_text(
@@ -128,8 +129,9 @@ class TestDelugeMigration(unittest.TestCase):
             self.assertEqual(objs[0], header)
             self.assertTrue(objs[1]["allow_remote"])
             self.assertEqual(objs[1]["listen_interface"], "")
-            # Upgrade must preserve user's existing move_completed=False
+            # Upgrade must preserve user's existing move_completed and move_completed_path
             self.assertFalse(objs[1]["move_completed"])
+            self.assertEqual(objs[1]["move_completed_path"], "/data/completed")
             self.assertEqual(objs[1]["max_active_limit"], 8)
 
     def test_patches_fresh_install_and_preserves_tun0(self):
@@ -141,6 +143,7 @@ class TestDelugeMigration(unittest.TestCase):
                         "allow_remote": False,
                         "listen_interface": "tun0",
                         "move_completed": False,
+                        "move_completed_path": "/data/completed",
                     },
                     indent=4,
                 ),
@@ -155,6 +158,23 @@ class TestDelugeMigration(unittest.TestCase):
             self.assertTrue(objs[0]["allow_remote"])
             self.assertEqual(objs[0]["listen_interface"], "tun0")
             self.assertTrue(objs[0]["move_completed"])
+            self.assertEqual(objs[0]["move_completed_path"], "/data/complete")
+
+            # Custom move_completed_path on fresh install is preserved.
+            custom_conf = Path(tmp) / "custom.conf"
+            custom_conf.write_text(
+                json.dumps(
+                    {
+                        "allow_remote": False,
+                        "move_completed": False,
+                        "move_completed_path": "/data/torrents",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            migrate.patch_deluge_core_conf(custom_conf, is_upgrade=False)
+            custom_objs = self._parse_concatenated_json(custom_conf.read_text(encoding="utf-8"))
+            self.assertEqual(custom_objs[0]["move_completed_path"], "/data/torrents")
 
     def test_ensure_deluge_auth_entry_deduplicates(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -847,6 +867,46 @@ class TestImmichStorageMigration(unittest.TestCase):
                 )
             self.assertTrue((src_partial / "library" / ".immich").is_file())
             self.assertFalse((dst_bad_marker / "library").exists())
+
+    def test_validate_media_root_enforces_safety_invariants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "mediabox"
+            repo.mkdir()
+            photo_dir = root / "immich-data"
+            photo_dir.mkdir()
+            valid_existing = root / "media-data"
+            valid_existing.mkdir()
+            valid_new = root / "new-media-root"
+            link_path = root / "media-link"
+            link_path.symlink_to(valid_existing)
+            regular_file = root / "not-a-dir"
+            regular_file.write_text("x", encoding="utf-8")
+
+            self.assertEqual(
+                migrate.validate_media_root(valid_existing, repo_root=repo, photo_dir=photo_dir),
+                valid_existing,
+            )
+            self.assertEqual(
+                migrate.validate_media_root(valid_new, repo_root=repo, photo_dir=photo_dir),
+                valid_new,
+            )
+
+            for bad in (
+                Path("relative/media"),
+                Path("/"),
+                link_path,
+                regular_file,
+                root / "bad:colon",
+                root / "bad\nline",
+                repo,
+                repo / "content",
+                root,
+                photo_dir,
+                photo_dir / "sub",
+            ):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    migrate.validate_media_root(bad, repo_root=repo, photo_dir=photo_dir)
 
 
 if __name__ == "__main__":

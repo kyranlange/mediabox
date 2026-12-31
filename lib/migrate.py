@@ -32,6 +32,15 @@ IMMICH_SYSTEM_FOLDERS: tuple[str, ...] = (
     "thumbs",
     "upload",
 )
+UNIFIED_MEDIA_SUBDIRS: tuple[str, ...] = (
+    "torrents",
+    "usenet/complete",
+    "usenet/incomplete",
+    "media/movies",
+    "media/tv",
+    "media/music",
+    "media/books",
+)
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
@@ -133,6 +142,10 @@ def patch_deluge_core_conf(path: Path, is_upgrade: bool) -> dict[str, bool]:
 
     if not is_upgrade:
         config["move_completed"] = True
+        # Align fresh Deluge installs with docker-compose.yml's ${DLDIR}/complete:/data/complete
+        # mount while preserving custom paths and existing upgrade configs.
+        if config.get("move_completed_path") in (None, "", "/data/completed"):
+            config["move_completed_path"] = "/data/complete"
 
     # Legacy binhex/arch-delugevpn pinned the ephemeral VPN tunnel IP here, which
     # prevents Deluge from binding inside Gluetun's shared network namespace.
@@ -221,6 +234,53 @@ def _has_mode_bits_for_ids(st: os.stat_result, uid: int, gid: int, required: int
     if st.st_gid == gid:
         return ((mode >> 3) & required) == required
     return (mode & required) == required
+
+
+def validate_media_root(
+    candidate: Path,
+    *,
+    repo_root: Path,
+    photo_dir: Path | None = None,
+) -> Path:
+    """Validate an optional unified MEDIAROOT path before mounting it at /data.
+
+    Rejects relative paths, '/', symlinks, existing non-directories, colons or
+    newlines, and paths overlapping repo_root (which holds secret .env files) or
+    photo_dir (Immich's managed storage).
+    """
+    raw = str(candidate)
+    if any(ch in raw for ch in (":", "\n", "\r")):
+        raise ValueError("MEDIAROOT cannot contain ':', newlines, or carriage returns.")
+
+    expanded = candidate.expanduser()
+    if not expanded.is_absolute():
+        raise ValueError("MEDIAROOT must be an absolute path (starting with '/' or '~/').")
+    if expanded.is_symlink():
+        raise ValueError(
+            f"MEDIAROOT '{expanded}' cannot be a symlink; use the real directory path."
+        )
+    if expanded.exists() and not expanded.is_dir():
+        raise ValueError(f"MEDIAROOT '{expanded}' exists and is not a directory.")
+
+    resolved = expanded.resolve()
+    if resolved == Path("/"):
+        raise ValueError("MEDIAROOT cannot be the host root directory '/'.")
+
+    def _overlaps(first: Path, second: Path) -> bool:
+        return first == second or first in second.parents or second in first.parents
+
+    repo_resolved = repo_root.expanduser().resolve()
+    if _overlaps(resolved, repo_resolved):
+        raise ValueError(
+            f"MEDIAROOT '{resolved}' overlaps the Mediabox repository '{repo_resolved}'."
+        )
+
+    if photo_dir is not None:
+        photo_resolved = photo_dir.expanduser().resolve()
+        if _overlaps(resolved, photo_resolved):
+            raise ValueError(f"MEDIAROOT '{resolved}' overlaps Immich PHOTODIR '{photo_resolved}'.")
+
+    return resolved
 
 
 def check_dir_writable_by_ids(path: Path, uid: int, gid: int) -> bool:

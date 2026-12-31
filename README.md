@@ -96,7 +96,7 @@ On first setup, `mediabox.py` prompts for:
 
 2.  An optional Plex Claim Token from [plex.tv/claim](https://www.plex.tv/claim) to claim a new server on first boot.
 
-3.  Paths for downloads, TV, miscellaneous files, movies, music, books, podcasts, managed photo storage for Immich (`PHOTODIR`, kept separate from any existing photo archive), and an optional external photo library (`IMMICH_EXTERNAL_PHOTODIR`, mounted read-write in place inside `immich-server` and `syncthing`). Press Tab to autocomplete paths, enter `?` to browse folders interactively, or press Enter to use default directories under the repository (or skip the optional external photo library).
+3.  Paths for downloads, TV, miscellaneous files, movies, music, books, podcasts, managed photo storage for Immich (`PHOTODIR`, kept separate from any existing photo archive), an optional external photo library (`IMMICH_EXTERNAL_PHOTODIR`, mounted read-write in place inside `immich-server` and `syncthing`), and an optional unified `/data` media root (`MEDIAROOT`, enabling hardlinks and atomic moves across downloaders, `*arr`, and Plex via `docker-compose.unified-media.yml`). Press Tab to autocomplete paths, enter `?` to browse folders interactively, or press Enter to use default directories under the repository (or skip optional overlays).
 
 4.  A username and password for the Deluge daemon.
 
@@ -287,6 +287,7 @@ Notes for upgrades:
 
 - **Homepage configs**: `mediabox.py` 3-way merges `prep/*.yaml` updates into `homepage/*.yaml` against saved baselines in `homepage/.base/`. On a first upgrade without a baseline, `mediabox.py` leaves live `homepage/*.yaml` files untouched, writes `homepage/<file>.new` for review (`diff -u homepage/<file> homepage/<file>.new`), and seeds `homepage/.base/<file>` so future updates merge automatically. Merge conflicts likewise leave live files and `.base/` untouched and write `.new`.
 - **Upgrading from older checkouts**:
+  - `mediabox.py` now pre-creates `${DLDIR}/complete`, `${DLDIR}/complete/books`, and `${DLDIR}/incomplete` to match `docker-compose.yml` (and warns if Docker previously created them as `root:root`). Any existing `${DLDIR}/completed` directory is left untouched; see [architecture.md](architecture.md#downloads--unified-media-layout-hardlinks) for optional unified `/data` hardlink setup (`MEDIAROOT`).
   - `audiobookshelf` now runs as the non-root `mediabox` user (`PUID:PGID`); if upgrading from an older checkout where `audiobookshelf` ran as `root`, fix ownership on `audiobookshelf/` (`sudo chown -R <PUID>:<PGID> audiobookshelf`, reported automatically by `mediabox.py`) as well as any legacy root-owned subfolders AudioBookShelf created under `${PODCASTDIR}` (and `${BOOKDIR}/Audio Books` if it writes metadata/covers there).
   - `dockerproxy` is now isolated on an internal Docker network (no LAN port `2375`); `mediabox.py` merges `host: dockerproxy` into `homepage/docker.yaml` automatically, or writes `homepage/docker.yaml.new` if `homepage/docker.yaml` was customised or lacks a `homepage/.base/docker.yaml` baseline (Homepage Docker widgets stay disconnected until `.new` is applied and `homepage` is restarted).
   - If `plex-meta-manager/config.yml` was tracked in Git on your checkout, back it up before `git pull` and restore it as an untracked file afterwards.

@@ -230,6 +230,69 @@ def _prompt_external_photo_dir_path(
             )
 
 
+def _prompt_media_root_path(
+    *,
+    default: str = "",
+    photo_dir: str = "",
+    browse_start: Path | None = None,
+) -> str:
+    """Prompt for an optional unified /data media root for hardlinks (or 'none' to clear)."""
+    if default:
+        prompt = (
+            "Where is your optional unified /data media root for hardlinks & atomic moves "
+            "(mounts at /data; Enter to keep, 'none' to disable) "
+            f"[{default}]: "
+        )
+    else:
+        prompt = (
+            "Where is your optional unified /data media root for hardlinks & atomic moves "
+            "(mounts at /data; Enter to skip, full path - /path/to/data): "
+        )
+    effective_photo_dir = (
+        Path(photo_dir).expanduser() if photo_dir.strip() else REPO_ROOT / "content/photos"
+    )
+    while True:
+        with sys_lib.directory_tab_completion():
+            raw = _prompt_text(prompt, default=default)
+        if not raw:
+            return ""
+        if default and raw.lower() == "none":
+            return ""
+        if raw == "?":
+            chosen = sys_lib.browse_directory(browse_start, allow_new=True)
+            if chosen is None:
+                continue
+            raw = str(chosen)
+            print(f"  Selected: {sys_lib.sanitize_terminal_text(raw)}")
+
+        candidate = Path(raw).expanduser()
+        try:
+            validated = migrate.validate_media_root(
+                candidate,
+                repo_root=REPO_ROOT,
+                photo_dir=effective_photo_dir,
+            )
+        except ValueError as exc:
+            print(
+                f"Warning: {sys_lib.sanitize_terminal_text(str(exc))}",
+                file=sys.stderr,
+            )
+            continue
+
+        if not validated.exists():
+            unwritable = _find_unwritable_paths((validated,))
+            if unwritable:
+                print(
+                    f"Warning: '{sys_lib.sanitize_terminal_text(str(validated))}' does not exist "
+                    f"and cannot be created under '{unwritable[0]}' "
+                    "(permission denied — check for a typo).",
+                    file=sys.stderr,
+                )
+                if sys_lib.prompt_yes_no("Re-enter this path?", default=True):
+                    continue
+        return str(validated)
+
+
 def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[str, str]:
     current = existing or {}
     has_existing = any(current.values())
@@ -275,6 +338,16 @@ def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[st
         photo_dir=resolved["PHOTODIR"],
         browse_start=ext_browse_start,
     )
+
+    prev_media_root = current.get("MEDIAROOT", "").strip()
+    media_root_browse_start = _infer_browse_start_dir(
+        prev_media_root, existing_dirs={**current, **resolved}
+    )
+    resolved["MEDIAROOT"] = _prompt_media_root_path(
+        default=prev_media_root,
+        photo_dir=resolved["PHOTODIR"],
+        browse_start=media_root_browse_start,
+    )
     return resolved
 
 
@@ -292,12 +365,12 @@ def _safe_mkdir(path: Path) -> None:
 def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
     resolved = dict(dirs)
     if not resolved["DLDIR"]:
-        _safe_mkdir(Path("content/completed"))
-        _safe_mkdir(Path("content/incomplete"))
         resolved["DLDIR"] = str(REPO_ROOT / "content")
-    else:
-        _safe_mkdir(Path(resolved["DLDIR"], "completed"))
-        _safe_mkdir(Path(resolved["DLDIR"], "incomplete"))
+    # Match docker-compose.yml's ${DLDIR}/complete and ${DLDIR}/complete/books mounts so
+    # Docker does not auto-create them as root:root; existing DLDIR/completed is left intact.
+    _safe_mkdir(Path(resolved["DLDIR"], "complete"))
+    _safe_mkdir(Path(resolved["DLDIR"], "complete", "books"))
+    _safe_mkdir(Path(resolved["DLDIR"], "incomplete"))
 
     defaults = {
         "TVDIR": "content/tv",
@@ -319,6 +392,12 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
     # mounts so Docker does not auto-create them as root:root.
     _safe_mkdir(Path(resolved["BOOKDIR"], "Audio Books"))
     _safe_mkdir(Path(resolved["PHOTODIR"], "library"))
+
+    media_root = resolved.get("MEDIAROOT", "").strip()
+    if media_root:
+        root_path = Path(media_root)
+        for sub in migrate.UNIFIED_MEDIA_SUBDIRS:
+            _safe_mkdir(root_path / sub)
     return resolved
 
 
@@ -338,37 +417,44 @@ def _resolve_compose_file(
     *,
     existing_compose_file: str = "",
     external_photo_dir: str = "",
+    media_root: str = "",
     dri_path: Path = Path("/dev/dri"),
     override_path: Path = Path("docker-compose.override.yml"),
 ) -> str | None:
-    """Resolve COMPOSE_FILE for optional VAAPI and Immich external library overlays.
+    """Resolve COMPOSE_FILE for optional VAAPI, Immich external, and unified media overlays.
 
     Enables docker-compose.vaapi.yml when a /dev/dri/renderD* node and host
-    render/video groups exist, and docker-compose.immich-external.yml when
-    external_photo_dir is set. Preserves existing custom COMPOSE_FILE entries
-    (including explicit VAAPI opt-outs), keeps docker-compose.override.yml last
-    when present, and returns None (omitting COMPOSE_FILE from .env) when no
-    managed overlay or custom entry remains.
+    render/video groups exist, docker-compose.immich-external.yml when
+    external_photo_dir is set, and docker-compose.unified-media.yml when
+    media_root is set. Preserves existing custom COMPOSE_FILE entries (including
+    explicit VAAPI opt-outs), keeps docker-compose.override.yml last when
+    present, and returns None (omitting COMPOSE_FILE from .env) when no managed
+    overlay or custom entry remains.
     """
     vaapi_ready = (
         render_grp is not None and video_grp is not None and _has_vaapi_render_node(dri_path)
     )
     has_external = bool(external_photo_dir.strip())
+    has_unified_media = bool(media_root.strip())
     existing_entries = [part.strip() for part in existing_compose_file.split(":") if part.strip()]
+
+    def _toggle_overlay(entries: list[str], filename: str, enabled: bool) -> list[str]:
+        if enabled:
+            if filename not in entries:
+                if override_path.name in entries:
+                    idx = entries.index(override_path.name)
+                    entries.insert(idx, filename)
+                else:
+                    entries.append(filename)
+            return entries
+        return [entry for entry in entries if entry != filename]
 
     if existing_entries:
         entries = list(existing_entries)
         if not vaapi_ready:
             entries = [entry for entry in entries if entry != "docker-compose.vaapi.yml"]
-        if has_external:
-            if "docker-compose.immich-external.yml" not in entries:
-                if override_path.name in entries:
-                    idx = entries.index(override_path.name)
-                    entries.insert(idx, "docker-compose.immich-external.yml")
-                else:
-                    entries.append("docker-compose.immich-external.yml")
-        else:
-            entries = [entry for entry in entries if entry != "docker-compose.immich-external.yml"]
+        entries = _toggle_overlay(entries, "docker-compose.immich-external.yml", has_external)
+        entries = _toggle_overlay(entries, "docker-compose.unified-media.yml", has_unified_media)
 
         with contextlib.suppress(OSError):
             if override_path.is_file():
@@ -378,6 +464,7 @@ def _resolve_compose_file(
         if (
             not vaapi_ready
             and not has_external
+            and not has_unified_media
             and (
                 not entries
                 or entries
@@ -390,7 +477,7 @@ def _resolve_compose_file(
             return None
         return ":".join(entries) if entries else None
 
-    if not vaapi_ready and not has_external:
+    if not vaapi_ready and not has_external and not has_unified_media:
         return None
 
     entries = ["docker-compose.yml"]
@@ -398,6 +485,8 @@ def _resolve_compose_file(
         entries.append("docker-compose.vaapi.yml")
     if has_external:
         entries.append("docker-compose.immich-external.yml")
+    if has_unified_media:
+        entries.append("docker-compose.unified-media.yml")
     with contextlib.suppress(OSError):
         if override_path.is_file():
             entries.append(override_path.name)
@@ -1329,6 +1418,8 @@ def _warn_container_permissions(
     *,
     external_photo_dir: str = "",
     podcast_dir: str = "",
+    dl_dir: str = "",
+    media_root: str = "",
 ) -> None:
     """Warn if directories mounted by non-root user-mapped containers lack mediabox write access."""
     targets: list[tuple[Path, str, bool, bool]] = [
@@ -1344,6 +1435,14 @@ def _warn_container_permissions(
         (Path("syncthing"), "syncthing", False, False),
         (Path("syncthing/config"), "syncthing", False, False),
     ]
+    if dl_dir.strip():
+        targets.extend(
+            [
+                (Path(dl_dir, "complete"), "deluge / sabnzbd / *arr", False, False),
+                (Path(dl_dir, "complete", "books"), "lazylibrarian", False, False),
+                (Path(dl_dir, "incomplete"), "deluge / sabnzbd", False, False),
+            ]
+        )
     if podcast_dir.strip():
         targets.append((Path(podcast_dir), "audiobookshelf", False, False))
     if external_photo_dir.strip():
@@ -1351,6 +1450,15 @@ def _warn_container_permissions(
             (
                 Path(external_photo_dir),
                 "immich-server / syncthing (external photo library)",
+                True,
+                False,
+            )
+        )
+    if media_root.strip():
+        targets.append(
+            (
+                Path(media_root),
+                "downloaders / *arr / plex (unified /data media root)",
                 True,
                 False,
             )
@@ -1937,6 +2045,7 @@ def main(argv: list[str] | None = None) -> int:
             "PODCASTDIR",
             "PHOTODIR",
             "IMMICH_EXTERNAL_PHOTODIR",
+            "MEDIAROOT",
         )
     }
 
@@ -1959,7 +2068,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  PODCAST Directory:      {dirs['PODCASTDIR']}")
         print(f"  PHOTO DATA (Immich):    {dirs['PHOTODIR']}")
         ext_display = dirs["IMMICH_EXTERNAL_PHOTODIR"] or "(not configured)"
-        print(f"  EXTERNAL PHOTOS:        {ext_display}\n")
+        media_root_display = dirs["MEDIAROOT"] or "(not configured)"
+        print(f"  EXTERNAL PHOTOS:        {ext_display}")
+        print(f"  UNIFIED MEDIA ROOT:     {media_root_display}\n")
         change_dirs = not sys_lib.prompt_yes_no(
             "Are these directories still correct?", default=True
         )
@@ -2021,13 +2132,13 @@ def main(argv: list[str] | None = None) -> int:
     if not Path("plex-meta-manager/config.yml").exists():
         kometa_tokens = _prompt_kometa_tokens()
 
+    effective_photo_dir = (
+        Path(dirs["PHOTODIR"]).expanduser()
+        if dirs["PHOTODIR"].strip()
+        else REPO_ROOT / "content/photos"
+    )
     external_photo_dir = dirs.get("IMMICH_EXTERNAL_PHOTODIR", "").strip()
     if external_photo_dir:
-        effective_photo_dir = (
-            Path(dirs["PHOTODIR"]).expanduser()
-            if dirs["PHOTODIR"].strip()
-            else REPO_ROOT / "content/photos"
-        )
         try:
             validated_ext = immich_lib.validate_external_photo_dir(
                 Path(external_photo_dir).expanduser(),
@@ -2041,6 +2152,22 @@ def main(argv: list[str] | None = None) -> int:
         dirs["IMMICH_EXTERNAL_PHOTODIR"] = external_photo_dir
     else:
         dirs["IMMICH_EXTERNAL_PHOTODIR"] = ""
+
+    media_root = dirs.get("MEDIAROOT", "").strip()
+    if media_root:
+        try:
+            validated_media_root = migrate.validate_media_root(
+                Path(media_root).expanduser(),
+                repo_root=REPO_ROOT,
+                photo_dir=effective_photo_dir,
+            )
+        except ValueError as exc:
+            print(f"Error: invalid MEDIAROOT ({exc}).", file=sys.stderr)
+            return 1
+        media_root = str(validated_media_root)
+        dirs["MEDIAROOT"] = media_root
+    else:
+        dirs["MEDIAROOT"] = ""
 
     import_source = _prompt_immich_import_source(
         dirs["PHOTODIR"],
@@ -2159,6 +2286,7 @@ def main(argv: list[str] | None = None) -> int:
             video_grp,
             existing_compose_file=existing_compose_file,
             external_photo_dir=external_photo_dir,
+            media_root=media_root,
         )
         managed_values: list[tuple[str, str]] = []
         if compose_file is not None:
@@ -2181,6 +2309,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("PODCASTDIR", dirs["PODCASTDIR"]),
                 ("PHOTODIR", dirs["PHOTODIR"]),
                 ("IMMICH_EXTERNAL_PHOTODIR", external_photo_dir),
+                ("MEDIAROOT", media_root),
                 ("PIAUNAME", piauname),
                 ("PIAPASS", piapass),
                 ("CIDR_ADDRESS", lannet),
@@ -2204,7 +2333,16 @@ def main(argv: list[str] | None = None) -> int:
             dirs["PHOTODIR"],
             external_photo_dir=external_photo_dir,
             podcast_dir=dirs["PODCASTDIR"],
+            dl_dir=dirs["DLDIR"],
+            media_root=media_root,
         )
+        legacy_completed = Path(dirs["DLDIR"], "completed")
+        if legacy_completed.is_dir() and not legacy_completed.is_symlink():
+            print(
+                f"Note: legacy '{legacy_completed}' exists alongside '{Path(dirs['DLDIR'], 'complete')}'. "
+                "Mediabox leaves existing 'completed/' untouched; move any leftover files into "
+                "'complete/' and remove 'completed/' once no download clients reference it."
+            )
         if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):
             print(f"Set homepage/.env HOMEPAGE_VAR_PLEX_URL to {plex_url}.")
         _sync_homepage_configs(locip, thishost, puid, pgid)

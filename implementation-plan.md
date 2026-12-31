@@ -41,7 +41,7 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 
 - **Adversarial review:** Worth one (multi-service `docker-compose.yml`, `docker-compose.vaapi.yml`, and `mediabox.py` storage mount changes).
 
-- [ ] **P2-1: Reconcile download directory naming (`complete` vs `completed`) and add opt-in unified `/data` layout** (`docker-compose.yml`, `mediabox.py`, `architecture.md`, `README.md`)
+- [x] **P2-1: Reconcile download directory naming (`complete` vs `completed`) and add opt-in unified `/data` layout** (`docker-compose.yml`, `docker-compose.unified-media.yml`, `mediabox.py`, `architecture.md`, `README.md`)
   - Align `mediabox.py` and `docker-compose.yml` non-destructively on existing deployments (preserving live paths while eliminating `root:root` auto-created `complete/` mismatches).
   - Add an opt-in unified media root overlay (e.g. `${MEDIAROOT}:/data`) so Deluge/SABnzbd/`*arr` on the same filesystem can use zero-copy hardlinks and instant atomic moves.
 - [ ] **P2-2: Enable VAAPI hardware transcoding for Plex** (`docker-compose.vaapi.yml`, `architecture.md`)

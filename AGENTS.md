@@ -108,7 +108,11 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   gitignored (`mediabox.py` copies the template when `config.yml` is missing, and post-launch
   backfills blank tokens in an existing non-world-readable `config.yml` and empty `homepage/.env`
   keys from local service configs without overwriting existing values); `*arr` services
-  and `jackett` mount `${DLDIR}/complete` while `mediabox.py` creates `completed` and `incomplete`.
+  and `jackett` mount `${DLDIR}/complete` (`lazylibrarian` mounts `${DLDIR}/complete/books`),
+  matching `mediabox.py`'s `complete`, `complete/books`, and `incomplete` directories (existing
+  `${DLDIR}/completed` folders are left intact on upgrades), while optional `MEDIAROOT` activates
+  `docker-compose.unified-media.yml` via `COMPOSE_FILE` to mount `${MEDIAROOT}:/data` across
+  downloaders, `*arr`, and `plex` for hardlinks and atomic moves.
 
 ### Workflow
 
@@ -188,7 +192,7 @@ Validation commands safe to run in a checkout without starting the stack:
 - YAML syntax:
   ```bash
   python3 -c 'import glob, yaml
-  for p in ["docker-compose.yml", "docker-compose.vaapi.yml", "docker-compose.immich-external.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml"), "plex-meta-manager/config.yml.template"]:
+  for p in ["docker-compose.yml", "docker-compose.vaapi.yml", "docker-compose.immich-external.yml", "docker-compose.unified-media.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml"), "plex-meta-manager/config.yml.template"]:
       yaml.safe_load(open(p))'
   ```
 - Compose config validation (use a temporary env file outside the repo and remove any temporary
@@ -196,5 +200,5 @@ Validation commands safe to run in a checkout without starting the stack:
   afterwards if absent):
   ```bash
   docker compose --env-file /tmp/mediabox.env config -q
-  docker compose -f docker-compose.yml -f docker-compose.vaapi.yml -f docker-compose.immich-external.yml --env-file /tmp/mediabox.env config -q
+  docker compose -f docker-compose.yml -f docker-compose.vaapi.yml -f docker-compose.immich-external.yml -f docker-compose.unified-media.yml --env-file /tmp/mediabox.env config -q
   ```

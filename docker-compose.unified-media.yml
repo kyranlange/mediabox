@@ -1,0 +1,40 @@
+## Optional Docker Compose overlay for a unified /data media root (hardlinks & atomic moves).
+## Activated automatically via COMPOSE_FILE in .env by mediabox.py when MEDIAROOT is configured.
+##
+## Mounts ${MEDIAROOT}:/data across downloaders, *arr apps, and Plex so downloads under
+## /data/torrents or /data/usenet and libraries under /data/media/{movies,tv,music,books}
+## share a single filesystem mountpoint without colliding with base docker-compose.yml's
+## legacy /data/complete or /data/{movies,tvshows,music} bind mounts.
+
+services:
+    deluge:
+        volumes:
+            - '${MEDIAROOT}:/data'
+
+    jackett:
+        volumes:
+            - '${MEDIAROOT}:/data'
+
+    lazylibrarian:
+        volumes:
+            - '${MEDIAROOT}:/data'
+
+    lidarr:
+        volumes:
+            - '${MEDIAROOT}:/data'
+
+    plex:
+        volumes:
+            - '${MEDIAROOT}:/data'
+
+    radarr:
+        volumes:
+            - '${MEDIAROOT}:/data'
+
+    sabnzbd:
+        volumes:
+            - '${MEDIAROOT}:/data'
+
+    sonarr:
+        volumes:
+            - '${MEDIAROOT}:/data'

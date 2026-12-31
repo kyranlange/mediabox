@@ -54,9 +54,21 @@ class TestMediaboxHelpers(unittest.TestCase):
             new_immich = str(base / "immich-data")
             # Press Enter for all existing dirs except MOVIEDIR; enter a typo under an
             # unwritable root parent for PHOTODIR first, then accept re-entry with a valid path,
-            # and press Enter to skip optional IMMICH_EXTERNAL_PHOTODIR.
+            # and press Enter to skip optional IMMICH_EXTERNAL_PHOTODIR and MEDIAROOT.
             inputs = iter(
-                ["", "", "", new_movies, "", "", "", "/nonexistent-src-typo/Immich", new_immich, ""]
+                [
+                    "",
+                    "",
+                    "",
+                    new_movies,
+                    "",
+                    "",
+                    "",
+                    "/nonexistent-src-typo/Immich",
+                    new_immich,
+                    "",
+                    "",
+                ]
             )
             prompts: list[str] = []
             err = io.StringIO()
@@ -85,6 +97,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                     "PODCASTDIR": str(base / "podcasts"),
                     "PHOTODIR": new_immich,
                     "IMMICH_EXTERNAL_PHOTODIR": "",
+                    "MEDIAROOT": "",
                 },
             )
             self.assertIn(f"[{base / 'dl'}]", prompts[0])
@@ -152,8 +165,8 @@ class TestMediaboxHelpers(unittest.TestCase):
                 "PODCASTDIR": str(movies),
                 "PHOTODIR": "",
             }
-            # Keep first 7 dirs via Enter; type '?' at PHOTODIR to open browser; skip external dir.
-            inputs = iter(["", "", "", "", "", "", "", "?", ""])
+            # Keep first 7 dirs via Enter; type '?' at PHOTODIR to open browser; skip optional dirs.
+            inputs = iter(["", "", "", "", "", "", "", "?", "", ""])
             with (
                 mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
                 mock.patch("mediabox.sys_lib.browse_directory", return_value=immich_data) as browse,
@@ -1082,10 +1095,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Inputs: PIA username, Plex claim token, 9 empty media dirs (incl. external photo dir),
-        # Deluge user, Enter to launch
+        # Inputs: PIA username, Plex claim token, 10 empty media dirs (incl. external photo &
+        # unified media root), Deluge user, Enter to launch
         inputs = iter(
-            ["p1234567", "claim-abc123", "", "", "", "", "", "", "", "", "", "mediabox", ""]
+            ["p1234567", "claim-abc123", "", "", "", "", "", "", "", "", "", "", "mediabox", ""]
         )
         passwords = iter(["piapass", "delugepass"])
 
@@ -2208,6 +2221,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                     str(link_dir),
                     str(base / "missing"),
                     str(ext_dir),
+                    "",
                 ]
             )
             err = io.StringIO()
@@ -2223,7 +2237,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
 
             # Typing 'none' clears a previously configured IMMICH_EXTERNAL_PHOTODIR.
             existing["IMMICH_EXTERNAL_PHOTODIR"] = str(ext_dir)
-            clear_inputs = iter(["", "", "", "", "", "", "", "", "none"])
+            clear_inputs = iter(["", "", "", "", "", "", "", "", "none", ""])
             with (
                 mock.patch("builtins.input", side_effect=lambda _p="": next(clear_inputs)),
                 mock.patch("sys.stdout", io.StringIO()),
@@ -2289,7 +2303,9 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
 
             # Change dirs -> keep first 8 via Enter, set ext_dir for 9th; Enter to launch;
             # post-launch: enter Immich admin email to register newly added external library.
-            inputs = iter(["", "", "", "", "", "", "", "", str(ext_dir), "", "admin@example.com"])
+            inputs = iter(
+                ["", "", "", "", "", "", "", "", str(ext_dir), "", "", "admin@example.com"]
+            )
 
             def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
                 if args[:3] == ["docker", "ps", "-a"]:
@@ -2405,6 +2421,111 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertNotIn(["docker", "compose", "stop"], docker_calls)
             self.assertIn("overlaps", err.getvalue().lower())
+
+    def test_upgrade_validates_mediaroot_enables_overlay_and_notices_legacy_completed(self):
+        with tempfile.TemporaryDirectory() as media_tmp:
+            base = Path(media_tmp).resolve()
+            dl_dir = base / "dl"
+            (dl_dir / "completed").mkdir(parents=True)
+            photo_dir = base / "immich-managed"
+            photo_dir.mkdir()
+            valid_media_root = base / "unified"
+            env_path = self._seed_existing_env()
+
+            # Invalid MEDIAROOT overlapping PHOTODIR aborts before stopping containers.
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8").replace(
+                    "PHOTODIR=/tmp/photos\n",
+                    f"PHOTODIR={photo_dir}\nMEDIAROOT={photo_dir}\n",
+                ),
+                encoding="utf-8",
+            )
+            docker_calls: list[list[str]] = []
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                docker_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with (
+                mock.patch.object(mediabox, "REPO_ROOT", self.root),
+                mock.patch("mediabox.os.geteuid", return_value=1000),
+                mock.patch(
+                    "mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())
+                ),
+                mock.patch("mediabox.sys_lib.get_group_gid", return_value=None),
+                mock.patch(
+                    "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                    return_value=("192.168.1.50", "192.168.1.0/24"),
+                ),
+                mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                mock.patch(
+                    "mediabox.sys_lib.prompt_yes_no",
+                    side_effect=[True, False, False, False, False],
+                ),
+                mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+                mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                mock.patch("mediabox._configure_post_launch", return_value=0),
+                mock.patch("builtins.input", return_value=""),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                rc = mediabox.main()
+
+            self.assertEqual(rc, 1)
+            self.assertNotIn(["docker", "compose", "stop"], docker_calls)
+            self.assertIn("mediaroot", err.getvalue().lower())
+
+            # Valid MEDIAROOT writes unified overlay into COMPOSE_FILE and prints a non-destructive
+            # notice when DLDIR/completed exists.
+            env_path.write_text(
+                self._seed_existing_env()
+                .read_text(encoding="utf-8")
+                .replace("DLDIR=/tmp/dl\n", f"DLDIR={dl_dir}\n")
+                .replace(
+                    "PHOTODIR=/tmp/photos\n",
+                    f"PHOTODIR={photo_dir}\nMEDIAROOT={valid_media_root}\n",
+                ),
+                encoding="utf-8",
+            )
+            out = io.StringIO()
+            with (
+                mock.patch.object(mediabox, "REPO_ROOT", self.root),
+                mock.patch("mediabox.os.geteuid", return_value=1000),
+                mock.patch(
+                    "mediabox.sys_lib.get_user_ids", return_value=(os.getuid(), os.getgid())
+                ),
+                mock.patch("mediabox.sys_lib.get_group_gid", return_value=None),
+                mock.patch(
+                    "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                    return_value=("192.168.1.50", "192.168.1.0/24"),
+                ),
+                mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                mock.patch(
+                    "mediabox.sys_lib.prompt_yes_no",
+                    side_effect=[True, False, False, False, False],
+                ),
+                mock.patch("mediabox.vpn_lib.configure_pia_wireguard"),
+                mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                mock.patch("mediabox._configure_post_launch", return_value=0),
+                mock.patch("builtins.input", return_value=""),
+                mock.patch("sys.stdout", out),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                rc2 = mediabox.main()
+
+            self.assertEqual(rc2, 0)
+            self.assertEqual(
+                mediabox.env_lib.read_env_var(env_path, "MEDIAROOT"),
+                str(valid_media_root),
+            )
+            self.assertEqual(
+                mediabox.env_lib.read_env_var(env_path, "COMPOSE_FILE"),
+                "docker-compose.yml:docker-compose.unified-media.yml",
+            )
+            self.assertTrue((dl_dir / "completed").is_dir())
+            self.assertTrue((dl_dir / "complete" / "books").is_dir())
+            self.assertIn("completed", out.getvalue())
 
     def test_configure_post_launch_reuses_creds_for_external_library_and_skips_unchanged_prompt(
         self,
@@ -2749,7 +2870,9 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 self.root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-set-key"}
             )
 
-            inputs = iter(["", "", "", "", "", "", "", "", str(ext_dir), "", "admin@example.com"])
+            inputs = iter(
+                ["", "", "", "", "", "", "", "", str(ext_dir), "", "", "admin@example.com"]
+            )
 
             def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
                 if args[:3] == ["docker", "ps", "-a"]:
@@ -3878,6 +4001,272 @@ class TestPhase1SecurityHardening(unittest.TestCase):
             self.assertIn("ghcr.io/gitleaks/gitleaks", ci_text)
             self.assertIn("@check\n    @function\n    async def secret_scan", ci_text)
             self.assertIn("secret_scan_source", ci_text)
+
+
+class TestPhase2StorageAndHardlinks(unittest.TestCase):
+    def test_resolve_media_directories_creates_complete_and_preserves_existing_completed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            dl_dir = base / "downloads"
+            legacy_completed = dl_dir / "completed"
+            legacy_completed.mkdir(parents=True)
+            legacy_file = legacy_completed / "existing.mkv"
+            legacy_file.write_text("keep", encoding="utf-8")
+            media_root = base / "data"
+
+            resolved = mediabox._resolve_media_directories(
+                {
+                    "DLDIR": str(dl_dir),
+                    "TVDIR": str(base / "tv"),
+                    "MISCDIR": str(base / "misc"),
+                    "MOVIEDIR": str(base / "movies"),
+                    "MUSICDIR": str(base / "music"),
+                    "BOOKDIR": str(base / "books"),
+                    "PODCASTDIR": str(base / "podcasts"),
+                    "PHOTODIR": str(base / "photos"),
+                    "IMMICH_EXTERNAL_PHOTODIR": "",
+                    "MEDIAROOT": str(media_root),
+                }
+            )
+            self.assertTrue((Path(resolved["DLDIR"]) / "complete").is_dir())
+            self.assertTrue((Path(resolved["DLDIR"]) / "complete" / "books").is_dir())
+            self.assertTrue((Path(resolved["DLDIR"]) / "incomplete").is_dir())
+            # Pre-existing completed/ and its files must be preserved untouched.
+            self.assertTrue(legacy_file.is_file())
+
+            # Fresh DLDIR must not create a legacy completed/ directory.
+            fresh_dl = base / "fresh-dl"
+            mediabox._resolve_media_directories(
+                {
+                    "DLDIR": str(fresh_dl),
+                    "TVDIR": str(base / "tv"),
+                    "MISCDIR": str(base / "misc"),
+                    "MOVIEDIR": str(base / "movies"),
+                    "MUSICDIR": str(base / "music"),
+                    "BOOKDIR": str(base / "books"),
+                    "PODCASTDIR": str(base / "podcasts"),
+                    "PHOTODIR": str(base / "photos"),
+                    "IMMICH_EXTERNAL_PHOTODIR": "",
+                    "MEDIAROOT": "",
+                }
+            )
+            self.assertTrue((fresh_dl / "complete").is_dir())
+            self.assertTrue((fresh_dl / "complete" / "books").is_dir())
+            self.assertTrue((fresh_dl / "incomplete").is_dir())
+            self.assertFalse((fresh_dl / "completed").exists())
+
+            # Unified MEDIAROOT creates TRaSH Guides subfolders.
+            for sub in (
+                "torrents",
+                "usenet/complete",
+                "usenet/incomplete",
+                "media/movies",
+                "media/tv",
+                "media/music",
+                "media/books",
+            ):
+                with self.subTest(subdir=sub):
+                    self.assertTrue((media_root / sub).is_dir())
+
+    def _service_block(self, compose_text: str, service_name: str) -> str:
+        marker = f"\n    {service_name}:\n"
+        self.assertIn(marker, compose_text, f"Service '{service_name}' missing from compose file")
+        after = compose_text.split(marker, 1)[1]
+        lines: list[str] = []
+        for line in after.splitlines():
+            if line and not line.startswith("        ") and not line.startswith("    #"):
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+    def test_docker_compose_unified_media_overlay_mounts_mediaroot_at_data(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        overlay_path = repo_root / "docker-compose.unified-media.yml"
+        self.assertTrue(overlay_path.is_file(), "docker-compose.unified-media.yml missing")
+        overlay_text = overlay_path.read_text(encoding="utf-8")
+
+        for service in (
+            "deluge",
+            "jackett",
+            "lazylibrarian",
+            "lidarr",
+            "plex",
+            "radarr",
+            "sabnzbd",
+            "sonarr",
+        ):
+            with self.subTest(service=service):
+                block = self._service_block(overlay_text, service)
+                self.assertIn("${MEDIAROOT}:/data", block)
+
+        for excluded in ("immich-server", "syncthing", "audiobookshelf"):
+            self.assertNotIn(f"\n    {excluded}:\n", overlay_text)
+
+    def test_resolve_compose_file_manages_unified_media_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_dri = root / "no-dri"
+            render_dri = root / "dri-render"
+            render_dri.mkdir()
+            (render_dri / "renderD128").write_text("", encoding="utf-8")
+            override_missing = root / "no-override.yml"
+            override_present = root / "docker-compose.override.yml"
+            override_present.write_text("services: {}\n", encoding="utf-8")
+
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    None,
+                    None,
+                    media_root="/mnt/data",
+                    dri_path=missing_dri,
+                    override_path=override_missing,
+                ),
+                "docker-compose.yml:docker-compose.unified-media.yml",
+            )
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    external_photo_dir="/mnt/photos",
+                    media_root="/mnt/data",
+                    dri_path=render_dri,
+                    override_path=override_present,
+                ),
+                "docker-compose.yml:docker-compose.vaapi.yml:"
+                "docker-compose.immich-external.yml:"
+                "docker-compose.unified-media.yml:docker-compose.override.yml",
+            )
+            self.assertIsNone(
+                mediabox._resolve_compose_file(
+                    None,
+                    None,
+                    existing_compose_file="docker-compose.yml:docker-compose.unified-media.yml",
+                    media_root="",
+                    dri_path=missing_dri,
+                    override_path=override_missing,
+                )
+            )
+            self.assertEqual(
+                mediabox._resolve_compose_file(
+                    109,
+                    44,
+                    existing_compose_file=(
+                        "docker-compose.yml:docker-compose.vaapi.yml:"
+                        "docker-compose.unified-media.yml:docker-compose.override.yml"
+                    ),
+                    media_root="",
+                    dri_path=render_dri,
+                    override_path=override_present,
+                ),
+                "docker-compose.yml:docker-compose.vaapi.yml:docker-compose.override.yml",
+            )
+
+    def test_warn_container_permissions_checks_download_complete_and_mediaroot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            dl_dir = root / "dl"
+            (dl_dir / "complete" / "books").mkdir(parents=True)
+            (dl_dir / "incomplete").mkdir(parents=True)
+            media_root = root / "media-root"
+            media_root.mkdir()
+            books_dir = root / "books"
+            (books_dir / "Audio Books").mkdir(parents=True)
+            photo_dir = root / "photos"
+            photo_dir.mkdir()
+            err = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch("mediabox.migrate.check_dir_writable_by_ids", return_value=False),
+                    mock.patch("sys.stderr", err),
+                ):
+                    mediabox._warn_container_permissions(
+                        112,
+                        113,
+                        str(books_dir),
+                        str(photo_dir),
+                        dl_dir=str(dl_dir),
+                        media_root=str(media_root),
+                    )
+            finally:
+                os.chdir(orig)
+            output = err.getvalue()
+            self.assertIn(str(dl_dir / "complete"), output)
+            self.assertIn(str(dl_dir / "complete" / "books"), output)
+            self.assertIn(str(media_root), output)
+
+    def test_prompt_media_directories_handles_mediaroot_validation_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            photo_dir = base / "immich-data"
+            photo_dir.mkdir()
+            media_root = base / "unified-data"
+            link_dir = base / "link-data"
+            link_dir.symlink_to(photo_dir)
+            existing = {
+                "DLDIR": str(base / "dl"),
+                "TVDIR": str(base / "tv"),
+                "MISCDIR": str(base / "misc"),
+                "MOVIEDIR": str(base / "movies"),
+                "MUSICDIR": str(base / "music"),
+                "BOOKDIR": str(base / "books"),
+                "PODCASTDIR": str(base / "podcasts"),
+                "PHOTODIR": str(photo_dir),
+                "IMMICH_EXTERNAL_PHOTODIR": "",
+                "MEDIAROOT": "",
+            }
+            # Keep first 9 dirs; reject overlap with PHOTODIR, symlink, and '/', then accept media_root.
+            inputs = iter(
+                [
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    str(photo_dir),
+                    str(link_dir),
+                    "/",
+                    str(media_root),
+                ]
+            )
+            err = io.StringIO()
+            with (
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                result = mediabox._prompt_media_directories(existing=existing)
+            self.assertEqual(result["MEDIAROOT"], str(media_root))
+            self.assertIn("overlaps", err.getvalue().lower())
+
+            # Typing 'none' clears a previously configured MEDIAROOT.
+            existing["MEDIAROOT"] = str(media_root)
+            clear_inputs = iter(["", "", "", "", "", "", "", "", "", "none"])
+            with (
+                mock.patch("builtins.input", side_effect=lambda _p="": next(clear_inputs)),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                cleared = mediabox._prompt_media_directories(existing=existing)
+            self.assertEqual(cleared["MEDIAROOT"], "")
+
+    def test_ci_and_agents_validate_unified_media_overlay(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        setup_section = agents_text.split("## Setup", 1)[1]
+        self.assertIn('"docker-compose.unified-media.yml"', setup_section)
+        self.assertIn("-f docker-compose.unified-media.yml", setup_section)
+
+        ci_path = repo_root / ".dagger" / "modules" / "ci" / "src" / "ci" / "__init__.py"
+        if ci_path.is_file():
+            ci_text = ci_path.read_text(encoding="utf-8")
+            self.assertIn("docker-compose.unified-media.yml", ci_text)
+            self.assertIn("MEDIAROOT=", ci_text)
 
 
 if __name__ == "__main__":

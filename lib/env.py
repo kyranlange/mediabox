@@ -29,6 +29,7 @@ MANAGED_ENV_KEYS: tuple[str, ...] = (
     "PODCASTDIR",
     "PHOTODIR",
     "IMMICH_EXTERNAL_PHOTODIR",
+    "MEDIAROOT",
     "PIAUNAME",
     "PIAPASS",
     "CIDR_ADDRESS",
