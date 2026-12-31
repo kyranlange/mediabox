@@ -461,9 +461,11 @@ def _find_unwritable_paths(paths: tuple[Path, ...]) -> list[Path]:
 
 
 def _prepare_immich_permissions(puid: int, pgid: int, photo_dir: str) -> None:
-    """Apply group-writable mediabox permissions on user-mapped Immich/Syncthing mounts."""
+    """Apply group-writable mediabox permissions on user-mapped non-root container mounts."""
     st_config = Path("syncthing/config")
     for path in (
+        Path("audiobookshelf"),
+        Path("audiobookshelf/metadata"),
         Path(photo_dir),
         Path(photo_dir, "library"),
         Path("immich/cache"),
@@ -1326,27 +1328,42 @@ def _warn_container_permissions(
     photo_dir: str,
     *,
     external_photo_dir: str = "",
+    podcast_dir: str = "",
 ) -> None:
     """Warn if directories mounted by non-root user-mapped containers lack mediabox write access."""
-    targets: list[tuple[Path, str, bool]] = [
-        (Path("metube"), "metube", False),
-        (Path("plex-meta-manager"), "kometa", False),
-        (Path(book_dir, "Audio Books"), "audiobookshelf", False),
-        (Path(photo_dir), "immich-server", False),
-        (Path(photo_dir, "library"), "immich-server", False),
-        (Path("immich/cache"), "immich-server", False),
-        (Path("immich/model-cache"), "immich-machine-learning", False),
-        (Path("syncthing"), "syncthing", False),
-        (Path("syncthing/config"), "syncthing", False),
+    targets: list[tuple[Path, str, bool, bool]] = [
+        # Walk audiobookshelf/ to catch legacy root-owned DB/config files from earlier releases.
+        (Path("audiobookshelf"), "audiobookshelf", False, True),
+        (Path("metube"), "metube", False, False),
+        (Path("plex-meta-manager"), "kometa", False, False),
+        (Path(book_dir, "Audio Books"), "audiobookshelf", False, False),
+        (Path(photo_dir), "immich-server", False, False),
+        (Path(photo_dir, "library"), "immich-server", False, False),
+        (Path("immich/cache"), "immich-server", False, False),
+        (Path("immich/model-cache"), "immich-machine-learning", False, False),
+        (Path("syncthing"), "syncthing", False, False),
+        (Path("syncthing/config"), "syncthing", False, False),
     ]
+    if podcast_dir.strip():
+        targets.append((Path(podcast_dir), "audiobookshelf", False, False))
     if external_photo_dir.strip():
         targets.append(
-            (Path(external_photo_dir), "immich-server / syncthing (external photo library)", True)
+            (
+                Path(external_photo_dir),
+                "immich-server / syncthing (external photo library)",
+                True,
+                False,
+            )
         )
-    for path, service, suggest_group_write in targets:
+    for path, service, suggest_group_write, check_tree in targets:
         try:
             is_dir = path.is_dir()
-            writable = migrate.check_dir_writable_by_ids(path, puid, pgid) if is_dir else True
+            if not is_dir:
+                writable = True
+            elif check_tree:
+                writable = migrate.check_tree_writable_by_ids(path, puid, pgid)
+            else:
+                writable = migrate.check_dir_writable_by_ids(path, puid, pgid)
         except OSError as exc:
             print(
                 f"Warning: could not check permissions on '{path}' for '{service}' ({exc}).",
@@ -2177,6 +2194,7 @@ def main(argv: list[str] | None = None) -> int:
             dirs["BOOKDIR"],
             dirs["PHOTODIR"],
             external_photo_dir=external_photo_dir,
+            podcast_dir=dirs["PODCASTDIR"],
         )
         if homepage_lib.set_homepage_plex_url(Path("homepage"), plex_url, locip):
             print(f"Set homepage/.env HOMEPAGE_VAR_PLEX_URL to {plex_url}.")

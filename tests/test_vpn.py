@@ -594,7 +594,7 @@ class TestConfigurePiaWireguard(unittest.TestCase):
                     }
                 ]
             }
-            valid_key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+            valid_key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # gitleaks:allow
             bad_results: list[dict[str, object]] = [
                 {"status": "OK", "server_key": valid_key, "server_port": 1337},
                 {
@@ -685,7 +685,7 @@ class TestConfigurePiaWireguard(unittest.TestCase):
             ok_result = {
                 "status": "OK",
                 "peer_ip": "10.6.112.145",
-                "server_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                "server_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",  # gitleaks:allow
                 "server_port": 1337,
             }
 
@@ -763,7 +763,7 @@ class TestConfigurePiaWireguard(unittest.TestCase):
             api_result = {
                 "status": "OK",
                 "peer_ip": "10.6.112.145",
-                "server_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                "server_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",  # gitleaks:allow
                 "server_port": 1337,
             }
 

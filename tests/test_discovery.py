@@ -76,7 +76,7 @@ class TestKeyParsers(unittest.TestCase):
     def test_parse_plex_token(self):
         prefs = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
-            '<Preferences MachineIdentifier="abc" PlexOnlineToken="PlexTok_123-XYZ" />\n'
+            '<Preferences MachineIdentifier="abc" PlexOnlineToken="PlexTok_123-XYZ" />\n'  # gitleaks:allow
         )
         self.assertEqual(discovery.parse_plex_token(prefs), "PlexTok_123-XYZ")
         self.assertIsNone(discovery.parse_plex_token('<Preferences MachineIdentifier="abc" />'))

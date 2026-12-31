@@ -39,8 +39,9 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   - Run setup scripts as a non-root user (`mediabox.py` and `change_vpn.py` exit when
     `os.geteuid() == 0`) and run containers as the `mediabox` system account (`PUID`/`PGID` or
     `user: "${PUID}:${PGID}"`).
-  - Prefer `dockerproxy` (`locip:2375`, read-only) over mounting `/var/run/docker.sock`. Justify
-    any direct Docker socket mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
+  - Prefer `dockerproxy` (`dockerproxy:2375` on the internal `dockerproxy` network, read-only, with
+    no published host port) over mounting `/var/run/docker.sock`. Justify any direct Docker socket
+    mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
     `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
     `gluetun/auth/config.toml`, PIA/Deluge credentials, Homepage widget keys, Kometa tokens).
@@ -86,7 +87,9 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   optional `docker-compose.immich-external.yml` when `IMMICH_EXTERNAL_PHOTODIR` is set (mounting
   `${IMMICH_EXTERNAL_PHOTODIR}:/external-photos:rw` in `immich-server` and
   `${IMMICH_EXTERNAL_PHOTODIR}:/data/photos:rw` in `syncthing`, preserving custom `COMPOSE_FILE`
-  entries and keeping `docker-compose.override.yml` last); `syncthing` also mounts
+  entries and keeping `docker-compose.override.yml` last); `syncthing` is also excluded from WUD
+  auto-recreate (`wud.trigger.exclude=dockercompose.local`) so WUD does not drop the external
+  library overlay mount, and mounts
   `${PHOTODIR}/library:/data/immich-library:ro` so it can mirror Immich's managed library Send-Only; VAAPI mounts `/dev/dri` with
   `RENDERGRP`/`VIDEOGRP` and sets `IMMICH_CONFIG_FFMPEG_ACCEL`/`IMMICH_CONFIG_FFMPEG_ACCEL_DECODE`;
   fresh `POST /api/auth/admin-sign-up` auto-assigns `storageLabel: "admin"`, so fresh setup passes

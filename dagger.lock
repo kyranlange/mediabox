@@ -17,6 +17,7 @@
 ["","oci-sha",["docker.io/library/golang:1.25-alpine"],"sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59"]
 ["","oci-sha",["docker.io/library/python:3.12-slim"],"sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"]
 ["","oci-sha",["docker.io/library/python:3.14-slim"],"sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76"]
+["","oci-sha",["docker.io/zricethezav/gitleaks:latest"],"sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"]
 ["","oci-sha",["ghcr.io/astral-sh/uv:python3.14-alpine"],"sha256:1c27a79f3dc2ff69be3df0ebc56ece6a417f6ff4b8af0235af081761a7015cd6"]
 ["","vanity-url",["https://dagger.io/python/mypy"],"https://github.com/dagger/python/mypy"]
 ["","vanity-url",["https://dagger.io/python/pytest"],"https://github.com/dagger/python/pytest"]

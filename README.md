@@ -182,7 +182,7 @@ See [architecture.md](architecture.md#immich) for storage template overrides, ha
 
 ### Syncthing & Multi-Device Photo Sync
 
-Syncthing is available at `http://<IP_ADDRESS>:8384` (LAN-only). `mediabox.py` automatically creates the NAS sync folders (`Immich Library` and, when `IMMICH_EXTERNAL_PHOTODIR` is set, `Photos`), populates the Homepage API key, and prompts for a Web UI login. See [architecture.md](architecture.md#syncthing) for mount, versioning, and permission details.
+Syncthing is available at `http://<IP_ADDRESS>:8384` (LAN-only). `mediabox.py` automatically creates the NAS sync folders (`Immich Library` and, when `IMMICH_EXTERNAL_PHOTODIR` is set, `Photos`), populates the Homepage API key, and prompts for a Web UI login. Because `syncthing` uses `docker-compose.immich-external.yml` when `IMMICH_EXTERNAL_PHOTODIR` is set, WUD watches `syncthing` for updates but skips auto-recreating it; update manually with `docker compose pull syncthing && docker compose up -d syncthing`. See [architecture.md](architecture.md#syncthing) for mount, versioning, and permission details.
 
 #### Phone (Immich app)
 
@@ -287,12 +287,14 @@ Notes for upgrades:
 
 - **Homepage configs**: `mediabox.py` 3-way merges `prep/*.yaml` updates into `homepage/*.yaml` against saved baselines in `homepage/.base/`. On a first upgrade without a baseline, `mediabox.py` leaves live `homepage/*.yaml` files untouched, writes `homepage/<file>.new` for review (`diff -u homepage/<file> homepage/<file>.new`), and seeds `homepage/.base/<file>` so future updates merge automatically. Merge conflicts likewise leave live files and `.base/` untouched and write `.new`.
 - **Upgrading from older checkouts**:
+  - `audiobookshelf` now runs as the non-root `mediabox` user (`PUID:PGID`); if upgrading from an older checkout where `audiobookshelf` ran as `root`, fix ownership on existing data before starting it (`sudo chown -R <PUID>:<PGID> audiobookshelf`, reported automatically by `mediabox.py`).
+  - `dockerproxy` is now isolated on an internal Docker network (no LAN port `2375`); `mediabox.py` merges `host: dockerproxy` into `homepage/docker.yaml` automatically (or writes `homepage/docker.yaml.new` if customised).
   - If `plex-meta-manager/config.yml` was tracked in Git on your checkout, back it up before `git pull` and restore it as an untracked file afterwards.
   - When upgrading from legacy `delugevpn`/`sabnzbdvpn` images, `mediabox.py` stops and removes retired containers while keeping `./delugevpn/config` and `./sabnzbdvpn/config` in place; remove any obsolete OpenVPN files `mediabox.py` reports once Gluetun is confirmed working.
 
 ## Development & CI
 
-Repository checks (Python unit tests + `lib/` coverage, Ruff lint/format, Mypy type checking, ShellCheck on the shell shims, YAML syntax, and `docker compose config -q`) run via [Dagger](https://dagger.io/) v1.0.0 both locally and in GitHub Actions (`.github/workflows/ci.yml`):
+Repository checks (Python unit tests + `lib/` coverage, Ruff lint/format + security rules, Mypy type checking, ShellCheck on the shell shims, Gitleaks secret scanning, YAML syntax, and `docker compose config -q`) run via [Dagger](https://dagger.io/) v1.0.0 both locally and in GitHub Actions (`.github/workflows/ci.yml`):
 
 ```bash
 dagger check

@@ -6,6 +6,7 @@ from dagger_clients.core import Container, Directory, Workspace, core
 PYTHON_IMAGE = "python:3.12-slim"
 SHELLCHECK_IMAGE = "docker.io/koalaman/shellcheck-alpine:stable"
 DOCKER_CLI_IMAGE = "docker:28-cli"
+GITLEAKS_IMAGE = "docker.io/zricethezav/gitleaks:latest"
 
 _SHIM_SCRIPTS = ["mediabox.sh", "change_vpn.sh"]
 
@@ -128,6 +129,20 @@ class Ci:
             .with_directory("/src", self.source)
             .with_workdir("/src")
             .with_exec(["shellcheck", "-x", *_SHIM_SCRIPTS])
+            .sync()
+        )
+
+    @check
+    @function
+    async def secret_scan(self) -> None:
+        """Scan tracked repository files for accidentally committed credentials or tokens."""
+        await (
+            core()
+            .container()
+            .from_(GITLEAKS_IMAGE)
+            .with_directory("/src", self.source)
+            .with_workdir("/src")
+            .with_exec(["gitleaks", "dir", "/src", "--no-banner", "--redact", "--verbose"])
             .sync()
         )
 

@@ -3,7 +3,7 @@
 # https://gethomepage.dev/en/configs/docker/
 
 my-docker:
-  host: locip
+  host: dockerproxy
   port: 2375
 
 # my-docker:

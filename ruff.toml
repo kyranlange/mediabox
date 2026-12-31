@@ -3,5 +3,11 @@ line-length = 100
 exclude = [".dagger"]
 
 [lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM"]
-ignore = ["E501"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "S"]
+# S603/S607: setup scripts intentionally invoke fixed system CLIs (docker, git, ip, openssl)
+# with argv lists (never shell=True).
+ignore = ["E501", "S603", "S607"]
+
+[lint.per-file-ignores]
+# Test fixtures intentionally use assertions, chmod fixtures, dummy secret literals, and /tmp paths.
+"tests/*.py" = ["S101", "S103", "S105", "S106", "S108"]

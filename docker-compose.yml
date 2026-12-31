@@ -18,6 +18,9 @@ services:
         image: ghcr.io/advplyr/audiobookshelf:latest
         container_name: audiobookshelf
         restart: unless-stopped
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
         ports:
         - ${IP_ADDRESS}:13378:80
         volumes:
@@ -60,12 +63,17 @@ services:
         image: ghcr.io/tecnativa/docker-socket-proxy:latest
         container_name: dockerproxy
         restart: unless-stopped
-        network_mode: "bridge"
+        # Isolated on an internal bridge network with no published ports so LAN
+        # hosts cannot query container Config.Env secrets over port 2375.
+        networks:
+            - dockerproxy
+        security_opt:
+            - no-new-privileges:true
         environment:
-            - CONTAINERS=1 # Allow access to viewing containers
+            - CONTAINERS=1 # Read-only container listing/stats for Homepage and Glances
+            - INFO=1 # Read-only Docker daemon info for Glances
+            - VERSION=1 # Read-only Docker API version for Glances/Homepage
             - POST=0 # Disallow any POST operations (effectively read-only)
-        ports:
-            - '${IP_ADDRESS}:2375:2375'
         volumes:
             - /var/run/docker.sock:/var/run/docker.sock:ro # Mounted as read-only
 
@@ -77,6 +85,8 @@ services:
         container_name: flaresolverr
         restart: unless-stopped
         network_mode: "bridge"
+        security_opt:
+            - no-new-privileges:true
         environment:
             - LOG_LEVEL=${LOG_LEVEL:-info}
             - LOG_HTML=${LOG_HTML:-false}
@@ -94,7 +104,11 @@ services:
         image: nicolargo/glances:latest
         container_name: glances
         restart: unless-stopped
-        network_mode: "bridge"
+        networks:
+            - default
+            - dockerproxy
+        depends_on:
+            - dockerproxy
         pid: host
         ports:
             - '${IP_ADDRESS}:61208:61208'
@@ -103,9 +117,10 @@ services:
             - PGID=${PGID}
             - TZ=${TZ}
             - GLANCES_OPT=-w
+            # Query Docker metrics through read-only dockerproxy instead of mounting docker.sock.
+            - DOCKER_HOST=tcp://dockerproxy:2375
         volumes:
             - './glances:/config'
-            - '/var/run/docker.sock:/var/run/docker.sock:ro'
 
     # ----------------------------------------
     # GLUETUN (VPN gateway for Deluge and SABnzbd)
@@ -147,7 +162,8 @@ services:
             - VPN_PORT_FORWARDING_USERNAME=${PIAUNAME}
             - VPN_PORT_FORWARDING_PASSWORD=${PIAPASS}
             - FIREWALL_OUTBOUND_SUBNETS=${CIDR_ADDRESS}
-            - FIREWALL_INPUT_PORTS=8112,8118,58846,8080,8090,8766
+            # Container-side ports (port 80 serves speedtest-vpn published on host 8766).
+            - FIREWALL_INPUT_PORTS=8112,8118,58846,8080,8090,80
             # Control server stays loopback-only inside the shared VPN namespace,
             # with read-only route permissions enforced by ./gluetun/auth/config.toml.
             - HTTP_CONTROL_SERVER_ADDRESS=127.0.0.1:8000
@@ -173,7 +189,12 @@ services:
         image: ghcr.io/gethomepage/homepage:latest
         container_name: homepage
         restart: unless-stopped
-        network_mode: "bridge"
+        # Joins default for LAN widget requests and internal dockerproxy for container stats.
+        networks:
+            - default
+            - dockerproxy
+        depends_on:
+            - dockerproxy
         env_file:
             # Holds HOMEPAGE_VAR_* widget API keys/passwords (chmod 600, gitignored).
             - './homepage/.env'
@@ -409,6 +430,8 @@ services:
         container_name: metube
         restart: unless-stopped
         user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
         network_mode: "bridge"
         ports:
             - '${IP_ADDRESS}:8281:8081'
@@ -521,6 +544,8 @@ services:
         restart: unless-stopped
         network_mode: "bridge"
         user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
         volumes:
             - './plex-meta-manager:/config:rw'
             - '/etc/localtime:/etc/localtime:ro'
@@ -679,6 +704,12 @@ services:
         user: "${PUID}:${PGID}"
         security_opt:
             - no-new-privileges:true
+        labels:
+            # Watch for updates in WUD, but skip auto-recreate because WUD reads only
+            # docker-compose.yml and would drop docker-compose.immich-external.yml's
+            # /data/photos:rw mount.
+            - wud.watch=true
+            - wud.trigger.exclude=dockercompose.local
         environment:
             - TZ=${TZ}
             - UMASK=002
@@ -717,6 +748,11 @@ services:
             - plex
 
 networks:
+    # Internal bridge network isolates dockerproxy from LAN/internet while serving
+    # read-only container metrics to Homepage and Glances over container DNS.
+    dockerproxy:
+        driver: bridge
+        internal: true
     # Dedicated bridge network so Immich's four containers resolve each other by service name.
     immich:
         driver: bridge

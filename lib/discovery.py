@@ -125,7 +125,8 @@ def _is_valid_api_key(value: str) -> bool:
 def parse_servarr_api_key(text: str) -> str | None:
     """Extract <ApiKey> from Radarr, Sonarr, or Lidarr config.xml."""
     try:
-        root = ET.fromstring(text)
+        # Stdlib-only parser on bounded local service config XML (Python 3.12 Expat disables XXE).
+        root = ET.fromstring(text)  # noqa: S314
     except ET.ParseError:
         return None
     elem = root.find("ApiKey")
@@ -169,7 +170,8 @@ def parse_ini_section_value(text: str, section: str, key: str) -> str | None:
 def parse_plex_token(text: str) -> str | None:
     """Extract PlexOnlineToken from Plex Preferences.xml when the server is claimed."""
     try:
-        root = ET.fromstring(text)
+        # Stdlib-only parser on bounded local service config XML (Python 3.12 Expat disables XXE).
+        root = ET.fromstring(text)  # noqa: S314
     except ET.ParseError:
         return None
     value = root.attrib.get("PlexOnlineToken", "").strip()
@@ -179,7 +181,8 @@ def parse_plex_token(text: str) -> str | None:
 def parse_syncthing_api_key(text: str) -> str | None:
     """Extract <gui><apikey> from Syncthing config.xml."""
     try:
-        root = ET.fromstring(text)
+        # Stdlib-only parser on bounded local service config XML (Python 3.12 Expat disables XXE).
+        root = ET.fromstring(text)  # noqa: S314
     except ET.ParseError:
         return None
     elem = root.find("gui/apikey")
@@ -246,7 +249,8 @@ def _run_bounded_command(
     # Stream both pipes concurrently as raw bytes so oversized output is killed
     # before buffering, stderr cannot deadlock stdout, and invalid UTF-8 never raises here.
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert proc.stdout is not None and proc.stderr is not None
+    if proc.stdout is None or proc.stderr is None:
+        raise RuntimeError("subprocess pipes unavailable")
 
     stdout_buf = bytearray()
     stderr_buf = bytearray()

@@ -271,6 +271,50 @@ class TestContainerDirPermissions(unittest.TestCase):
             self.assertTrue(migrate.check_dir_writable_by_ids(d, st.st_uid + 1, st.st_gid))
             self.assertFalse(migrate.check_dir_writable_by_ids(d, st.st_uid + 1, st.st_gid + 1))
 
+    def test_check_tree_writable_by_ids_detects_nested_unwritable_files_and_skips_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            abs_dir = root / "audiobookshelf"
+            meta_dir = abs_dir / "metadata"
+            meta_dir.mkdir(parents=True)
+            db_file = abs_dir / "absdatabase.sqlite"
+            db_file.write_text("sqlite", encoding="utf-8")
+
+            st = abs_dir.stat()
+            os.chmod(abs_dir, 0o775)
+            os.chmod(meta_dir, 0o775)
+            os.chmod(db_file, 0o664)
+
+            # Matching group with group-writable dirs and files passes for container uid.
+            self.assertTrue(migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid))
+
+            # Unwritable nested file (e.g. legacy root-owned 0644 SQLite DB) fails even when
+            # the top-level directory is writable.
+            os.chmod(db_file, 0o644)
+            self.assertFalse(migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid))
+
+            # Restoring file mode passes again; unwritable nested subdir fails.
+            os.chmod(db_file, 0o664)
+            os.chmod(meta_dir, 0o755)
+            self.assertFalse(migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid))
+
+            # Unreadable nested subdir (e.g. 0700 owned by another uid) fails cleanly without
+            # raising PermissionError.
+            os.chmod(meta_dir, 0o000)
+            try:
+                self.assertFalse(
+                    migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid)
+                )
+            finally:
+                os.chmod(meta_dir, 0o775)
+
+            # Symlinks inside the tree are ignored rather than followed.
+            outside = root / "outside-ro"
+            outside.write_text("ro", encoding="utf-8")
+            os.chmod(outside, 0o444)
+            (abs_dir / "link-to-outside").symlink_to(outside)
+            self.assertTrue(migrate.check_tree_writable_by_ids(abs_dir, st.st_uid + 1, st.st_gid))
+
 
 class TestEnsureKometaConfig(unittest.TestCase):
     def test_copies_template_with_locip_and_optional_tokens_only_when_missing(self):

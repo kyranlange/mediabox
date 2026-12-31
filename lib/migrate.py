@@ -220,6 +220,59 @@ def check_dir_writable_by_ids(path: Path, uid: int, gid: int) -> bool:
     return (mode & 0o007) == 0o007
 
 
+def _has_mode_bits_for_ids(st: os.stat_result, uid: int, gid: int, required: int) -> bool:
+    """Return True when uid/gid holds the required POSIX permission bits (e.g. 0o6 or 0o7)."""
+    mode = stat.S_IMODE(st.st_mode)
+    if st.st_uid == uid and ((mode >> 6) & required) == required:
+        return True
+    if st.st_gid == gid and ((mode >> 3) & required) == required:
+        return True
+    return (mode & required) == required
+
+
+def check_tree_writable_by_ids(
+    path: Path,
+    uid: int,
+    gid: int,
+    *,
+    max_entries: int = 1000,
+) -> bool:
+    """Return True if path and its nested dirs/files are writable by uid:gid.
+
+    Catches legacy root-owned files (such as AudioBookShelf's absdatabase.sqlite)
+    inside an otherwise writable host directory. Never follows symlinks and
+    bounds traversal to max_entries so large trees cannot stall setup.
+    """
+    if not check_dir_writable_by_ids(path, uid, gid):
+        return False
+
+    stack: list[Path] = [path]
+    inspected = 0
+    while stack and inspected < max_entries:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if inspected >= max_entries:
+                        break
+                    inspected += 1
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        return False
+                    if stat.S_ISLNK(st.st_mode):
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        if not _has_mode_bits_for_ids(st, uid, gid, 0o7):
+                            return False
+                        stack.append(Path(entry.path))
+                    elif stat.S_ISREG(st.st_mode) and not _has_mode_bits_for_ids(st, uid, gid, 0o6):
+                        return False
+        except PermissionError:
+            return False
+    return True
+
+
 def ensure_dir_group_writable(path: Path, uid: int, gid: int) -> bool:
     """Ensure a directory is writable by uid:gid via group ownership and setgid+g+rwx.
 
@@ -233,7 +286,8 @@ def ensure_dir_group_writable(path: Path, uid: int, gid: int) -> bool:
             return True
         os.chown(path, -1, gid)
         current_mode = stat.S_IMODE(path.stat().st_mode)
-        os.chmod(path, current_mode | 0o2070)
+        # Setgid + group rwx for shared mediabox container mounts without widening world bits.
+        os.chmod(path, current_mode | 0o2070)  # noqa: S103
         return check_dir_writable_by_ids(path, uid, gid)
     except OSError:
         return False

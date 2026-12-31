@@ -63,7 +63,8 @@ def read_plex_certificate_uuid(prefs_path: Path) -> str | None:
     if not prefs_path.is_file():
         return None
     try:
-        tree = ET.parse(prefs_path)
+        # Stdlib-only parser on local Plex Preferences.xml (Python 3.12 Expat disables XXE).
+        tree = ET.parse(prefs_path)  # noqa: S314
     except (OSError, ET.ParseError):
         return None
     cert_uuid = tree.getroot().attrib.get("CertificateUUID", "").strip()

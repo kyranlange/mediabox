@@ -19,22 +19,22 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 
 ## Phased Roadmap
 
-### Phase 1: Security & Critical Bug Fixes *(Next Up)*
+### Phase 1: Security & Critical Bug Fixes *(Implemented — awaiting validation & commit)*
 
 - **Adversarial review:** Always required (Docker socket proxy, VPN firewall ports, container privilege changes, WUD/env handling).
 
-- [ ] **P1-1: Isolate `dockerproxy` off the LAN (`:2375`)** (`docker-compose.yml`, `prep/docker.yaml`, `README.md`, `architecture.md`)
+- [x] **P1-1: Isolate `dockerproxy` off the LAN (`:2375`)** (`docker-compose.yml`, `prep/docker.yaml`, `README.md`, `architecture.md`)
   - Remove `ports: ['${IP_ADDRESS}:2375:2375']` from `dockerproxy` so LAN devices cannot query `GET /containers/{id}/json` and read `Config.Env` secrets (`PIAUNAME`, `PIAPASS`, `WIREGUARD_PRIVATE_KEY`, `DB_PASSWORD`, `HOMEPAGE_VAR_*`, `WUD_AUTH_ADMIN_PASSWORD`, `APP_KEY`).
   - Place `dockerproxy`, `homepage`, `glances` (and future `beszel-agent`, `dozzle`) on a dedicated internal Compose network (`dockerproxy`) and update `prep/docker.yaml` to `host: dockerproxy`.
-- [ ] **P1-2: Prevent WUD from stripping `syncthing`'s external photo mount** (`docker-compose.yml`, `AGENTS.md`, `README.md`)
+- [x] **P1-2: Prevent WUD from stripping `syncthing`'s external photo mount** (`docker-compose.yml`, `AGENTS.md`, `README.md`)
   - Add `wud.watch=true` and `wud.trigger.exclude=dockercompose.local` to `syncthing` so WUD watches updates without recreating `syncthing` from `docker-compose.yml` alone (which drops `docker-compose.immich-external.yml`'s `/data/photos:rw` mount).
-- [ ] **P1-3: Fix Gluetun `FIREWALL_INPUT_PORTS` for `speedtest-vpn`** (`docker-compose.yml`)
+- [x] **P1-3: Fix Gluetun `FIREWALL_INPUT_PORTS` for `speedtest-vpn`** (`docker-compose.yml`)
   - Replace host port `8766` with container port `80` in `FIREWALL_INPUT_PORTS` (`8112,8118,58846,8080,8090,80`) so container-side firewall rules match `speedtest-vpn`'s listener.
-- [ ] **P1-4: Harden container privileges & remove `glances` direct socket mount** (`docker-compose.yml`, `mediabox.py`)
+- [x] **P1-4: Harden container privileges & remove `glances` direct socket mount** (`docker-compose.yml`, `mediabox.py`)
   - Run `audiobookshelf` as `user: "${PUID}:${PGID}"` with `security_opt: [no-new-privileges:true]` (ensure host dir write checks cover `./audiobookshelf` and `./audiobookshelf/metadata`).
   - Switch `glances` from `/var/run/docker.sock:ro` to `DOCKER_HOST=tcp://dockerproxy:2375` over the `dockerproxy` network.
   - Add `security_opt: [no-new-privileges:true]` to non-s6 containers (`metube`, `kometa`, `dockerproxy`; verify `flaresolverr` and `kometa-quickstart` compatibility).
-- [ ] **P1-5: Tighten CI security checks** (`.dagger/modules/ci/src/ci/__init__.py`, `ruff.toml`)
+- [x] **P1-5: Tighten CI security checks** (`.dagger/modules/ci/src/ci/__init__.py`, `ruff.toml`)
   - Enable Ruff security rules (`S` / Bandit subset) and add a containerised secret scanner (e.g. `gitleaks`) to `dagger check`.
 
 ### Phase 2: Compose Hygiene, Storage, Hardlinks & VAAPI

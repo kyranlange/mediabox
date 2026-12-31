@@ -24,7 +24,7 @@ from lib import env as env_lib
 from lib.system import write_secret_file
 
 PIA_SERVER_LIST_URL = "https://serverlist.piaservers.net/vpninfo/servers/v6"
-PIA_TOKEN_URL = "https://www.privateinternetaccess.com/api/client/v2/token"
+PIA_TOKEN_URL = "https://www.privateinternetaccess.com/api/client/v2/token"  # noqa: S105
 # Public PIA API root CA from pia-foss/manual-connections (MIT-licensed), pinned below.
 PIA_CA_PATH = Path(__file__).resolve().parent / "ca.rsa.4096.crt"
 PIA_CA_SHA256 = "1fd25658456eab3041fba77ccd398ab8124edcc1b8b2fc1d55fdf6b1bbfc9d70"
@@ -308,7 +308,8 @@ def _get_pia_token(username: str, password: str) -> str:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:
+            # PIA_TOKEN_URL is a hardcoded HTTPS endpoint constant.
+            with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310
                 result = json.loads(response.read())
         except urllib.error.HTTPError as exc:
             status = exc.code

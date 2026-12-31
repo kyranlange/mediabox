@@ -24,7 +24,7 @@ if ($separator === false) {
     exit(3);
 }
 echo substr($token, $separator + 1);
-"""
+"""  # noqa: S105 — PHP snippet, not a secret literal
 
 
 def create_read_results_token(container: str, puid: int, pgid: int) -> str:

@@ -3721,5 +3721,125 @@ class TestChangeVpnMain(unittest.TestCase):
         self.assertIn("Docker daemon", err.getvalue())
 
 
+class TestPhase1SecurityHardening(unittest.TestCase):
+    def _service_block(self, compose_text: str, service_name: str) -> str:
+        marker = f"\n    {service_name}:\n"
+        self.assertIn(marker, compose_text, f"Service '{service_name}' missing from compose file")
+        after = compose_text.split(marker, 1)[1]
+        lines: list[str] = []
+        for line in after.splitlines():
+            if line and not line.startswith("        ") and not line.startswith("    #"):
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+    def test_dockerproxy_isolated_on_internal_network_and_glances_uses_proxy(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+
+        proxy_block = self._service_block(compose_text, "dockerproxy")
+        self.assertNotIn("ports:", proxy_block)
+        self.assertNotIn("network_mode:", proxy_block)
+        self.assertIn("dockerproxy", proxy_block)
+        self.assertIn("CONTAINERS=1", proxy_block)
+        self.assertIn("INFO=1", proxy_block)
+        self.assertIn("VERSION=1", proxy_block)
+        self.assertIn("POST=0", proxy_block)
+        self.assertIn("no-new-privileges:true", proxy_block)
+
+        homepage_block = self._service_block(compose_text, "homepage")
+        self.assertNotIn("network_mode:", homepage_block)
+        self.assertIn("- default", homepage_block)
+        self.assertIn("- dockerproxy", homepage_block)
+
+        glances_block = self._service_block(compose_text, "glances")
+        self.assertNotIn("network_mode:", glances_block)
+        self.assertNotIn("/var/run/docker.sock", glances_block)
+        self.assertIn("DOCKER_HOST=tcp://dockerproxy:2375", glances_block)
+        self.assertIn("- default", glances_block)
+        self.assertIn("- dockerproxy", glances_block)
+
+        networks_section = compose_text.split("\nnetworks:\n", 1)[1]
+        self.assertIn("dockerproxy:", networks_section)
+        self.assertIn("internal: true", networks_section)
+
+    def test_syncthing_excluded_from_wud_and_gluetun_firewall_uses_container_port_80(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+
+        syncthing_block = self._service_block(compose_text, "syncthing")
+        self.assertIn("wud.watch=true", syncthing_block)
+        self.assertIn("wud.trigger.exclude=dockercompose.local", syncthing_block)
+
+        gluetun_block = self._service_block(compose_text, "gluetun")
+        self.assertIn("FIREWALL_INPUT_PORTS=8112,8118,58846,8080,8090,80", gluetun_block)
+        self.assertNotIn("FIREWALL_INPUT_PORTS=8112,8118,58846,8080,8090,8766", gluetun_block)
+
+    def test_non_s6_services_set_non_root_and_no_new_privileges(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+
+        abs_block = self._service_block(compose_text, "audiobookshelf")
+        self.assertIn('user: "${PUID}:${PGID}"', abs_block)
+        self.assertIn("no-new-privileges:true", abs_block)
+
+        for service in ("metube", "kometa", "flaresolverr"):
+            with self.subTest(service=service):
+                block = self._service_block(compose_text, service)
+                self.assertIn("no-new-privileges:true", block)
+
+    def test_warn_container_permissions_detects_legacy_unwritable_audiobookshelf_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            abs_dir = root / "audiobookshelf"
+            (abs_dir / "metadata").mkdir(parents=True)
+            db_file = abs_dir / "absdatabase.sqlite"
+            db_file.write_text("sqlite", encoding="utf-8")
+            books_dir = root / "books"
+            (books_dir / "Audio Books").mkdir(parents=True)
+            podcast_dir = root / "podcasts"
+            podcast_dir.mkdir()
+            photo_dir = root / "photos"
+            photo_dir.mkdir()
+
+            st = abs_dir.stat()
+            os.chmod(abs_dir, 0o775)
+            os.chmod(abs_dir / "metadata", 0o775)
+            os.chmod(db_file, 0o644)
+            os.chmod(books_dir / "Audio Books", 0o775)
+            os.chmod(podcast_dir, 0o755)
+            os.chmod(photo_dir, 0o775)
+
+            err = io.StringIO()
+            os.chdir(root)
+            try:
+                with mock.patch("sys.stderr", err):
+                    mediabox._warn_container_permissions(
+                        st.st_uid + 1,
+                        st.st_gid,
+                        str(books_dir),
+                        str(photo_dir),
+                        podcast_dir=str(podcast_dir),
+                    )
+            finally:
+                os.chdir(orig)
+
+            output = err.getvalue()
+            self.assertIn("audiobookshelf", output)
+            self.assertIn(f"sudo chown -R {st.st_uid + 1}:{st.st_gid} 'audiobookshelf'", output)
+            self.assertIn(str(podcast_dir), output)
+
+    def test_ci_enables_ruff_security_rules_and_gitleaks_secret_scan(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        ruff_text = (repo_root / "ruff.toml").read_text(encoding="utf-8")
+        self.assertIn('"S"', ruff_text)
+
+        # Dagger's Ci.tests excludes .dagger/ from its source mount; verify when running on host.
+        ci_path = repo_root / ".dagger" / "modules" / "ci" / "src" / "ci" / "__init__.py"
+        if ci_path.is_file():
+            self.assertIn("gitleaks", ci_path.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

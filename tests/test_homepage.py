@@ -111,6 +111,13 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn('key: "{{HOMEPAGE_VAR_SYNCTHING_API_KEY}}"', st_block)
         self.assertIn("HOMEPAGE_VAR_SYNCTHING_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
 
+    def test_prep_docker_yaml_uses_internal_dockerproxy_service_name(self):
+        docker_yaml = Path(__file__).resolve().parent.parent / "prep" / "docker.yaml"
+        text = docker_yaml.read_text(encoding="utf-8")
+        self.assertIn("host: dockerproxy", text)
+        self.assertIn("port: 2375", text)
+        self.assertNotIn("host: locip", text)
+
     def test_set_homepage_plex_url_updates_defaults_but_preserves_custom_url(self):
         hdir = self.root / "homepage"
         homepage.ensure_homepage_env(hdir)

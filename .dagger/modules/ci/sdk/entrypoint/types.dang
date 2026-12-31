@@ -9,6 +9,11 @@ type ModuleTypes {
             .withDescription("Python 3.12 container with CI tooling (coverage, mypy, pyyaml) for Mediabox checks.")
         )
         .withFunction(
+          function("secret_scan", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Scan tracked repository files for accidentally committed credentials or tokens.")
+            .withCheck
+        )
+        .withFunction(
           function("shellcheck", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
             .withDescription("Validate Bash syntax and run ShellCheck on the thin shell shims.")
             .withCheck
