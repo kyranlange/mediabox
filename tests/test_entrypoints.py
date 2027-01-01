@@ -54,7 +54,8 @@ class TestMediaboxHelpers(unittest.TestCase):
             new_immich = str(base / "immich-data")
             # Press Enter for all existing dirs except MOVIEDIR; enter a typo under an
             # unwritable root parent for PHOTODIR first, then accept re-entry with a valid path,
-            # and press Enter to skip optional IMMICH_EXTERNAL_PHOTODIR and MEDIAROOT.
+            # and press Enter to skip optional IMMICH_EXTERNAL_PHOTODIR, MEDIAROOT, and
+            # BACKREST_REPOS_DIR.
             inputs = iter(
                 [
                     "",
@@ -66,6 +67,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                     "",
                     "/nonexistent-src-typo/Immich",
                     new_immich,
+                    "",
                     "",
                     "",
                 ]
@@ -98,6 +100,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                     "PHOTODIR": new_immich,
                     "IMMICH_EXTERNAL_PHOTODIR": "",
                     "MEDIAROOT": "",
+                    "BACKREST_REPOS_DIR": "",
                 },
             )
             self.assertIn(f"[{base / 'dl'}]", prompts[0])
@@ -166,7 +169,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                 "PHOTODIR": "",
             }
             # Keep first 7 dirs via Enter; type '?' at PHOTODIR to open browser; skip optional dirs.
-            inputs = iter(["", "", "", "", "", "", "", "?", "", ""])
+            inputs = iter(["", "", "", "", "", "", "", "?", "", "", ""])
             with (
                 mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
                 mock.patch("mediabox.sys_lib.browse_directory", return_value=immich_data) as browse,
@@ -1097,10 +1100,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Inputs: PIA username, Plex claim token, 10 empty media dirs (incl. external photo &
-        # unified media root), Deluge user, Enter to launch
+        # Inputs: PIA username, Plex claim token, 11 empty media dirs (incl. external photo,
+        # unified media root, and Backrest repos dir), Deluge user, Enter to launch
         inputs = iter(
-            ["p1234567", "claim-abc123", "", "", "", "", "", "", "", "", "", "", "mediabox", ""]
+            ["p1234567", "claim-abc123", "", "", "", "", "", "", "", "", "", "", "", "mediabox", ""]
         )
         passwords = iter(["piapass", "delugepass"])
 
@@ -2224,6 +2227,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                     str(base / "missing"),
                     str(ext_dir),
                     "",
+                    "",
                 ]
             )
             err = io.StringIO()
@@ -2239,7 +2243,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
 
             # Typing 'none' clears a previously configured IMMICH_EXTERNAL_PHOTODIR.
             existing["IMMICH_EXTERNAL_PHOTODIR"] = str(ext_dir)
-            clear_inputs = iter(["", "", "", "", "", "", "", "", "none", ""])
+            clear_inputs = iter(["", "", "", "", "", "", "", "", "none", "", ""])
             with (
                 mock.patch("builtins.input", side_effect=lambda _p="": next(clear_inputs)),
                 mock.patch("sys.stdout", io.StringIO()),
@@ -2303,10 +2307,11 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 self.root / "homepage", {"HOMEPAGE_VAR_IMMICH_API_KEY": "already-set-key"}
             )
 
-            # Change dirs -> keep first 8 via Enter, set ext_dir for 9th; Enter to launch;
-            # post-launch: enter Immich admin email to register newly added external library.
+            # Change dirs -> keep first 8 via Enter, set ext_dir for 9th, skip MEDIAROOT &
+            # BACKREST_REPOS_DIR; Enter to launch; post-launch: enter Immich admin email to
+            # register newly added external library.
             inputs = iter(
-                ["", "", "", "", "", "", "", "", str(ext_dir), "", "", "admin@example.com"]
+                ["", "", "", "", "", "", "", "", str(ext_dir), "", "", "", "admin@example.com"]
             )
 
             def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
@@ -2873,7 +2878,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             )
 
             inputs = iter(
-                ["", "", "", "", "", "", "", "", str(ext_dir), "", "", "admin@example.com"]
+                ["", "", "", "", "", "", "", "", str(ext_dir), "", "", "", "admin@example.com"]
             )
 
             def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
@@ -4236,6 +4241,7 @@ class TestPhase2StorageAndHardlinks(unittest.TestCase):
                     str(link_dir),
                     "/",
                     str(media_root),
+                    "",
                 ]
             )
             err = io.StringIO()
@@ -4250,7 +4256,7 @@ class TestPhase2StorageAndHardlinks(unittest.TestCase):
 
             # Typing 'none' clears a previously configured MEDIAROOT.
             existing["MEDIAROOT"] = str(media_root)
-            clear_inputs = iter(["", "", "", "", "", "", "", "", "", "none"])
+            clear_inputs = iter(["", "", "", "", "", "", "", "", "", "none", ""])
             with (
                 mock.patch("builtins.input", side_effect=lambda _p="": next(clear_inputs)),
                 mock.patch("sys.stdout", io.StringIO()),
@@ -4499,7 +4505,7 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
                 "IMMICH_EXTERNAL_PHOTODIR": str(ext_dir),
                 "MEDIAROOT": "",
             }
-            inputs = iter(["", "", "", "", "", "", "", "", "", str(ext_dir), str(good_root)])
+            inputs = iter(["", "", "", "", "", "", "", "", "", str(ext_dir), str(good_root), ""])
             err = io.StringIO()
             with (
                 mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
@@ -4899,6 +4905,207 @@ class TestPhase3AlertingAndUptime(unittest.TestCase):
                     rc_ok = change_vpn.main(["--if-unhealthy"])
                 self.assertEqual(rc_ok, 0)
                 send_alert.assert_not_called()
+            finally:
+                os.chdir(orig)
+
+
+class TestPhase3Backrest(unittest.TestCase):
+    def _service_block(self, compose_text: str, service_name: str) -> str:
+        marker = f"\n    {service_name}:\n"
+        self.assertIn(marker, compose_text, f"Service '{service_name}' missing from compose file")
+        after = compose_text.split(marker, 1)[1]
+        lines: list[str] = []
+        for line in after.splitlines():
+            if line and not line.startswith("        ") and not line.startswith("    #"):
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+    def test_backrest_service_overlay_hardening_and_five_file_sync(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+
+        block = self._service_block(compose_text, "backrest")
+        self.assertIn("image: garethgeorge/backrest:latest", block)
+        self.assertIn('user: "${PUID}:${PGID}"', block)
+        self.assertIn("no-new-privileges:true", block)
+        self.assertIn("wud.watch=true", block)
+        self.assertIn("wud.trigger.exclude=dockercompose.local", block)
+        self.assertIn("BACKREST_PORT=0.0.0.0:9898", block)
+        self.assertIn("BACKREST_DATA=/data", block)
+        self.assertIn("BACKREST_CONFIG=/config/config.json", block)
+        self.assertIn("XDG_CACHE_HOME=/cache", block)
+        self.assertIn("'${IP_ADDRESS}:9898:9898'", block)
+        self.assertIn("'./backrest/data:/data'", block)
+        self.assertIn("'./backrest/config:/config'", block)
+        self.assertIn("'./backrest/cache:/cache'", block)
+        self.assertIn("'${PHOTODIR}/backups:/userdata/immich-backups:ro'", block)
+        self.assertNotIn("/var/run/docker.sock", block)
+        self.assertNotIn("- dockerproxy", block)
+
+        overlay_path = repo_root / "docker-compose.backrest-repos.yml"
+        self.assertTrue(overlay_path.is_file(), "docker-compose.backrest-repos.yml missing")
+        overlay_text = overlay_path.read_text(encoding="utf-8")
+        self.assertIn("${BACKREST_REPOS_DIR}:/repos:rw", overlay_text)
+
+        self.assertIn("BACKREST_REPOS_DIR", mediabox.env_lib.MANAGED_ENV_KEYS)
+        for rel in ("backrest/cache", "backrest/config", "backrest/data"):
+            self.assertIn(rel, mediabox.SERVICE_DIRS)
+
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("backrest", gitignore_lines)
+
+        services_yaml = (repo_root / "prep" / "services.yaml").read_text(encoding="utf-8")
+        self.assertIn("container: backrest", services_yaml)
+        self.assertIn("http://locip:9898", services_yaml)
+
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Backrest", readme_text)
+        self.assertIn("9898", readme_text)
+
+        agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        setup_section = agents_text.split("## Setup", 1)[1]
+        self.assertIn('"docker-compose.backrest-repos.yml"', setup_section)
+        self.assertIn("-f docker-compose.backrest-repos.yml", setup_section)
+
+        ci_path = repo_root / ".dagger" / "modules" / "ci" / "src" / "ci" / "__init__.py"
+        if ci_path.is_file():
+            ci_text = ci_path.read_text(encoding="utf-8")
+            self.assertIn("docker-compose.backrest-repos.yml", ci_text)
+            self.assertIn("BACKREST_REPOS_DIR=", ci_text)
+
+    def test_resolve_compose_file_toggles_backrest_overlay_and_keeps_override_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            override = Path(tmp) / "docker-compose.override.yml"
+            override.write_text("services: {}\n", encoding="utf-8")
+
+            enabled = mediabox._resolve_compose_file(
+                None,
+                None,
+                backrest_repos_dir="/mnt/nas/restic-repos",
+                override_path=override,
+                dri_path=Path(tmp) / "no-dri",
+            )
+            self.assertEqual(
+                enabled,
+                "docker-compose.yml:docker-compose.backrest-repos.yml:docker-compose.override.yml",
+            )
+
+            disabled = mediabox._resolve_compose_file(
+                None,
+                None,
+                existing_compose_file=(
+                    "docker-compose.yml:docker-compose.backrest-repos.yml:"
+                    "docker-compose.custom.yml:docker-compose.override.yml"
+                ),
+                backrest_repos_dir="",
+                override_path=override,
+                dri_path=Path(tmp) / "no-dri",
+            )
+            self.assertEqual(
+                disabled,
+                "docker-compose.yml:docker-compose.custom.yml:docker-compose.override.yml",
+            )
+
+    def test_prompt_media_directories_handles_backrest_repos_validation_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            photo_dir = base / "immich-data"
+            photo_dir.mkdir()
+            repos_dir = base / "restic-repos"
+            repos_dir.mkdir()
+            link_dir = base / "repos-link"
+            link_dir.symlink_to(repos_dir)
+            existing = {
+                "DLDIR": str(base / "dl"),
+                "TVDIR": str(base / "tv"),
+                "MISCDIR": str(base / "misc"),
+                "MOVIEDIR": str(base / "movies"),
+                "MUSICDIR": str(base / "music"),
+                "BOOKDIR": str(base / "books"),
+                "PODCASTDIR": str(base / "podcasts"),
+                "PHOTODIR": str(photo_dir),
+                "IMMICH_EXTERNAL_PHOTODIR": "",
+                "MEDIAROOT": "",
+                "BACKREST_REPOS_DIR": "",
+            }
+            # Keep first 10 dirs; reject overlap with PHOTODIR and symlink, then accept repos_dir.
+            inputs = iter(
+                [
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    str(photo_dir),
+                    str(link_dir),
+                    str(repos_dir),
+                ]
+            )
+            err = io.StringIO()
+            with (
+                mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", err),
+            ):
+                result = mediabox._prompt_media_directories(existing=existing)
+            self.assertEqual(result["BACKREST_REPOS_DIR"], str(repos_dir))
+            self.assertIn("overlaps", err.getvalue().lower())
+
+            # Typing 'none' clears a previously configured BACKREST_REPOS_DIR.
+            existing["BACKREST_REPOS_DIR"] = str(repos_dir)
+            clear_inputs = iter(["", "", "", "", "", "", "", "", "", "", "none"])
+            with (
+                mock.patch("builtins.input", side_effect=lambda _p="": next(clear_inputs)),
+                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                cleared = mediabox._prompt_media_directories(existing=existing)
+            self.assertEqual(cleared["BACKREST_REPOS_DIR"], "")
+
+    def test_backrest_permissions_tighten_private_dirs_and_warn_on_unwritable_repos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            photo_dir = root / "photos"
+            photo_dir.mkdir()
+            books_dir = root / "books"
+            (books_dir / "Audio Books").mkdir(parents=True)
+            repos_dir = root / "restic-repos"
+            repos_dir.mkdir()
+            os.chmod(repos_dir, 0o755)
+            for rel in ("backrest/cache", "backrest/config", "backrest/data"):
+                p = root / rel
+                p.mkdir(parents=True)
+                os.chmod(p, 0o777)
+
+            os.chdir(root)
+            try:
+                mediabox._prepare_immich_permissions(os.getuid(), os.getgid(), str(photo_dir))
+                self.assertEqual(
+                    stat.S_IMODE((root / "backrest" / "config").stat().st_mode) & 0o007, 0
+                )
+                self.assertEqual(
+                    stat.S_IMODE((root / "backrest" / "data").stat().st_mode) & 0o007, 0
+                )
+                self.assertTrue((photo_dir / "backups").is_dir())
+
+                err = io.StringIO()
+                with mock.patch("sys.stderr", err):
+                    mediabox._warn_container_permissions(
+                        os.getuid() + 1,
+                        os.getgid() + 1,
+                        str(books_dir),
+                        str(photo_dir),
+                        backrest_repos_dir=str(repos_dir),
+                    )
+                self.assertIn(str(repos_dir), err.getvalue())
+                self.assertIn("backrest", err.getvalue().lower())
             finally:
                 os.chdir(orig)
 

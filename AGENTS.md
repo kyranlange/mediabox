@@ -35,7 +35,7 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   or custom scripts.
 - **Security from the start**, considered before any change is written:
   - Bind published ports to `${IP_ADDRESS}` (not `0.0.0.0`) and treat dashboards (Homepage,
-    Portainer, WUD, Kometa Quickstart, Glances, Beszel, Dozzle, ntfy, Uptime Kuma, Syncthing) as LAN-only on a trusted network.
+    Portainer, WUD, Kometa Quickstart, Glances, Beszel, Dozzle, ntfy, Uptime Kuma, Backrest, Syncthing) as LAN-only on a trusted network.
   - Run setup scripts as a non-root user (`mediabox.py` and `change_vpn.py` exit when
     `os.geteuid() == 0`) and run containers as the `mediabox` system account (`PUID`/`PGID` or
     `user: "${PUID}:${PGID}"`).
@@ -115,7 +115,10 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   matching `mediabox.py`'s `complete`, `complete/books`, and `incomplete` directories (existing
   `${DLDIR}/completed` folders are left intact on upgrades), while optional `MEDIAROOT` activates
   `docker-compose.unified-media.yml` via `COMPOSE_FILE` to mount `${MEDIAROOT}:/data` across
-  downloaders, `*arr`, and `plex` for hardlinks and atomic moves.
+  downloaders, `*arr`, and `plex` for hardlinks and atomic moves; `backrest` is excluded from WUD
+  auto-recreate (`wud.trigger.exclude=dockercompose.local`) so WUD does not drop optional
+  `docker-compose.backrest-repos.yml`'s `/repos:rw` mount (activated when `BACKREST_REPOS_DIR` is
+  set).
 
 ### Workflow
 
@@ -195,7 +198,7 @@ Validation commands safe to run in a checkout without starting the stack:
 - YAML syntax:
   ```bash
   python3 -c 'import glob, yaml
-  for p in ["docker-compose.yml", "docker-compose.vaapi.yml", "docker-compose.immich-external.yml", "docker-compose.unified-media.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml"), "plex-meta-manager/config.yml.template"]:
+  for p in ["docker-compose.yml", "docker-compose.vaapi.yml", "docker-compose.immich-external.yml", "docker-compose.unified-media.yml", "docker-compose.backrest-repos.yml", *glob.glob("prep/*.yaml"), *glob.glob("plex-meta-manager/*.yml"), "plex-meta-manager/config.yml.template"]:
       yaml.safe_load(open(p))'
   ```
 - Compose config validation (use a temporary env file outside the repo and remove any temporary
@@ -203,5 +206,5 @@ Validation commands safe to run in a checkout without starting the stack:
   afterwards if absent):
   ```bash
   docker compose --env-file /tmp/mediabox.env config -q
-  docker compose -f docker-compose.yml -f docker-compose.vaapi.yml -f docker-compose.immich-external.yml -f docker-compose.unified-media.yml --env-file /tmp/mediabox.env config -q
+  docker compose -f docker-compose.yml -f docker-compose.vaapi.yml -f docker-compose.immich-external.yml -f docker-compose.unified-media.yml -f docker-compose.backrest-repos.yml --env-file /tmp/mediabox.env config -q
   ```

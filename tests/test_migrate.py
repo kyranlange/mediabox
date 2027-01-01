@@ -954,6 +954,60 @@ class TestImmichStorageMigration(unittest.TestCase):
                         external_photo_dir=ext_photo_dir,
                     )
 
+    def test_validate_backrest_repos_dir_accepts_disjoint_and_rejects_unsafe_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo = base / "mediabox"
+            repo.mkdir()
+            photo_dir = base / "immich-data"
+            photo_dir.mkdir()
+            ext_photo_dir = base / "external-photos"
+            ext_photo_dir.mkdir()
+            media_root = base / "unified-data"
+            media_root.mkdir()
+            valid_repos = base / "restic-repos"
+            valid_repos.mkdir()
+
+            self.assertEqual(
+                migrate.validate_backrest_repos_dir(
+                    valid_repos,
+                    repo_root=repo,
+                    photo_dir=photo_dir,
+                    external_photo_dir=ext_photo_dir,
+                    media_root=media_root,
+                ),
+                valid_repos,
+            )
+
+            symlink_repos = base / "repos-link"
+            symlink_repos.symlink_to(valid_repos)
+            regular_file = base / "not-a-dir"
+            regular_file.write_text("x", encoding="utf-8")
+
+            for bad in (
+                Path("relative/repos"),
+                Path("/"),
+                symlink_repos,
+                regular_file,
+                Path("/tmp/bad:colon"),
+                Path("/tmp/bad\nline"),
+                repo,
+                repo / "backrest",
+                photo_dir,
+                photo_dir / "backups",
+                ext_photo_dir,
+                media_root,
+                media_root / "torrents",
+            ):
+                with self.subTest(bad=str(bad)), self.assertRaises(ValueError):
+                    migrate.validate_backrest_repos_dir(
+                        bad,
+                        repo_root=repo,
+                        photo_dir=photo_dir,
+                        external_photo_dir=ext_photo_dir,
+                        media_root=media_root,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

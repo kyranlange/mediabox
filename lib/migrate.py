@@ -308,6 +308,77 @@ def validate_media_root(
     return resolved
 
 
+def validate_backrest_repos_dir(
+    candidate: Path,
+    *,
+    repo_root: Path,
+    photo_dir: Path | None = None,
+    external_photo_dir: Path | None = None,
+    media_root: Path | None = None,
+) -> Path:
+    """Validate an optional BACKREST_REPOS_DIR path before mounting it at /repos.
+
+    Rejects relative paths, '/', symlinks, existing non-directories, colons or
+    newlines (including after resolving ancestor symlinks), and paths overlapping
+    repo_root (secret .env files), photo_dir (Immich managed storage),
+    external_photo_dir (Immich/Syncthing external photo library), or media_root
+    (unified /data media root).
+    """
+    raw = str(candidate)
+    if any(ch in raw for ch in (":", "\n", "\r")):
+        raise ValueError("BACKREST_REPOS_DIR cannot contain ':', newlines, or carriage returns.")
+
+    expanded = candidate.expanduser()
+    if not expanded.is_absolute():
+        raise ValueError("BACKREST_REPOS_DIR must be an absolute path (starting with '/' or '~/').")
+    if expanded.is_symlink():
+        raise ValueError(
+            f"BACKREST_REPOS_DIR '{expanded}' cannot be a symlink; use the real directory path."
+        )
+    if expanded.exists() and not expanded.is_dir():
+        raise ValueError(f"BACKREST_REPOS_DIR '{expanded}' exists and is not a directory.")
+
+    resolved = expanded.resolve()
+    if any(ch in str(resolved) for ch in (":", "\n", "\r")):
+        raise ValueError(
+            "BACKREST_REPOS_DIR resolved path cannot contain ':', newlines, or carriage returns."
+        )
+    if resolved == Path("/"):
+        raise ValueError("BACKREST_REPOS_DIR cannot be the host root directory '/'.")
+
+    def _overlaps(first: Path, second: Path) -> bool:
+        return first == second or first in second.parents or second in first.parents
+
+    repo_resolved = repo_root.expanduser().resolve()
+    if _overlaps(resolved, repo_resolved):
+        raise ValueError(
+            f"BACKREST_REPOS_DIR '{resolved}' overlaps the Mediabox repository '{repo_resolved}'."
+        )
+
+    if photo_dir is not None:
+        photo_resolved = photo_dir.expanduser().resolve()
+        if _overlaps(resolved, photo_resolved):
+            raise ValueError(
+                f"BACKREST_REPOS_DIR '{resolved}' overlaps Immich PHOTODIR '{photo_resolved}'."
+            )
+
+    if external_photo_dir is not None:
+        ext_resolved = external_photo_dir.expanduser().resolve()
+        if _overlaps(resolved, ext_resolved):
+            raise ValueError(
+                f"BACKREST_REPOS_DIR '{resolved}' overlaps IMMICH_EXTERNAL_PHOTODIR '{ext_resolved}'."
+            )
+
+    if media_root is not None:
+        media_resolved = media_root.expanduser().resolve()
+        if _overlaps(resolved, media_resolved):
+            raise ValueError(
+                f"BACKREST_REPOS_DIR '{resolved}' overlaps MEDIAROOT '{media_resolved}'."
+            )
+
+    return resolved
+
+
 def check_dir_writable_by_ids(path: Path, uid: int, gid: int) -> bool:
     """Return True if uid/gid has POSIX rwx access to directory path."""
     return _has_mode_bits_for_ids(path.stat(), uid, gid, 0o7)

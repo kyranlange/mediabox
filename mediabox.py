@@ -49,6 +49,9 @@ ENV_HEADER = """\
 # Pre-create bind-mounted directories as the operator so Docker does not create them as root:root.
 SERVICE_DIRS: tuple[str, ...] = (
     "audiobookshelf/metadata",
+    "backrest/cache",
+    "backrest/config",
+    "backrest/data",
     "beszel/agent",
     "beszel/data",
     "beszel/socket",
@@ -308,6 +311,77 @@ def _prompt_media_root_path(
         return str(validated)
 
 
+def _prompt_backrest_repos_dir_path(
+    *,
+    default: str = "",
+    photo_dir: str = "",
+    external_photo_dir: str = "",
+    media_root: str = "",
+    browse_start: Path | None = None,
+) -> str:
+    """Prompt for an optional Backrest Restic repositories dir (or 'none' to clear)."""
+    if default:
+        prompt = (
+            "Where is your optional Backrest Restic repositories directory "
+            "(mounts at /repos; Enter to keep, 'none' to disable) "
+            f"[{default}]: "
+        )
+    else:
+        prompt = (
+            "Where is your optional Backrest Restic repositories directory "
+            "(mounts at /repos; Enter to skip, full path - /path/to/restic-repos): "
+        )
+    effective_photo_dir = (
+        Path(photo_dir).expanduser() if photo_dir.strip() else REPO_ROOT / "content/photos"
+    )
+    effective_ext_photo_dir = (
+        Path(external_photo_dir).expanduser() if external_photo_dir.strip() else None
+    )
+    effective_media_root = Path(media_root).expanduser() if media_root.strip() else None
+    while True:
+        with sys_lib.directory_tab_completion():
+            raw = _prompt_text(prompt, default=default)
+        if not raw:
+            return ""
+        if default and raw.lower() == "none":
+            return ""
+        if raw == "?":
+            chosen = sys_lib.browse_directory(browse_start, allow_new=True)
+            if chosen is None:
+                continue
+            raw = str(chosen)
+            print(f"  Selected: {sys_lib.sanitize_terminal_text(raw)}")
+
+        candidate = Path(raw).expanduser()
+        try:
+            validated = migrate.validate_backrest_repos_dir(
+                candidate,
+                repo_root=REPO_ROOT,
+                photo_dir=effective_photo_dir,
+                external_photo_dir=effective_ext_photo_dir,
+                media_root=effective_media_root,
+            )
+        except ValueError as exc:
+            print(
+                f"Warning: {sys_lib.sanitize_terminal_text(str(exc))}",
+                file=sys.stderr,
+            )
+            continue
+
+        if not validated.exists():
+            unwritable = _find_unwritable_paths((validated,))
+            if unwritable:
+                print(
+                    f"Warning: '{sys_lib.sanitize_terminal_text(str(validated))}' does not exist "
+                    f"and cannot be created under '{unwritable[0]}' "
+                    "(permission denied — check for a typo).",
+                    file=sys.stderr,
+                )
+                if sys_lib.prompt_yes_no("Re-enter this path?", default=True):
+                    continue
+        return str(validated)
+
+
 def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[str, str]:
     current = existing or {}
     has_existing = any(current.values())
@@ -364,6 +438,18 @@ def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[st
         external_photo_dir=resolved["IMMICH_EXTERNAL_PHOTODIR"],
         browse_start=media_root_browse_start,
     )
+
+    prev_backrest_repos = current.get("BACKREST_REPOS_DIR", "").strip()
+    backrest_browse_start = _infer_browse_start_dir(
+        prev_backrest_repos, existing_dirs={**current, **resolved}
+    )
+    resolved["BACKREST_REPOS_DIR"] = _prompt_backrest_repos_dir_path(
+        default=prev_backrest_repos,
+        photo_dir=resolved["PHOTODIR"],
+        external_photo_dir=resolved["IMMICH_EXTERNAL_PHOTODIR"],
+        media_root=resolved["MEDIAROOT"],
+        browse_start=backrest_browse_start,
+    )
     return resolved
 
 
@@ -404,9 +490,11 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
             resolved[key] = str(target)
 
     # Match docker-compose.yml's `${BOOKDIR}/Audio Books:/audiobooks`,
-    # `${PHOTODIR}:/data`, and `${PHOTODIR}/library:/data/immich-library:ro`
-    # mounts so Docker does not auto-create them as root:root.
+    # `${PHOTODIR}:/data`, `${PHOTODIR}/backups:/userdata/immich-backups:ro`, and
+    # `${PHOTODIR}/library:/data/immich-library:ro` mounts so Docker does not
+    # auto-create them as root:root.
     _safe_mkdir(Path(resolved["BOOKDIR"], "Audio Books"))
+    _safe_mkdir(Path(resolved["PHOTODIR"], "backups"))
     _safe_mkdir(Path(resolved["PHOTODIR"], "library"))
 
     media_root = resolved.get("MEDIAROOT", "").strip()
@@ -414,6 +502,10 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
         root_path = Path(media_root)
         for sub in migrate.UNIFIED_MEDIA_SUBDIRS:
             _safe_mkdir(root_path / sub)
+
+    backrest_repos_dir = resolved.get("BACKREST_REPOS_DIR", "").strip()
+    if backrest_repos_dir:
+        _safe_mkdir(Path(backrest_repos_dir))
     return resolved
 
 
@@ -434,24 +526,27 @@ def _resolve_compose_file(
     existing_compose_file: str = "",
     external_photo_dir: str = "",
     media_root: str = "",
+    backrest_repos_dir: str = "",
     dri_path: Path = Path("/dev/dri"),
     override_path: Path = Path("docker-compose.override.yml"),
 ) -> str | None:
-    """Resolve COMPOSE_FILE for optional VAAPI, Immich external, and unified media overlays.
+    """Resolve COMPOSE_FILE for optional VAAPI, Immich, unified media, and Backrest overlays.
 
     Enables docker-compose.vaapi.yml when a /dev/dri/renderD* node and host
     render/video groups exist, docker-compose.immich-external.yml when
-    external_photo_dir is set, and docker-compose.unified-media.yml when
-    media_root is set. Preserves existing custom COMPOSE_FILE entries (including
-    explicit VAAPI opt-outs), keeps docker-compose.override.yml last when
-    present, and returns None (omitting COMPOSE_FILE from .env) when no managed
-    overlay or custom entry remains.
+    external_photo_dir is set, docker-compose.unified-media.yml when media_root
+    is set, and docker-compose.backrest-repos.yml when backrest_repos_dir is set.
+    Preserves existing custom COMPOSE_FILE entries (including explicit VAAPI
+    opt-outs), keeps docker-compose.override.yml last when present, and returns
+    None (omitting COMPOSE_FILE from .env) when no managed overlay or custom
+    entry remains.
     """
     vaapi_ready = (
         render_grp is not None and video_grp is not None and _has_vaapi_render_node(dri_path)
     )
     has_external = bool(external_photo_dir.strip())
     has_unified_media = bool(media_root.strip())
+    has_backrest_repos = bool(backrest_repos_dir.strip())
     existing_entries = [part.strip() for part in existing_compose_file.split(":") if part.strip()]
 
     def _toggle_overlay(entries: list[str], filename: str, enabled: bool) -> list[str]:
@@ -471,6 +566,7 @@ def _resolve_compose_file(
             entries = [entry for entry in entries if entry != "docker-compose.vaapi.yml"]
         entries = _toggle_overlay(entries, "docker-compose.immich-external.yml", has_external)
         entries = _toggle_overlay(entries, "docker-compose.unified-media.yml", has_unified_media)
+        entries = _toggle_overlay(entries, "docker-compose.backrest-repos.yml", has_backrest_repos)
 
         with contextlib.suppress(OSError):
             if override_path.is_file():
@@ -481,6 +577,7 @@ def _resolve_compose_file(
             not vaapi_ready
             and not has_external
             and not has_unified_media
+            and not has_backrest_repos
             and (
                 not entries
                 or entries
@@ -493,7 +590,7 @@ def _resolve_compose_file(
             return None
         return ":".join(entries) if entries else None
 
-    if not vaapi_ready and not has_external and not has_unified_media:
+    if not vaapi_ready and not has_external and not has_unified_media and not has_backrest_repos:
         return None
 
     entries = ["docker-compose.yml"]
@@ -503,6 +600,8 @@ def _resolve_compose_file(
         entries.append("docker-compose.immich-external.yml")
     if has_unified_media:
         entries.append("docker-compose.unified-media.yml")
+    if has_backrest_repos:
+        entries.append("docker-compose.backrest-repos.yml")
     with contextlib.suppress(OSError):
         if override_path.is_file():
             entries.append(override_path.name)
@@ -570,17 +669,26 @@ def _prepare_immich_permissions(
 ) -> None:
     """Apply group-writable mediabox permissions on user-mapped non-root container mounts."""
     st_config = Path("syncthing/config")
+    backrest_config = Path("backrest/config")
+    backrest_data = Path("backrest/data")
     beszel_data = Path("beszel/data")
     ntfy_data = Path("ntfy/data")
     uptime_kuma_dir = Path("uptime-kuma")
+    photo_backups = Path(photo_dir, "backups")
+    with contextlib.suppress(OSError):
+        photo_backups.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = [
         Path("audiobookshelf"),
         Path("audiobookshelf/metadata"),
+        Path("backrest/cache"),
+        backrest_config,
+        backrest_data,
         Path("beszel/agent"),
         beszel_data,
         Path("beszel/socket"),
         Path("dozzle"),
         Path(photo_dir),
+        photo_backups,
         Path(photo_dir, "library"),
         Path("immich/cache"),
         Path("immich/model-cache"),
@@ -604,7 +712,14 @@ def _prepare_immich_permissions(
         migrate.ensure_dir_group_writable(path, puid, pgid)
     # Strip world permissions (2770) on directories holding private keys/auth DBs
     # when containers run non-root.
-    for private_dir in (st_config, beszel_data, ntfy_data, uptime_kuma_dir):
+    for private_dir in (
+        st_config,
+        backrest_config,
+        backrest_data,
+        beszel_data,
+        ntfy_data,
+        uptime_kuma_dir,
+    ):
         with contextlib.suppress(OSError):
             if private_dir.is_dir() and not private_dir.is_symlink():
                 mode = stat.S_IMODE(private_dir.stat().st_mode)
@@ -1460,11 +1575,15 @@ def _warn_container_permissions(
     podcast_dir: str = "",
     dl_dir: str = "",
     media_root: str = "",
+    backrest_repos_dir: str = "",
 ) -> None:
     """Warn if directories mounted by non-root user-mapped containers lack mediabox write access."""
     targets: list[tuple[Path, str, bool, bool]] = [
         # Walk audiobookshelf/ to catch legacy root-owned DB/config files from earlier releases.
         (Path("audiobookshelf"), "audiobookshelf", False, True),
+        (Path("backrest/cache"), "backrest", False, False),
+        (Path("backrest/config"), "backrest", False, False),
+        (Path("backrest/data"), "backrest", False, False),
         (Path("beszel/agent"), "beszel-agent", False, False),
         (Path("beszel/data"), "beszel", False, False),
         (Path("beszel/socket"), "beszel / beszel-agent", False, False),
@@ -1475,6 +1594,7 @@ def _warn_container_permissions(
         (Path("plex-meta-manager"), "kometa", False, False),
         (Path(book_dir, "Audio Books"), "audiobookshelf", False, False),
         (Path(photo_dir), "immich-server", False, False),
+        (Path(photo_dir, "backups"), "immich-server / backrest", False, False),
         (Path(photo_dir, "library"), "immich-server", False, False),
         (Path("immich/cache"), "immich-server", False, False),
         (Path("immich/model-cache"), "immich-machine-learning", False, False),
@@ -1517,6 +1637,15 @@ def _warn_container_permissions(
                     False,
                 )
             )
+    if backrest_repos_dir.strip():
+        targets.append(
+            (
+                Path(backrest_repos_dir),
+                "backrest (Restic repositories)",
+                True,
+                False,
+            )
+        )
     for path, service, suggest_group_write, check_tree in targets:
         truncated = False
         try:
@@ -2163,6 +2292,7 @@ def main(argv: list[str] | None = None) -> int:
             "PHOTODIR",
             "IMMICH_EXTERNAL_PHOTODIR",
             "MEDIAROOT",
+            "BACKREST_REPOS_DIR",
         )
     }
 
@@ -2186,8 +2316,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  PHOTO DATA (Immich):    {dirs['PHOTODIR']}")
         ext_display = dirs["IMMICH_EXTERNAL_PHOTODIR"] or "(not configured)"
         media_root_display = dirs["MEDIAROOT"] or "(not configured)"
+        backrest_repos_display = dirs["BACKREST_REPOS_DIR"] or "(not configured)"
         print(f"  EXTERNAL PHOTOS:        {ext_display}")
-        print(f"  UNIFIED MEDIA ROOT:     {media_root_display}\n")
+        print(f"  UNIFIED MEDIA ROOT:     {media_root_display}")
+        print(f"  BACKREST REPOS DIR:     {backrest_repos_display}\n")
         change_dirs = not sys_lib.prompt_yes_no(
             "Are these directories still correct?", default=True
         )
@@ -2286,6 +2418,24 @@ def main(argv: list[str] | None = None) -> int:
         dirs["MEDIAROOT"] = media_root
     else:
         dirs["MEDIAROOT"] = ""
+
+    backrest_repos_dir = dirs.get("BACKREST_REPOS_DIR", "").strip()
+    if backrest_repos_dir:
+        try:
+            validated_backrest_repos = migrate.validate_backrest_repos_dir(
+                Path(backrest_repos_dir).expanduser(),
+                repo_root=REPO_ROOT,
+                photo_dir=effective_photo_dir,
+                external_photo_dir=Path(external_photo_dir) if external_photo_dir else None,
+                media_root=Path(media_root) if media_root else None,
+            )
+        except ValueError as exc:
+            print(f"Error: invalid BACKREST_REPOS_DIR ({exc}).", file=sys.stderr)
+            return 1
+        backrest_repos_dir = str(validated_backrest_repos)
+        dirs["BACKREST_REPOS_DIR"] = backrest_repos_dir
+    else:
+        dirs["BACKREST_REPOS_DIR"] = ""
 
     import_source = _prompt_immich_import_source(
         dirs["PHOTODIR"],
@@ -2414,6 +2564,7 @@ def main(argv: list[str] | None = None) -> int:
             existing_compose_file=existing_compose_file,
             external_photo_dir=external_photo_dir,
             media_root=media_root,
+            backrest_repos_dir=backrest_repos_dir,
         )
         managed_values: list[tuple[str, str]] = []
         if compose_file is not None:
@@ -2437,6 +2588,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("PHOTODIR", dirs["PHOTODIR"]),
                 ("IMMICH_EXTERNAL_PHOTODIR", external_photo_dir),
                 ("MEDIAROOT", media_root),
+                ("BACKREST_REPOS_DIR", backrest_repos_dir),
                 ("PIAUNAME", piauname),
                 ("PIAPASS", piapass),
                 ("CIDR_ADDRESS", lannet),
@@ -2462,6 +2614,7 @@ def main(argv: list[str] | None = None) -> int:
             podcast_dir=dirs["PODCASTDIR"],
             dl_dir=dirs["DLDIR"],
             media_root=media_root,
+            backrest_repos_dir=backrest_repos_dir,
         )
         legacy_completed = Path(dirs["DLDIR"], "completed")
         if legacy_completed.is_dir() and not legacy_completed.is_symlink():

@@ -50,6 +50,13 @@
 
 
 - Managing:
+    - Backrest:
+        icon: "backrest.png"
+        href: "http://locip:9898"
+        ping: "http://locip:9898"
+        description: Restic Backup Manager
+        server: my-docker
+        container: backrest
     - LazyLibrarian:
         icon: "lazylibrarian.png"
         href: "http://locip:5299"

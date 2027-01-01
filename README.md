@@ -5,6 +5,7 @@ Mediabox is an all Docker Container based media aggregator stack.
 Components include:
 
 *   [AudioBookShelf](https://www.audiobookshelf.org)
+*   [Backrest Restic Web UI](https://garethgeorge.github.io/backrest/)
 *   [Beszel system & container monitoring](https://beszel.dev/)
 *   [Deluge torrent client (routed via Gluetun VPN)](http://deluge-torrent.org/)
 *   [Docker Socket Proxy](https://github.com/Tecnativa/docker-socket-proxy)
@@ -99,7 +100,7 @@ On first setup, `mediabox.py` prompts for:
 
 2.  An optional Plex Claim Token from [plex.tv/claim](https://www.plex.tv/claim) to claim a new server on first boot.
 
-3.  Paths for downloads, TV, miscellaneous files, movies, music, books, podcasts, managed photo storage for Immich (`PHOTODIR`, kept separate from any existing photo archive), an optional external photo library (`IMMICH_EXTERNAL_PHOTODIR`, mounted read-write in place inside `immich-server` and `syncthing`), and an optional unified `/data` media root (`MEDIAROOT`, enabling hardlinks and atomic moves across downloaders, `*arr`, and Plex via `docker-compose.unified-media.yml`). Press Tab to autocomplete paths, enter `?` to browse folders interactively, or press Enter to use default directories under the repository (or skip optional overlays).
+3.  Paths for downloads, TV, miscellaneous files, movies, music, books, podcasts, managed photo storage for Immich (`PHOTODIR`, kept separate from any existing photo archive), an optional external photo library (`IMMICH_EXTERNAL_PHOTODIR`, mounted read-write in place inside `immich-server` and `syncthing`), an optional unified `/data` media root (`MEDIAROOT`, enabling hardlinks and atomic moves across downloaders, `*arr`, and Plex via `docker-compose.unified-media.yml`), and an optional Restic repository directory (`BACKREST_REPOS_DIR`, mounted at `/repos` in `backrest` via `docker-compose.backrest-repos.yml`). Press Tab to autocomplete paths, enter `?` to browse folders interactively, or press Enter to use default directories under the repository (or skip optional overlays).
 
 4.  A username and password for the Deluge daemon.
 
@@ -169,6 +170,13 @@ WUD checks container images every six hours and automatically updates Compose-ma
 - **ntfy** (`http://<IP_ADDRESS>:2586`, LAN-only): Runs with `deny-all` default access. `mediabox.py` generates an admin account and publish token in `ntfy/.env` (`chmod 600`) and wires WUD update notifications (`wud/.env`) and `change_vpn.sh --if-unhealthy` failure alerts automatically. Sign in at `http://<IP_ADDRESS>:2586` (or via `tailscale serve --bg --https=2586 http://<IP_ADDRESS>:2586` in the ntfy mobile app) using `NTFY_ADMIN_USER` / `NTFY_ADMIN_PASSWORD` from `ntfy/.env` and subscribe to `NTFY_TOPIC` (default `mediabox`).
 - **Beszel → ntfy**: Under Beszel **Settings → Notifications**, add Shoutrrr URL `ntfy://:<NTFY_TOKEN>@ntfy:8080/<NTFY_TOPIC>?scheme=http` using values from `ntfy/.env`.
 - **Uptime Kuma** (`http://<IP_ADDRESS>:3001`, LAN-only): Create an admin account on first visit, add monitors (for example `http://ntfy:8080/v1/health`, `http://beszel:8090`, `http://radarr:7878`, `http://sonarr:8989`, `http://<IP_ADDRESS>:2283`), and configure an **Ntfy** notification provider pointing to `http://ntfy:8080` with **Access Token** authentication (`NTFY_TOKEN` from `ntfy/.env`). For the Homepage widget, create a Status Page in Uptime Kuma, set its slug as `HOMEPAGE_VAR_UPTIME_KUMA_SLUG` in `homepage/.env`, and recreate Homepage.
+
+### Backrest (Restic Backups)
+
+- **Setup** (`http://<IP_ADDRESS>:9898`, LAN-only): Create an admin login on first visit. Backrest mounts `${PHOTODIR}/backups` read-only at `/userdata/immich-backups` (Immich's automated PostgreSQL dumps). Set `BACKREST_REPOS_DIR` during `./mediabox.sh` to mount local/NAS Restic repositories at `/repos` via `docker-compose.backrest-repos.yml` (`backrest` is excluded from WUD auto-recreate so `/repos` is never dropped; update manually with `docker compose pull backrest && docker compose up -d backrest`).
+- **Shared laptop Restic repo safety**: Browse and restore snapshots on demand, and schedule `check` / `prune` jobs outside your laptop's backup window. Never run `unlock` in Backrest while a laptop backup is actively running.
+- **Daily Mediabox snapshots**: Mount any extra read-only app config folders (for example `./radarr:/userdata/radarr:ro`) via `docker-compose.override.yml`. Never mount live `immich/postgres` — back up `/userdata/immich-backups` instead. Generated `chmod 600` `.env` files are owned by the setup operator rather than `mediabox`, so Backrest cannot read them directly.
+- **Notifications**: Add Shoutrrr URL `ntfy://:<NTFY_TOKEN>@ntfy:8080/<NTFY_TOPIC>?scheme=http` in Backrest's repository or plan hooks (using values from `ntfy/.env`).
 
 ### Kometa Quickstart
 

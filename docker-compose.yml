@@ -46,6 +46,42 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
+    # BACKREST (Restic Web UI)
+    # ----------------------------------------
+    backrest:
+        image: garethgeorge/backrest:latest
+        container_name: backrest
+        hostname: ${HOSTNAME}
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        labels:
+            # Watch for updates in WUD, but skip auto-recreate because WUD reads only
+            # docker-compose.yml and would drop docker-compose.backrest-repos.yml's
+            # /repos:rw mount.
+            - wud.watch=true
+            - wud.trigger.exclude=dockercompose.local
+        environment:
+            - BACKREST_PORT=0.0.0.0:9898
+            - BACKREST_DATA=/data
+            - BACKREST_CONFIG=/config/config.json
+            - XDG_CACHE_HOME=/cache
+            - TZ=${TZ}
+        ports:
+            - '${IP_ADDRESS}:9898:9898'
+        volumes:
+            - './backrest/data:/data'
+            - './backrest/config:/config'
+            - './backrest/cache:/cache'
+            # Read-only mount for Immich's automated PostgreSQL dumps.
+            - '${PHOTODIR}/backups:/userdata/immich-backups:ro'
+            - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
     # BESZEL (Hub)
     # ----------------------------------------
     beszel:

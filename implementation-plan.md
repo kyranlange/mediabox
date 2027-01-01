@@ -70,7 +70,7 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
   - Add **ntfy** (`binwiederhier/ntfy`, **Apache-2.0 / GPLv2**) bound to `${IP_ADDRESS}` with auth/access control configured.
   - Add **Uptime Kuma** (`louislam/uptime-kuma`, **MIT**) with Homepage widget.
   - Wire optional ntfy triggers into WUD (notifying on updates for excluded containers: `gluetun`, `immich-server`, `immich-machine-learning`, `syncthing`), `change_vpn.sh --if-unhealthy` failures, Beszel, and Backrest.
-- [ ] **P3-3: Add Backrest (Restic Web UI)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`, `architecture.md`)
+- [x] **P3-3: Add Backrest (Restic Web UI)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`, `architecture.md`)
   - Add **Backrest** (`garethgeorge/backrest`, **GPLv3**) running non-root (`${PUID}:${PGID}`) with `no-new-privileges:true`, optional mount for the laptop's existing Restic repo on the NAS (browse/restore/check/prune without interfering with laptop backup locks), and optional daily encrypted snapshots of Mediabox DBs/configs (e.g. `${PHOTODIR}/backups`, `*arr` configs, `*.env`) alongside existing weekly `rdiff-backup`.
 
 ### Phase 4: Media Stack Upgrades & Automation

@@ -1,0 +1,10 @@
+## Optional Docker Compose overlay for local/NAS Restic repositories in Backrest.
+## Activated automatically via COMPOSE_FILE in .env by mediabox.py when
+## BACKREST_REPOS_DIR is configured.
+
+services:
+    backrest:
+        volumes:
+            # Read-write mount lets Backrest browse, restore, check, prune, and write
+            # Restic repositories stored on the NAS.
+            - '${BACKREST_REPOS_DIR}:/repos:rw'
