@@ -6,6 +6,7 @@ Components include:
 
 *   [AudioBookShelf](https://www.audiobookshelf.org)
 *   [Backrest Restic Web UI](https://garethgeorge.github.io/backrest/)
+*   [Bazarr subtitle manager](https://www.bazarr.media/)
 *   [Beszel system & container monitoring](https://beszel.dev/)
 *   [Deluge torrent client (routed via Gluetun VPN)](http://deluge-torrent.org/)
 *   [Docker Socket Proxy](https://github.com/Tecnativa/docker-socket-proxy)
@@ -121,7 +122,7 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, Prowlarr, Seerr, SABnzbd, Tautulli, Plex, and Syncthing without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
+Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, Bazarr, Prowlarr, Seerr, SABnzbd, Tautulli, Plex, and Syncthing without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
 
 If setup warns that it could not create a Speedtest token, create one with **Read Results** access at each tracker, then add it to `homepage/.env`:
 

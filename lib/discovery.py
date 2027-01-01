@@ -30,7 +30,13 @@ _CONTAINER_CAT_SH = (
 )
 
 ConfigFormat = Literal[
-    "servarr_xml", "sabnzbd_ini", "tautulli_ini", "plex_xml", "syncthing_xml", "seerr_json"
+    "servarr_xml",
+    "sabnzbd_ini",
+    "tautulli_ini",
+    "plex_xml",
+    "syncthing_xml",
+    "seerr_json",
+    "bazarr_yaml",
 ]
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[bytes]]
 
@@ -97,6 +103,15 @@ SERVICE_KEY_SOURCES: tuple[ServiceKeySource, ...] = (
         container_path="/app/config/settings.json",
         format="seerr_json",
         homepage_var="HOMEPAGE_VAR_SEERR_API_KEY",
+        kometa_section=None,
+    ),
+    ServiceKeySource(
+        service="bazarr",
+        host_relpath=Path("bazarr/config/config.yaml"),
+        container="bazarr",
+        container_path="/config/config/config.yaml",
+        format="bazarr_yaml",
+        homepage_var="HOMEPAGE_VAR_BAZARR_API_KEY",
         kometa_section=None,
     ),
     ServiceKeySource(
@@ -231,6 +246,37 @@ def parse_seerr_api_key(text: str) -> str | None:
     return value if _is_valid_api_key(value) else None
 
 
+def parse_bazarr_api_key(text: str) -> str | None:
+    """Extract auth.apikey from Bazarr config/config.yaml without PyYAML."""
+    in_auth = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        if indent == 0:
+            in_auth = stripped.split(":", 1)[0].strip() == "auth"
+            continue
+        if not in_auth or ":" not in stripped:
+            continue
+        key, raw_val = stripped.split(":", 1)
+        if key.strip() != "apikey":
+            continue
+        val = raw_val.strip()
+        if val.startswith(("'", '"')) and len(val) >= 2:
+            quote = val[0]
+            end = val.find(quote, 1)
+            if end == -1:
+                return None
+            val = val[1:end].strip()
+        else:
+            val = val.split("#", 1)[0].strip()
+            if val.lower() in ("", "null", "~"):
+                return None
+        return val if _is_valid_api_key(val) else None
+    return None
+
+
 def _parse_service_config(source: ServiceKeySource, text: str) -> str | None:
     if source.format == "servarr_xml":
         return parse_servarr_api_key(text)
@@ -242,6 +288,8 @@ def _parse_service_config(source: ServiceKeySource, text: str) -> str | None:
         return parse_syncthing_api_key(text)
     if source.format == "seerr_json":
         return parse_seerr_api_key(text)
+    if source.format == "bazarr_yaml":
+        return parse_bazarr_api_key(text)
     return parse_plex_token(text)
 
 

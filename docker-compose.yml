@@ -82,6 +82,28 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
+    # BAZARR
+    # ----------------------------------------
+    bazarr:
+        image: lscr.io/linuxserver/bazarr:latest
+        container_name: bazarr
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        ports:
+            - '${IP_ADDRESS}:6767:6767'
+        environment:
+            - PUID=${PUID}
+            - PGID=${PGID}
+            - TZ=${TZ}
+        volumes:
+            - './bazarr:/config'
+            - '${MOVIEDIR}:/movies'
+            - '${TVDIR}:/tv'
+            - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
     # BESZEL (Hub)
     # ----------------------------------------
     beszel:

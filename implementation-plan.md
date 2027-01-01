@@ -81,8 +81,8 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
   - Added **Prowlarr** (`lscr.io/linuxserver/prowlarr:latest`, **GPL-3.0**) side-by-side alongside `jackett` (`:9696` vs `:9117`) with `config.xml` `<ApiKey>` auto-discovery, Homepage widget (`prep/icons/prowlarr.png` bundled), `/api/v1/notification` `ntfy` wiring, FlareSolverr proxy docs, and secret-free Jackett indexer checklist; retire `jackett` via `LEGACY_CONTAINERS` in a follow-up commit once indexers are migrated.
 - [x] **P4-2: Replace Ombi with Seerr** (`docker-compose.yml`, `mediabox.py`, `lib/migrate.py`, `lib/discovery.py`, `prep/services.yaml`, `README.md`)
   - Retired `ombi` via `LEGACY_CONTAINERS` and added **Seerr** (`ghcr.io/seerr-team/seerr:latest`, **MIT**, `:5055`, non-root `init: true`, `seerr/config` tightened to `2770`) with `settings.json` API key auto-discovery and Homepage widget (`HOMEPAGE_VAR_SEERR_API_KEY`).
-- [ ] **P4-3: Add Bazarr (subtitles)** (`docker-compose.yml`, `mediabox.py`, `lib/discovery.py`, `prep/services.yaml`, `README.md`)
-  - Add **Bazarr** (`lscr.io/linuxserver/bazarr:latest`, **GPL-3.0**) mounted to `${MOVIEDIR}` and `${TVDIR}` with Homepage widget and API key auto-discovery.
+- [x] **P4-3: Add Bazarr (subtitles)** (`docker-compose.yml`, `docker-compose.unified-media.yml`, `mediabox.py`, `lib/discovery.py`, `prep/services.yaml`, `README.md`)
+  - Added **Bazarr** (`lscr.io/linuxserver/bazarr:latest`, **GPL-3.0**, `:6767`, `${MOVIEDIR}:/movies`, `${TVDIR}:/tv`, unified `/data` overlay) with `config/config.yaml` `auth.apikey` auto-discovery and Homepage widget (`HOMEPAGE_VAR_BAZARR_API_KEY`).
 - [ ] **P4-4: Add Cleanuparr (queue hygiene)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)
   - Add **Cleanuparr** (`Cleanuparr/Cleanuparr`, **GPL-3.0**) to clear stalled/failed/malicious downloads across Deluge and `*arr`.
 - [ ] **P4-5: Add TRaSH Guides sync (Recyclarr / Profilarr)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)

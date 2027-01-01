@@ -68,6 +68,17 @@
         description: Restic Backup Manager
         server: my-docker
         container: backrest
+    - Bazarr:
+        icon: "bazarr.png"
+        href: "http://locip:6767"
+        ping: "http://locip:6767"
+        description: Subtitle Management
+        server: my-docker
+        container: bazarr
+        widget:
+            type: bazarr
+            url: http://locip:6767
+            key: "{{HOMEPAGE_VAR_BAZARR_API_KEY}}"
     - LazyLibrarian:
         icon: "lazylibrarian.png"
         href: "http://locip:5299"

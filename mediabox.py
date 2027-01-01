@@ -52,6 +52,7 @@ SERVICE_DIRS: tuple[str, ...] = (
     "backrest/cache",
     "backrest/config",
     "backrest/data",
+    "bazarr",
     "beszel/agent",
     "beszel/data",
     "beszel/socket",

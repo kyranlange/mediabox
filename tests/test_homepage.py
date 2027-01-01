@@ -149,6 +149,22 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn('key: "{{HOMEPAGE_VAR_SEERR_API_KEY}}"', seerr_block)
         self.assertIn("HOMEPAGE_VAR_SEERR_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
 
+    def test_bazarr_service_card_uses_widget_and_api_key(self):
+        services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
+        text = services_yaml.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^    - Bazarr:\n(.*?)(?=^    - |\Z)", text)
+        self.assertIsNotNone(match, "Bazarr service card missing from prep/services.yaml")
+        assert match is not None
+        bazarr_block = match.group(1)
+        self.assertIn('icon: "bazarr.png"', bazarr_block)
+        self.assertIn('href: "http://locip:6767"', bazarr_block)
+        self.assertIn('ping: "http://locip:6767"', bazarr_block)
+        self.assertIn("container: bazarr", bazarr_block)
+        self.assertIn("type: bazarr", bazarr_block)
+        self.assertIn("url: http://locip:6767", bazarr_block)
+        self.assertIn('key: "{{HOMEPAGE_VAR_BAZARR_API_KEY}}"', bazarr_block)
+        self.assertIn("HOMEPAGE_VAR_BAZARR_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
+
     def test_prep_docker_yaml_uses_internal_dockerproxy_service_name(self):
         docker_yaml = Path(__file__).resolve().parent.parent / "prep" / "docker.yaml"
         text = docker_yaml.read_text(encoding="utf-8")

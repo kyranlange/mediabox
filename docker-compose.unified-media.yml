@@ -12,6 +12,10 @@
 ## Docker may create empty mountpoint directories for them inside ${MEDIAROOT}.
 
 services:
+    bazarr:
+        volumes:
+            - '${MEDIAROOT}:/data'
+
     deluge:
         volumes:
             - '${MEDIAROOT}:/data'

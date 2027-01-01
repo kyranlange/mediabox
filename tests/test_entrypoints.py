@@ -5630,5 +5630,43 @@ class TestPhase4SeerrReplacesOmbi(unittest.TestCase):
                 os.chdir(orig)
 
 
+class TestPhase4Bazarr(unittest.TestCase):
+    def test_compose_unified_media_gitignore_and_service_dirs_include_bazarr(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("\n    bazarr:\n", compose_text)
+
+        backrest_idx = compose_text.index("\n    backrest:\n")
+        bazarr_idx = compose_text.index("\n    bazarr:\n")
+        beszel_idx = compose_text.index("\n    beszel:\n")
+        self.assertLess(backrest_idx, bazarr_idx)
+        self.assertLess(bazarr_idx, beszel_idx)
+
+        block = compose_text[bazarr_idx:beszel_idx]
+        for expected in (
+            "image: lscr.io/linuxserver/bazarr:latest",
+            "container_name: bazarr",
+            "logging: *default-logging",
+            "- mediabox",
+            "'${IP_ADDRESS}:6767:6767'",
+            "PUID=${PUID}",
+            "PGID=${PGID}",
+            "TZ=${TZ}",
+            "'./bazarr:/config'",
+            "'${MOVIEDIR}:/movies'",
+            "'${TVDIR}:/tv'",
+            "'/etc/localtime:/etc/localtime:ro'",
+        ):
+            self.assertIn(expected, block)
+
+        unified_text = (repo_root / "docker-compose.unified-media.yml").read_text(encoding="utf-8")
+        bazarr_unified = unified_text.split("    bazarr:\n", 1)[1].split("\n\n    ", 1)[0]
+        self.assertIn("'${MEDIAROOT}:/data'", bazarr_unified)
+
+        self.assertIn("bazarr", mediabox.SERVICE_DIRS)
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("bazarr", gitignore_lines)
+
+
 if __name__ == "__main__":
     unittest.main()

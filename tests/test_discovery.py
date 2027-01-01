@@ -116,6 +116,33 @@ class TestKeyParsers(unittest.TestCase):
             with self.subTest(payload=invalid):
                 self.assertIsNone(discovery.parse_seerr_api_key(invalid))
 
+    def test_parse_bazarr_api_key(self):
+        self.assertEqual(
+            discovery.parse_bazarr_api_key(
+                "general:\n  port: 6767\nauth:\n  apikey: bazarr_key_123\n  type: null\n"
+            ),
+            "bazarr_key_123",
+        )
+        self.assertEqual(
+            discovery.parse_bazarr_api_key(
+                'auth:\n  apikey: "bazarr_quoted_456"\nother:\n  apikey: wrong\n'  # gitleaks:allow
+            ),
+            "bazarr_quoted_456",
+        )
+        self.assertEqual(
+            discovery.parse_bazarr_api_key("auth:\n  apikey: 'bazarr_single_789'\n"),
+            "bazarr_single_789",
+        )
+        for invalid in (
+            "other:\n  apikey: wrong_section\n",
+            "auth:\n  apikey: ''\n",
+            "auth:\n  apikey: null\n",
+            "auth:\n  apikey: ~  # comment\n",
+            "auth:\n  apikey: bad space\n",
+        ):
+            with self.subTest(payload=invalid):
+                self.assertIsNone(discovery.parse_bazarr_api_key(invalid))
+
 
 class TestDiscoverServiceApiKeys(unittest.TestCase):
     def setUp(self):
@@ -515,6 +542,24 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
             self.root, puid=112, pgid=113, needed_services={"seerr"}, wait_timeout=0.0
         )
         self.assertEqual(res.keys, {"seerr": "seerr_key_9"})
+        self.assertEqual(res.warnings, [])
+
+    def test_discovers_bazarr_api_key_from_config_yaml(self):
+        self._write_file("bazarr/config/config.yaml", "auth:\n  apikey: bazarr_key_10\n")
+
+        sources_by_name = {src.service: src for src in discovery.SERVICE_KEY_SOURCES}
+        self.assertIn("bazarr", sources_by_name)
+        bazarr_src = sources_by_name["bazarr"]
+        self.assertEqual(bazarr_src.homepage_var, "HOMEPAGE_VAR_BAZARR_API_KEY")
+        self.assertEqual(bazarr_src.host_relpath, Path("bazarr/config/config.yaml"))
+        self.assertEqual(bazarr_src.container, "bazarr")
+        self.assertEqual(bazarr_src.container_path, "/config/config/config.yaml")
+        self.assertEqual(bazarr_src.format, "bazarr_yaml")
+
+        res = discovery.discover_service_api_keys(
+            self.root, puid=112, pgid=113, needed_services={"bazarr"}, wait_timeout=0.0
+        )
+        self.assertEqual(res.keys, {"bazarr": "bazarr_key_10"})
         self.assertEqual(res.warnings, [])
 
 
