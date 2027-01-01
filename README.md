@@ -8,6 +8,7 @@ Components include:
 *   [Backrest Restic Web UI](https://garethgeorge.github.io/backrest/)
 *   [Bazarr subtitle manager](https://www.bazarr.media/)
 *   [Beszel system & container monitoring](https://beszel.dev/)
+*   [Cleanuparr queue & download hygiene](https://github.com/Cleanuparr/Cleanuparr)
 *   [Deluge torrent client (routed via Gluetun VPN)](http://deluge-torrent.org/)
 *   [Docker Socket Proxy](https://github.com/Tecnativa/docker-socket-proxy)
 *   [Dozzle live container log viewer](https://dozzle.dev/)

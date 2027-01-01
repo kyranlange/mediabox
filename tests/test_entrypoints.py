@@ -5668,5 +5668,55 @@ class TestPhase4Bazarr(unittest.TestCase):
         self.assertIn("bazarr", gitignore_lines)
 
 
+class TestPhase4Cleanuparr(unittest.TestCase):
+    def test_compose_gitignore_and_service_dirs_include_cleanuparr(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("\n    cleanuparr:\n", compose_text)
+
+        beszel_agent_idx = compose_text.index("\n    beszel-agent:\n")
+        cleanuparr_idx = compose_text.index("\n    cleanuparr:\n")
+        deluge_idx = compose_text.index("\n    deluge:\n")
+        self.assertLess(beszel_agent_idx, cleanuparr_idx)
+        self.assertLess(cleanuparr_idx, deluge_idx)
+
+        block = compose_text[cleanuparr_idx:deluge_idx]
+        for expected in (
+            "image: ghcr.io/cleanuparr/cleanuparr:latest",
+            "container_name: cleanuparr",
+            "logging: *default-logging",
+            "- mediabox",
+            "'${IP_ADDRESS}:11011:11011'",
+            "PORT=11011",
+            "PUID=${PUID}",
+            "PGID=${PGID}",
+            "TZ=${TZ}",
+            "'./cleanuparr:/config'",
+            "'/etc/localtime:/etc/localtime:ro'",
+            "http://127.0.0.1:11011/health",
+        ):
+            self.assertIn(expected, block)
+
+        self.assertIn("cleanuparr", mediabox.SERVICE_DIRS)
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("cleanuparr", gitignore_lines)
+
+    def test_prepare_permissions_tightens_cleanuparr_dir_to_2770(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            cleanuparr_dir = root / "cleanuparr"
+            cleanuparr_dir.mkdir()
+            os.chmod(cleanuparr_dir, 0o755)
+            photo_dir = root / "photos"
+            photo_dir.mkdir()
+            os.chdir(root)
+            try:
+                mediabox._prepare_immich_permissions(os.getuid(), os.getgid(), str(photo_dir))
+                self.assertEqual(stat.S_IMODE(cleanuparr_dir.stat().st_mode) & 0o007, 0)
+            finally:
+                os.chdir(orig)
+
+
 if __name__ == "__main__":
     unittest.main()

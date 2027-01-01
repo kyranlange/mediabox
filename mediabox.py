@@ -56,6 +56,7 @@ SERVICE_DIRS: tuple[str, ...] = (
     "beszel/agent",
     "beszel/data",
     "beszel/socket",
+    "cleanuparr",
     "delugevpn/config",
     "dozzle",
     "flaresolverr",
@@ -676,6 +677,7 @@ def _prepare_immich_permissions(
     backrest_config = Path("backrest/config")
     backrest_data = Path("backrest/data")
     beszel_data = Path("beszel/data")
+    cleanuparr_dir = Path("cleanuparr")
     ntfy_data = Path("ntfy/data")
     seerr_config = Path("seerr/config")
     uptime_kuma_dir = Path("uptime-kuma")
@@ -691,6 +693,7 @@ def _prepare_immich_permissions(
         Path("beszel/agent"),
         beszel_data,
         Path("beszel/socket"),
+        cleanuparr_dir,
         Path("dozzle"),
         Path(photo_dir),
         photo_backups,
@@ -725,6 +728,7 @@ def _prepare_immich_permissions(
         backrest_data,
         beszel_data,
         Path("beszel/socket"),
+        cleanuparr_dir,
         Path("ntfy/cache"),
         ntfy_data,
         seerr_config,
@@ -1634,6 +1638,7 @@ def _warn_container_permissions(
         (Path("beszel/agent"), "beszel-agent", False, False),
         (Path("beszel/data"), "beszel", False, False),
         (Path("beszel/socket"), "beszel / beszel-agent", False, False),
+        (Path("cleanuparr"), "cleanuparr", False, False),
         (Path("dozzle"), "dozzle", False, False),
         (Path("metube"), "metube", False, False),
         (Path("ntfy/cache"), "ntfy", False, False),

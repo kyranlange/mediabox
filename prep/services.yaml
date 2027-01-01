@@ -79,6 +79,13 @@
             type: bazarr
             url: http://locip:6767
             key: "{{HOMEPAGE_VAR_BAZARR_API_KEY}}"
+    - Cleanuparr:
+        icon: "cleanuparr.png"
+        href: "http://locip:11011"
+        ping: "http://locip:11011/health"
+        description: Queue & Download Hygiene
+        server: my-docker
+        container: cleanuparr
     - LazyLibrarian:
         icon: "lazylibrarian.png"
         href: "http://locip:5299"

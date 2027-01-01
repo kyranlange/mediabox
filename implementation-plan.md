@@ -83,8 +83,8 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
   - Retired `ombi` via `LEGACY_CONTAINERS` and added **Seerr** (`ghcr.io/seerr-team/seerr:latest`, **MIT**, `:5055`, non-root `init: true`, `seerr/config` tightened to `2770`) with `settings.json` API key auto-discovery and Homepage widget (`HOMEPAGE_VAR_SEERR_API_KEY`).
 - [x] **P4-3: Add Bazarr (subtitles)** (`docker-compose.yml`, `docker-compose.unified-media.yml`, `mediabox.py`, `lib/discovery.py`, `prep/services.yaml`, `README.md`)
   - Added **Bazarr** (`lscr.io/linuxserver/bazarr:latest`, **GPL-3.0**, `:6767`, `${MOVIEDIR}:/movies`, `${TVDIR}:/tv`, unified `/data` overlay) with `config/config.yaml` `auth.apikey` auto-discovery and Homepage widget (`HOMEPAGE_VAR_BAZARR_API_KEY`).
-- [ ] **P4-4: Add Cleanuparr (queue hygiene)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)
-  - Add **Cleanuparr** (`Cleanuparr/Cleanuparr`, **GPL-3.0**) to clear stalled/failed/malicious downloads across Deluge and `*arr`.
+- [x] **P4-4: Add Cleanuparr (queue hygiene)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)
+  - Added **Cleanuparr** (`ghcr.io/cleanuparr/cleanuparr:latest`, **GPL-3.0-or-later**, `:11011`, `./cleanuparr:/config` tightened to mode `2770`, no default `/downloads` mount, Homepage card).
 - [ ] **P4-5: Add TRaSH Guides sync (Recyclarr / Profilarr)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)
   - Evaluate **Profilarr** (Web UI, **MIT**) vs **Recyclarr** (YAML/CLI, **MIT**) before wiring both — do not enable both against the same Sonarr/Radarr instance simultaneously, as they manage the same custom formats and quality profiles and will overwrite each other. Pick the preferred UI/workflow (or clearly document single-owner usage) and integrate cleanly.
 

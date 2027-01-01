@@ -165,6 +165,18 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn('key: "{{HOMEPAGE_VAR_BAZARR_API_KEY}}"', bazarr_block)
         self.assertIn("HOMEPAGE_VAR_BAZARR_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
 
+    def test_cleanuparr_service_card_present(self):
+        services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
+        text = services_yaml.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^    - Cleanuparr:\n(.*?)(?=^    - |\Z)", text)
+        self.assertIsNotNone(match, "Cleanuparr service card missing from prep/services.yaml")
+        assert match is not None
+        cleanuparr_block = match.group(1)
+        self.assertIn('icon: "cleanuparr.png"', cleanuparr_block)
+        self.assertIn('href: "http://locip:11011"', cleanuparr_block)
+        self.assertIn('ping: "http://locip:11011/health"', cleanuparr_block)
+        self.assertIn("container: cleanuparr", cleanuparr_block)
+
     def test_prep_docker_yaml_uses_internal_dockerproxy_service_name(self):
         docker_yaml = Path(__file__).resolve().parent.parent / "prep" / "docker.yaml"
         text = docker_yaml.read_text(encoding="utf-8")

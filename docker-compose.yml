@@ -159,6 +159,34 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
+    # CLEANUPARR
+    # ----------------------------------------
+    cleanuparr:
+        image: ghcr.io/cleanuparr/cleanuparr:latest
+        container_name: cleanuparr
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        ports:
+            - '${IP_ADDRESS}:11011:11011'
+        environment:
+            - PORT=11011
+            - PUID=${PUID}
+            - PGID=${PGID}
+            - UMASK=022
+            - TZ=${TZ}
+        volumes:
+            - './cleanuparr:/config'
+            - '/etc/localtime:/etc/localtime:ro'
+        healthcheck:
+            test: ["CMD", "curl", "-f", "http://127.0.0.1:11011/health"]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 30s
+
+    # ----------------------------------------
     # DELUGE
     # ----------------------------------------
     deluge:
