@@ -68,7 +68,7 @@ _DIR_ENV_KEYS: tuple[str, ...] = (
 _SERVICES_HEADER_RE = re.compile(r"^services:\s*(?:#.*)?$")
 _SERVICE_NAME_RE = re.compile(r"^( +)([a-zA-Z0-9][a-zA-Z0-9_.-]*):\s*(?:#.*)?$")
 # Gluetun writes the active PIA forwarded port here without needing basic-auth HTTP credentials.
-_GLUETUN_PORT_FORWARD_FILE = "/tmp/gluetun/forwarded_port"
+_GLUETUN_PORT_FORWARD_FILE = "/tmp/gluetun/forwarded_port"  # noqa: S108
 _WUD_EXCLUDE_LABEL_KEY = "wud.trigger.exclude"
 _WUD_EXCLUDE_LABEL_VALUE = "dockercompose.local"
 _ADDUSER_REMEDIATION = (
@@ -323,17 +323,28 @@ def check_mount_permissions(
     abs_st, abs_err = _safe_lstat(abs_dir)
     if abs_err is not None:
         uninspectable.append("audiobookshelf")
-    elif abs_st is not None and not stat.S_ISLNK(abs_st.st_mode) and stat.S_ISDIR(abs_st.st_mode):
-        try:
-            ok, truncated = migrate.check_tree_writable_by_ids(abs_dir, uid, gid)
-            if not ok:
+    elif abs_st is not None:
+        if stat.S_ISLNK(abs_st.st_mode):
+            try:
+                abs_dir = abs_dir.resolve(strict=True)
+            except (OSError, RuntimeError):
+                uninspectable.append("audiobookshelf")
+                abs_st = None
+            else:
+                abs_st, abs_err = _safe_lstat(abs_dir)
+                if abs_err is not None or abs_st is None:
+                    uninspectable.append("audiobookshelf")
+        if abs_st is not None and stat.S_ISDIR(abs_st.st_mode):
+            try:
+                ok, truncated = migrate.check_tree_writable_by_ids(abs_dir, uid, gid)
+                if not ok:
+                    unwritable.append((abs_dir, "audiobookshelf"))
+                elif truncated:
+                    truncated_dirs.append((abs_dir, "audiobookshelf"))
+            except PermissionError:
+                uninspectable.append("audiobookshelf")
+            except OSError:
                 unwritable.append((abs_dir, "audiobookshelf"))
-            elif truncated:
-                truncated_dirs.append((abs_dir, "audiobookshelf"))
-        except PermissionError:
-            uninspectable.append("audiobookshelf")
-        except OSError:
-            unwritable.append((abs_dir, "audiobookshelf"))
 
     candidates: list[tuple[Path, str]] = [(repo_root / rel, rel) for rel in REPO_MOUNT_DIRS]
     photo_dir = dirs.get("PHOTODIR", "").strip()
@@ -366,7 +377,9 @@ def check_mount_permissions(
         )
     media_root = dirs.get("MEDIAROOT", "").strip()
     if media_root:
-        candidates.extend((path, str(path)) for path in storage_lib.unified_media_mount_paths(media_root))
+        candidates.extend(
+            (path, str(path)) for path in storage_lib.unified_media_mount_paths(media_root)
+        )
     backrest_repos = dirs.get("BACKREST_REPOS_DIR", "").strip()
     if backrest_repos:
         candidates.append((Path(backrest_repos), backrest_repos))
@@ -376,7 +389,19 @@ def check_mount_permissions(
         if err is not None:
             uninspectable.append(label)
             continue
-        if st is None or stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        if st is None:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            try:
+                path = path.resolve(strict=True)
+            except (OSError, RuntimeError):
+                uninspectable.append(label)
+                continue
+            st, err = _safe_lstat(path)
+            if err is not None or st is None:
+                uninspectable.append(label)
+                continue
+        if not stat.S_ISDIR(st.st_mode):
             continue
         try:
             if not migrate.check_dir_writable_by_ids(path, uid, gid):
@@ -459,7 +484,9 @@ def check_gluetun_health(*, runner: CommandRunner | None = None) -> CheckResult:
     safe_health = _sanitize(health or "none")
     if state != "running" or health == "unhealthy":
         if state == "running" and health == "unhealthy":
-            remediation = "Run ./change_vpn.sh --if-unhealthy (or check 'docker compose logs gluetun')."
+            remediation = (
+                "Run ./change_vpn.sh --if-unhealthy (or check 'docker compose logs gluetun')."
+            )
         else:
             remediation = (
                 "Check 'docker compose logs gluetun' and recreate gluetun, deluge, sabnzbd, "
@@ -648,7 +675,9 @@ def check_wud_overlay_safety(repo_root: Path, *, compose_file: str = "") -> Chec
             try:
                 exists = resolved.is_file()
             except OSError as exc:
-                issues.append(f"COMPOSE_FILE entry unreadable: {safe_entry} ({_sanitize(str(exc))})")
+                issues.append(
+                    f"COMPOSE_FILE entry unreadable: {safe_entry} ({_sanitize(str(exc))})"
+                )
                 continue
             if not exists:
                 issues.append(f"COMPOSE_FILE entry missing: {safe_entry}")
@@ -761,7 +790,11 @@ def check_stale_legacy(
             if ovpn_err is not None:
                 warnings.append(f"could not inspect {rel_dir} ({_sanitize(str(ovpn_err))})")
                 continue
-            if ovpn_st is None or stat.S_ISLNK(ovpn_st.st_mode) or not stat.S_ISDIR(ovpn_st.st_mode):
+            if (
+                ovpn_st is None
+                or stat.S_ISLNK(ovpn_st.st_mode)
+                or not stat.S_ISDIR(ovpn_st.st_mode)
+            ):
                 continue
             try:
                 for entry in sorted(os.scandir(ovpn_dir), key=lambda item: item.name):

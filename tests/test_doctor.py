@@ -118,6 +118,33 @@ class TestDoctorChecks(unittest.TestCase):
         )
         self.assertEqual(dir_res.status, "FAIL")
 
+    def test_check_mount_permissions_checks_symlinked_repo_mount_targets(self):
+        target = self.root / "external-metube"
+        target.mkdir()
+        os.chmod(target, 0o500)
+        (self.root / "metube").symlink_to(target, target_is_directory=True)
+
+        result = doctor.check_mount_permissions(self.root, uid=1000, gid=1000, dirs={})
+
+        self.assertEqual(result.status, "FAIL")
+        self.assertIn("metube", result.summary)
+
+        abs_root = self.root / "audiobookshelf-symlink"
+        abs_root.mkdir()
+        abs_target = abs_root / "external-audiobookshelf"
+        abs_target.mkdir()
+        os.chmod(abs_target, 0o777)
+        database = abs_target / "absdatabase.sqlite"
+        database.write_text("db", encoding="utf-8")
+        os.chmod(database, 0o400)
+        (abs_root / "audiobookshelf").symlink_to(abs_target, target_is_directory=True)
+
+        abs_result = doctor.check_mount_permissions(abs_root, uid=1000, gid=1000, dirs={})
+
+        self.assertEqual(abs_result.status, "FAIL")
+        self.assertIn("audiobookshelf", abs_result.summary)
+        self.assertIn(str(abs_target), abs_result.remediation)
+
     def test_check_gluetun_health_reports_healthy_port_unhealthy_and_unavailable_docker(self):
         def healthy_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
             if args[:2] == ["docker", "inspect"]:
@@ -447,15 +474,15 @@ class TestDoctorChecks(unittest.TestCase):
         for label, bad_block in (
             (
                 "commented out",
-                "        labels:\n" '            # - "wud.trigger.exclude=dockercompose.local"\n',
+                '        labels:\n            # - "wud.trigger.exclude=dockercompose.local"\n',
             ),
             (
                 "suffixed value",
-                "        labels:\n" '            - "wud.trigger.exclude=dockercompose.local2"\n',
+                '        labels:\n            - "wud.trigger.exclude=dockercompose.local2"\n',
             ),
             (
                 "under environment",
-                "        environment:\n" '            - "wud.trigger.exclude=dockercompose.local"\n',
+                '        environment:\n            - "wud.trigger.exclude=dockercompose.local"\n',
             ),
         ):
             with self.subTest(label=label):
@@ -528,9 +555,7 @@ class TestDoctorChecks(unittest.TestCase):
                 "lib.doctor.migrate.check_tree_writable_by_ids",
                 return_value=(True, True),
             ):
-                res = doctor.check_mount_permissions(
-                    sub, uid=os.getuid(), gid=os.getgid(), dirs={}
-                )
+                res = doctor.check_mount_permissions(sub, uid=os.getuid(), gid=os.getgid(), dirs={})
             self.assertEqual(res.status, "WARN")
             self.assertTrue("1000" in res.summary or "truncat" in res.summary.lower())
 
@@ -540,9 +565,7 @@ class TestDoctorChecks(unittest.TestCase):
             metube.mkdir(parents=True)
             os.chmod(metube, 0o500)
             try:
-                res = doctor.check_mount_permissions(
-                    sub, uid=os.getuid(), gid=os.getgid(), dirs={}
-                )
+                res = doctor.check_mount_permissions(sub, uid=os.getuid(), gid=os.getgid(), dirs={})
                 self.assertEqual(res.status, "FAIL")
                 self.assertIn("metube", res.summary)
                 self.assertIn(shlex.quote(str(metube)), res.remediation)
