@@ -1,6 +1,7 @@
 """Unit tests for ntfy credential setup, WUD trigger sync, and alert delivery."""
 
 import http.server
+import json
 import os
 import socket
 import stat
@@ -414,6 +415,150 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
             sink_srv.server_close()
             redir_thread.join(timeout=2.0)
             sink_thread.join(timeout=2.0)
+
+    def test_wait_for_ntfy_ready_polls_health_endpoint_until_healthy(self):
+        class _HealthResp:
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+                self.status = 200
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        responses = iter(
+            [
+                OSError("starting"),
+                _HealthResp(b'{"healthy":false}'),
+                _HealthResp(b'{"healthy":true}'),
+            ]
+        )
+        seen_urls: list[str] = []
+
+        def fake_open(req, timeout=5.0):
+            seen_urls.append(req.full_url)
+            item = next(responses)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with (
+            mock.patch("lib.notify._open_ntfy_request", side_effect=fake_open),
+            mock.patch("lib.notify.time.sleep"),
+        ):
+            self.assertTrue(
+                notify_lib.wait_for_ntfy_ready(
+                    "http://192.168.1.50:2586", timeout=5.0, interval=0.01
+                )
+            )
+        self.assertEqual(seen_urls, ["http://192.168.1.50:2586/v1/health"] * 3)
+
+        # Returns False on timeout and skips network for invalid schemes.
+        with (
+            mock.patch("lib.notify._open_ntfy_request", side_effect=OSError("down")),
+            mock.patch("lib.notify.time.sleep"),
+        ):
+            self.assertFalse(
+                notify_lib.wait_for_ntfy_ready(
+                    "http://192.168.1.50:2586", timeout=0.01, interval=0.001
+                )
+            )
+
+        with mock.patch("lib.notify._open_ntfy_request") as open_req:
+            self.assertFalse(notify_lib.wait_for_ntfy_ready("file:///tmp", timeout=1.0))
+            open_req.assert_not_called()
+
+    def test_ensure_servarr_ntfy_notification_registers_high_signal_and_is_idempotent(self):
+        class _JsonResp:
+            def __init__(self, payload: object, status: int = 200) -> None:
+                self._body = json.dumps(payload).encode("utf-8")
+                self.status = status
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        # Already configured -> returns False without calling /schema or POST.
+        existing_calls: list[tuple[str, str]] = []
+
+        def fake_existing(req, timeout=10.0):
+            existing_calls.append((req.get_method(), req.full_url))
+            return _JsonResp([{"id": 1, "implementation": "Ntfy", "name": "Existing"}])
+
+        with mock.patch("lib.notify._open_ntfy_request", side_effect=fake_existing):
+            self.assertFalse(
+                notify_lib.ensure_servarr_ntfy_notification(
+                    "http://192.168.1.50:8989",
+                    "sonarr-key",
+                    topic="mediabox",
+                    token="tk_pub123",
+                )
+            )
+        self.assertEqual(existing_calls, [("GET", "http://192.168.1.50:8989/api/v3/notification")])
+
+        # Not configured -> fetches schema, posts high-signal settings, disables noisy events.
+        posted: dict[str, object] = {}
+        schema_template = [
+            {
+                "name": "",
+                "implementation": "Ntfy",
+                "configContract": "NtfySettings",
+                "onGrab": True,
+                "onDownload": True,
+                "onUpgrade": True,
+                "onHealthIssue": False,
+                "onManualInteractionRequired": False,
+                "fields": [
+                    {"name": "serverUrl", "type": "textbox", "value": ""},
+                    {"name": "topics", "type": "tag", "value": []},
+                    {"name": "accessToken", "type": "password", "value": ""},
+                ],
+            }
+        ]
+
+        def fake_create(req, timeout=10.0):
+            if req.get_method() == "GET" and req.full_url.endswith("/api/v3/notification"):
+                return _JsonResp([])
+            if req.get_method() == "GET" and req.full_url.endswith("/api/v3/notification/schema"):
+                return _JsonResp(schema_template)
+            if req.get_method() == "POST" and req.full_url.endswith("/api/v3/notification"):
+                posted["headers"] = {k.lower(): v for k, v in req.header_items()}
+                posted["body"] = json.loads(req.data.decode("utf-8"))
+                return _JsonResp({"id": 7}, status=201)
+            raise AssertionError(f"Unexpected request: {req.get_method()} {req.full_url}")
+
+        with mock.patch("lib.notify._open_ntfy_request", side_effect=fake_create):
+            self.assertTrue(
+                notify_lib.ensure_servarr_ntfy_notification(
+                    "http://192.168.1.50:8989",
+                    "sonarr-key",
+                    topic="mediabox",
+                    token="tk_pub123",
+                )
+            )
+
+        self.assertEqual(posted["headers"]["x-api-key"], "sonarr-key")  # type: ignore[index]
+        body = posted["body"]
+        assert isinstance(body, dict)
+        self.assertEqual(body["name"], "Mediabox ntfy")
+        self.assertTrue(body["onHealthIssue"])
+        self.assertTrue(body["onManualInteractionRequired"])
+        self.assertFalse(body["onGrab"])
+        self.assertFalse(body["onDownload"])
+        fields = {f["name"]: f["value"] for f in body["fields"]}
+        self.assertEqual(fields["serverUrl"], "http://ntfy:8080")
+        self.assertEqual(fields["topics"], ["mediabox"])
+        self.assertEqual(fields["accessToken"], "tk_pub123")
 
 
 if __name__ == "__main__":

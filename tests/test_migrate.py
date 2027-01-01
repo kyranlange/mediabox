@@ -1008,6 +1008,38 @@ class TestImmichStorageMigration(unittest.TestCase):
                         media_root=media_root,
                     )
 
+    def test_find_restic_repos_detects_root_and_child_repos_and_skips_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+
+            # Case 1: repo directly at root.
+            root_repo = base / "single-repo"
+            (root_repo / "data").mkdir(parents=True)
+            (root_repo / "keys").mkdir()
+            (root_repo / "config").write_text("cfg", encoding="utf-8")
+            self.assertEqual(migrate.find_restic_repos(root_repo), ["/repos"])
+
+            # Case 2: parent dir with child repos, non-repo dir, and symlinked repo.
+            parent = base / "repos-parent"
+            for name in ("laptop-backup", "mediabox-db"):
+                sub = parent / name
+                (sub / "data").mkdir(parents=True)
+                (sub / "keys").mkdir()
+                (sub / "config").write_text("cfg", encoding="utf-8")
+            (parent / "notes" / "data").mkdir(parents=True)
+            (parent / "notes" / "config").write_text("not-a-repo", encoding="utf-8")
+            (parent / "link-repo").symlink_to(parent / "laptop-backup")
+            self.assertEqual(
+                migrate.find_restic_repos(parent),
+                ["/repos/laptop-backup", "/repos/mediabox-db"],
+            )
+
+            # Case 3: missing dir or regular file.
+            self.assertEqual(migrate.find_restic_repos(base / "does-not-exist"), [])
+            reg = base / "file.txt"
+            reg.write_text("x", encoding="utf-8")
+            self.assertEqual(migrate.find_restic_repos(reg), [])
+
 
 if __name__ == "__main__":
     unittest.main()

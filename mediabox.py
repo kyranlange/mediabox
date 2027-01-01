@@ -1834,6 +1834,60 @@ def _sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> N
         print("Then restart Homepage: docker compose restart homepage\n")
 
 
+def _print_alerting_and_backrest_guidance(
+    locip: str,
+    *,
+    ntfy_creds: tuple[str, str],
+    backrest_repos_dir: str,
+) -> None:
+    """Print post-launch alerting/Backrest setup steps (never echoing secrets) and test prompt."""
+    ntfy_topic, _ntfy_token = ntfy_creds
+    ntfy_url = f"http://{locip}:{notify_lib.DEFAULT_NTFY_PORT}"
+    print("\n--- Alerting & Backups Setup ---")
+    print(f"  ntfy inbox:    {ntfy_url} (topic: {ntfy_topic})")
+    print("  Credentials:   ntfy/.env (NTFY_ADMIN_USER / NTFY_ADMIN_PASSWORD to sign in;")
+    print("                 NTFY_TOKEN is write-only for service hooks)")
+    print(f"  Remote push:   sudo tailscale serve --bg --https=2586 {ntfy_url}")
+    print(
+        "  iOS push:      set NTFY_UPSTREAM_BASE_URL=https://ntfy.sh in docker-compose.override.yml"
+    )
+    print("  Auto-wired:    WUD, Sonarr/Radarr (when API keys exist), and")
+    print("                 change_vpn.sh --if-unhealthy (once added to crontab -e; see README.md)")
+    print(
+        f"  Manual hooks:  Beszel (http://{locip}:8091) & Backrest (http://{locip}:9898) -> "
+        f"ntfy://:<NTFY_TOKEN>@ntfy:8080/{ntfy_topic}?scheme=http"
+    )
+    print(
+        f"                 Uptime Kuma (http://{locip}:3001) -> http://ntfy:8080 "
+        "with Access Token from ntfy/.env"
+    )
+    if backrest_repos_dir.strip():
+        detected = migrate.find_restic_repos(Path(backrest_repos_dir))
+        if detected:
+            print(
+                f"  Backrest repos detected: {', '.join(detected)} "
+                "(attach in Backrest UI; schedule check/prune outside laptop backup windows)"
+            )
+    try:
+        send_test = sys_lib.prompt_yes_no("Send a test ntfy notification now?", default=False)
+    except (EOFError, KeyboardInterrupt):
+        send_test = False
+    if send_test:
+        if notify_lib.send_ntfy_alert(
+            "Mediabox notifications ready",
+            f"Test alert from Mediabox ({locip}) on topic '{ntfy_topic}'.",
+            priority="default",
+            tags="white_check_mark",
+        ):
+            print(f"  Sent test notification to topic '{ntfy_topic}'.")
+        else:
+            print(
+                "  Warning: could not send test ntfy notification; check "
+                "'docker compose logs ntfy' and ntfy/.env.",
+                file=sys.stderr,
+            )
+
+
 def _configure_post_launch(
     locip: str,
     daemonun: str,
@@ -1852,6 +1906,7 @@ def _configure_post_launch(
     import_source: Path | None = None,
     prompt_import_if_unset: bool = True,
     unified_media: bool = False,
+    backrest_repos_dir: str = "",
 ) -> int:
     print("Configuring Deluge and Jackett")
     print("This may take a few minutes...\n")
@@ -1964,12 +2019,13 @@ def _configure_post_launch(
                 file=sys.stderr,
             )
 
-    # Provision ntfy admin account and write-only publisher token once user.db initializes,
-    # then wire WUD's optional ntfy batch trigger in wud/.env without overwriting manual edits.
+    # Provision ntfy admin account and write-only publisher token once /v1/health reports
+    # healthy, then wire WUD's optional ntfy batch trigger in wud/.env without overwriting edits.
+    ntfy_creds: tuple[str, str] | None = None
     ntfy_env = Path("ntfy/.env")
     if NTFY_READY_WAIT_TIMEOUT > 0 and ntfy_env.is_file():
-        ntfy_db = Path("ntfy/data/user.db")
-        if vpn_lib.wait_for_file(ntfy_db, timeout=NTFY_READY_WAIT_TIMEOUT):
+        ntfy_base_url = f"http://{locip}:{notify_lib.DEFAULT_NTFY_PORT}"
+        if notify_lib.wait_for_ntfy_ready(ntfy_base_url, timeout=NTFY_READY_WAIT_TIMEOUT):
             try:
                 ntfy_creds = notify_lib.provision_ntfy_auth(Path("ntfy"))
                 if ntfy_creds is not None:
@@ -1994,8 +2050,9 @@ def _configure_post_launch(
                 )
         else:
             print(
-                f"Warning: timed out waiting for {ntfy_db}; check 'docker compose logs ntfy' "
-                "and re-run ./mediabox.sh to provision NTFY_TOKEN and WUD alerts.",
+                f"Warning: timed out waiting for {ntfy_base_url}/v1/health; check "
+                "'docker compose logs ntfy' and re-run ./mediabox.sh to provision NTFY_TOKEN "
+                "and WUD alerts.",
                 file=sys.stderr,
             )
 
@@ -2159,6 +2216,39 @@ def _configure_post_launch(
                     file=sys.stderr,
                 )
 
+    # Idempotently wire high-signal ntfy health/import-failure alerts into Sonarr and Radarr.
+    if ntfy_creds is not None:
+        ntfy_topic, ntfy_token = ntfy_creds
+        for service, port, hp_var in (
+            ("sonarr", 8989, "HOMEPAGE_VAR_SONARR_API_KEY"),
+            ("radarr", 7878, "HOMEPAGE_VAR_RADARR_API_KEY"),
+        ):
+            api_key = discovered_keys.get(service, "").strip()
+            if not api_key:
+                hp_vals = [
+                    val.strip()
+                    for val in env_lib.read_env_values(Path("homepage/.env"), hp_var)
+                    if val.strip()
+                ]
+                if hp_vals:
+                    api_key = hp_vals[-1]
+            if not api_key:
+                continue
+            try:
+                if notify_lib.ensure_servarr_ntfy_notification(
+                    f"http://{locip}:{port}",
+                    api_key,
+                    topic=ntfy_topic,
+                    token=ntfy_token,
+                ):
+                    print(f"Configured high-signal ntfy alerts in {service.capitalize()}.")
+            except (RuntimeError, ValueError) as exc:
+                print(
+                    f"Warning: could not configure ntfy notifications in "
+                    f"{service.capitalize()} ({exc}).",
+                    file=sys.stderr,
+                )
+
     # Run Syncthing folder provisioning after Immich readiness so fresh installs
     # have ${PHOTODIR}/library/.immich initialized before registering immich-library.
     syncthing_api_key = discovered_keys.get("syncthing", "").strip()
@@ -2273,6 +2363,11 @@ def _configure_post_launch(
             creds=immich_creds,
             caller_cwd=caller_cwd,
             fatal_on_error=False,
+        )
+
+    if ntfy_creds is not None:
+        _print_alerting_and_backrest_guidance(
+            locip, ntfy_creds=ntfy_creds, backrest_repos_dir=backrest_repos_dir
         )
 
     stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
@@ -2772,6 +2867,7 @@ def main(argv: list[str] | None = None) -> int:
         import_source=import_source,
         prompt_import_if_unset=False,
         unified_media=bool(media_root),
+        backrest_repos_dir=backrest_repos_dir,
     )
     if rc != 0:
         return rc

@@ -379,6 +379,46 @@ def validate_backrest_repos_dir(
     return resolved
 
 
+def _is_restic_repo(path: Path) -> bool:
+    """Return True if path holds non-symlink Restic markers (config, data/, keys/)."""
+    root_st = _lstat_or_none(path)
+    if root_st is None or not stat.S_ISDIR(root_st.st_mode):
+        return False
+    cfg_st = _lstat_or_none(path / "config")
+    data_st = _lstat_or_none(path / "data")
+    keys_st = _lstat_or_none(path / "keys")
+    return (
+        cfg_st is not None
+        and stat.S_ISREG(cfg_st.st_mode)
+        and data_st is not None
+        and stat.S_ISDIR(data_st.st_mode)
+        and keys_st is not None
+        and stat.S_ISDIR(keys_st.st_mode)
+    )
+
+
+def find_restic_repos(repos_dir: Path) -> list[str]:
+    """Return container /repos paths for existing Restic repos at root or one level deep.
+
+    Inspects repos_dir read-only without following symlinks so operators can
+    attach existing repositories in Backrest's UI without mediabox.py editing
+    backrest/config/config.json.
+    """
+    root_st = _lstat_or_none(repos_dir)
+    if root_st is None or not stat.S_ISDIR(root_st.st_mode):
+        return []
+    if _is_restic_repo(repos_dir):
+        return ["/repos"]
+
+    found: list[str] = []
+    with contextlib.suppress(OSError):
+        for entry in os.scandir(repos_dir):
+            child = Path(entry.path)
+            if _is_restic_repo(child):
+                found.append(f"/repos/{entry.name}")
+    return sorted(found)
+
+
 def check_dir_writable_by_ids(path: Path, uid: int, gid: int) -> bool:
     """Return True if uid/gid has POSIX rwx access to directory path."""
     return _has_mode_bits_for_ids(path.stat(), uid, gid, 0o7)

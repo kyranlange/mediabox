@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import http.client
+import json
 import os
 import re
 import secrets
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -55,6 +57,148 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 def _open_ntfy_request(req: urllib.request.Request, *, timeout: float) -> Any:
     """Open an HTTP(S) request to ntfy with redirects disabled."""
     return urllib.request.build_opener(_NoRedirectHandler()).open(req, timeout=timeout)
+
+
+def wait_for_ntfy_ready(
+    base_url: str,
+    *,
+    timeout: float = 20.0,
+    interval: float = 1.0,
+) -> bool:
+    """Poll ntfy's /v1/health endpoint until it reports healthy: true or timeout expires."""
+    try:
+        clean_url = _validate_http_url(base_url)
+    except ValueError:
+        return False
+
+    health_url = f"{clean_url}/v1/health"
+    deadline = time.monotonic() + max(0.0, timeout)
+    req_timeout = min(5.0, max(1.0, timeout))
+    while True:
+        # clean_url scheme is restricted to http/https by _validate_http_url above.
+        req = urllib.request.Request(health_url, method="GET")  # noqa: S310
+        try:
+            with _open_ntfy_request(req, timeout=req_timeout) as resp:
+                status = int(getattr(resp, "status", 0))
+                if 200 <= status < 300:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    if isinstance(data, dict) and data.get("healthy") is True:
+                        return True
+        except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError):
+            pass
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(interval, remaining))
+
+
+def ensure_servarr_ntfy_notification(
+    base_url: str,
+    api_key: str,
+    *,
+    ntfy_url: str = "http://ntfy:8080",
+    topic: str = "mediabox",
+    token: str = "",
+    name: str = "Mediabox ntfy",
+    timeout: float = 10.0,
+) -> bool:
+    """Idempotently register a high-signal ntfy connection in Sonarr or Radarr.
+
+    Skips without modifying settings if any Ntfy notification already exists.
+    Otherwise fetches /api/v3/notification/schema, disables noisy grab/download
+    events, enables health and import/manual-interaction alerts, and POSTs the
+    new provider using a write-only ntfy access token.
+    """
+    clean_base = _validate_http_url(base_url)
+    clean_ntfy_url = _validate_http_url(ntfy_url)
+    clean_key = api_key.strip()
+    clean_topic = topic.strip()
+    clean_token = token.strip()
+    clean_name = name.strip()
+    if not clean_key or _has_control_chars(clean_key):
+        raise ValueError("Invalid *arr API key.")
+    if not clean_topic or not _SAFE_SEGMENT_RE.fullmatch(clean_topic):
+        raise ValueError(f"Invalid ntfy topic: {topic!r}")
+    if _has_control_chars(clean_token):
+        raise ValueError("Invalid ntfy access token.")
+    if not clean_name or _has_control_chars(clean_name):
+        raise ValueError(f"Invalid notification name: {name!r}")
+
+    def _servarr_json(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+        headers = {"X-Api-Key": clean_key}
+        body: bytes | None = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload).encode("utf-8")
+        # clean_base scheme is restricted to http/https by _validate_http_url above.
+        req = urllib.request.Request(  # noqa: S310
+            f"{clean_base}{path}",
+            data=body,
+            headers=headers,
+            method=method,
+        )
+        try:
+            with _open_ntfy_request(req, timeout=timeout) as resp:
+                status = int(getattr(resp, "status", 200))
+                if not (200 <= status < 300):
+                    raise RuntimeError(f"{method} {path} returned HTTP {status}")
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw.strip() else None
+        except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError) as exc:
+            raise RuntimeError(f"{method} {path} failed: {exc}") from exc
+
+    existing = _servarr_json("GET", "/api/v3/notification")
+    if isinstance(existing, list) and any(
+        isinstance(item, dict) and str(item.get("implementation", "")).lower() == "ntfy"
+        for item in existing
+    ):
+        return False
+
+    schemas = _servarr_json("GET", "/api/v3/notification/schema")
+    template = None
+    if isinstance(schemas, list):
+        for item in schemas:
+            if isinstance(item, dict) and str(item.get("implementation", "")).lower() == "ntfy":
+                template = item
+                break
+    if template is None:
+        raise RuntimeError("No Ntfy notification schema available from *arr API.")
+
+    payload: dict[str, Any] = json.loads(json.dumps(template))
+    payload["name"] = clean_name
+    for key in list(payload):
+        if key.startswith("on") and isinstance(payload[key], bool):
+            payload[key] = False
+    for key in ("onHealthIssue", "onManualInteractionRequired", "onImportFailure"):
+        if key in payload:
+            payload[key] = True
+
+    fields = payload.get("fields")
+    if isinstance(fields, list):
+        for field in fields:
+            if not isinstance(field, dict):
+                continue
+            fname = field.get("name")
+            if fname in ("serverUrl", "url"):
+                field["value"] = clean_ntfy_url
+            elif fname == "topics":
+                field["value"] = (
+                    [clean_topic]
+                    if field.get("type") == "tag" or isinstance(field.get("value"), list)
+                    else clean_topic
+                )
+            elif fname == "topic":
+                field["value"] = clean_topic
+            elif fname == "accessToken":
+                field["value"] = clean_token
+            elif fname == "authMethodToken":
+                field["value"] = True
+            elif fname == "authMethodUsernamePassword":
+                field["value"] = False
+
+    _servarr_json("POST", "/api/v3/notification", payload=payload)
+    return True
 
 
 def _add_ntfy_user(

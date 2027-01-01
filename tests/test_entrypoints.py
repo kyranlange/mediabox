@@ -4799,10 +4799,14 @@ class TestPhase3AlertingAndUptime(unittest.TestCase):
                     mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 5.0),
                     mock.patch.object(
+                        mediabox.notify_lib, "wait_for_ntfy_ready", return_value=True
+                    ),
+                    mock.patch.object(
                         mediabox.notify_lib,
                         "provision_ntfy_auth",
                         return_value=("mediabox", "tk_provisioned999"),
                     ) as provision,
+                    mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=False),
                     mock.patch.object(
                         mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
                     ),
@@ -5234,6 +5238,9 @@ class TestPhase3ReviewFixes(unittest.TestCase):
                     mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 1.0),
                     mock.patch.object(mediabox.vpn_lib, "wait_for_file", side_effect=fake_wait),
                     mock.patch.object(
+                        mediabox.notify_lib, "wait_for_ntfy_ready", return_value=False
+                    ),
+                    mock.patch.object(
                         mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
                     ),
                     mock.patch.object(
@@ -5261,7 +5268,7 @@ class TestPhase3ReviewFixes(unittest.TestCase):
             stderr = err.getvalue()
             self.assertIn("id_ed25519.pub", stderr)
             self.assertIn("beszel-agent", stderr)
-            self.assertIn("user.db", stderr)
+            self.assertIn("/v1/health", stderr)
             self.assertIn("ntfy", stderr)
 
     def test_docs_and_compose_comments_list_backrest_exclusion_and_dockerproxy_clients(self):
@@ -5283,6 +5290,122 @@ class TestPhase3ReviewFixes(unittest.TestCase):
         proxy_comment = networks_section.split("    dockerproxy:\n", 1)[0]
         self.assertIn("Beszel Agent", proxy_comment)
         self.assertIn("Dozzle", proxy_comment)
+
+
+class TestPhase3GuidedAlertingAndBackrest(unittest.TestCase):
+    def test_post_launch_polls_ntfy_health_wires_servarr_and_prints_guided_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}), encoding="utf-8"
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}), encoding="utf-8"
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            mediabox.homepage_lib.fill_homepage_env_keys(
+                root / "homepage",
+                {
+                    "HOMEPAGE_VAR_SONARR_API_KEY": "sonarr-key",
+                    "HOMEPAGE_VAR_RADARR_API_KEY": "radarr-key",
+                },
+            )
+            mediabox.env_lib.ensure_wud_env(root / "wud")
+            mediabox.env_lib.ensure_ntfy_env(root / "ntfy")
+            admin_pw = mediabox.env_lib.read_env_var(root / "ntfy" / ".env", "NTFY_ADMIN_PASSWORD")
+            assert admin_pw is not None
+
+            restic_repos = root / "restic-repos"
+            laptop_repo = restic_repos / "laptop"
+            (laptop_repo / "data").mkdir(parents=True)
+            (laptop_repo / "keys").mkdir()
+            (laptop_repo / "config").write_text("cfg", encoding="utf-8")
+
+            out = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch.object(
+                        mediabox.notify_lib, "wait_for_ntfy_ready", return_value=True
+                    ) as wait_ready,
+                    mock.patch.object(
+                        mediabox.notify_lib,
+                        "provision_ntfy_auth",
+                        return_value=("mediabox", "tk_pub999"),
+                    ),
+                    mock.patch.object(
+                        mediabox.notify_lib,
+                        "ensure_servarr_ntfy_notification",
+                        return_value=True,
+                    ) as wire_servarr,
+                    mock.patch.object(
+                        mediabox.notify_lib, "send_ntfy_alert", return_value=True
+                    ) as send_test,
+                    mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
+                    mock.patch.object(
+                        mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
+                    ),
+                    mock.patch.object(
+                        mediabox.migrate, "find_empty_kometa_sections", return_value=set()
+                    ),
+                    mock.patch.object(
+                        mediabox.plex_lib,
+                        "discover_plex_url",
+                        return_value=("http://192.168.1.50:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+                    ),
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.50",
+                        "mediabox",
+                        "secret",
+                        True,
+                        os.getuid(),
+                        os.getgid(),
+                        backrest_repos_dir=str(restic_repos),
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            wait_ready.assert_called_once_with("http://192.168.1.50:2586", timeout=5.0)
+            self.assertEqual(wire_servarr.call_count, 2)
+            wired_targets = {(call.args[0], call.args[1]) for call in wire_servarr.call_args_list}
+            self.assertEqual(
+                wired_targets,
+                {
+                    ("http://192.168.1.50:8989", "sonarr-key"),
+                    ("http://192.168.1.50:7878", "radarr-key"),
+                },
+            )
+            send_test.assert_called_once()
+            stdout = out.getvalue()
+            for expected in (
+                "http://192.168.1.50:2586",
+                "ntfy/.env",
+                "tailscale serve",
+                "NTFY_UPSTREAM_BASE_URL",
+                "change_vpn.sh --if-unhealthy",
+                "/repos/laptop",
+            ):
+                self.assertIn(expected, stdout)
+            self.assertNotIn("tk_pub999", stdout)
+            self.assertNotIn(admin_pw, stdout)
 
 
 if __name__ == "__main__":
