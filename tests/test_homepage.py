@@ -44,6 +44,7 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn("HOMEPAGE_VAR_IMMICH_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_BESZEL_USERNAME", homepage.HOMEPAGE_VAR_KEYS)
         self.assertIn("HOMEPAGE_VAR_BESZEL_PASSWORD", homepage.HOMEPAGE_VAR_KEYS)
+        self.assertIn("HOMEPAGE_VAR_UPTIME_KUMA_SLUG", homepage.HOMEPAGE_VAR_KEYS)
 
     def test_prep_services_placeholders_match_homepage_var_keys(self):
         services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"

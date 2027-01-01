@@ -21,6 +21,7 @@ Components include:
 *   [LazyLibrarian Book collection manager](https://lazylibrarian.gitlab.io/)
 *   [Lidarr Music collection manager](https://lidarr.audio/)
 *   [MeTube Web GUI for youtube-dl](https://github.com/alexta69/metube)
+*   [ntfy push notifications](https://ntfy.sh/)
 *   [Ombi media assistant](http://www.ombi.io/)
 *   [Plex media server](https://www.plex.tv/)
 *   [Portainer Docker Container manager](https://portainer.io/)
@@ -30,6 +31,7 @@ Components include:
 *   [Speedtest Tracker](https://github.com/alexjustesen/speedtest-tracker) (direct and Gluetun VPN history)
 *   [Syncthing](https://syncthing.net/) (continuous file synchronization)
 *   [Tautulli Plex Media Server monitor](https://github.com/tautulli/tautulli)
+*   [Uptime Kuma service uptime monitoring](https://github.com/louislam/uptime-kuma)
 *   [WUD - What's Up Docker](https://getwud.app/)
 
 ## Prerequisites
@@ -155,12 +157,18 @@ All `deluge` and `sabnzbd` traffic routes exclusively through Gluetun's PIA Wire
 
 ### WUD
 
-WUD checks container images every six hours and automatically updates Compose-managed containers. It backs up changes to `docker-compose.yml.back` and removes unused old images after successful updates. Open the dashboard at `http://<IP_ADDRESS>:3000`; the initial username is `admin`, and the generated password is stored in `wud/.env`. For the Homepage status widget, create a read-only Personal API Token under **My Profile → Personal API Tokens** and save it as `HOMEPAGE_VAR_WUD_API_KEY` in `homepage/.env`. Keep the dashboard on a trusted network.
+WUD checks container images every six hours and automatically updates Compose-managed containers. It backs up changes to `docker-compose.yml.back` and removes unused old images after successful updates. Open the dashboard at `http://<IP_ADDRESS>:3000`; the initial username is `admin`, and the generated password is stored in `wud/.env`. `mediabox.py` wires an optional `ntfy.local` batch trigger into `wud/.env` once `ntfy` initializes so updates (including excluded manual-upgrade containers `gluetun`, `immich-server`, `immich-machine-learning`, and `syncthing`) alert via `ntfy`; set `WUD_TRIGGER_NTFY_LOCAL_AUTO=false` in `wud/.env` and recreate `wud` to disable it. For the Homepage status widget, create a read-only Personal API Token under **My Profile → Personal API Tokens** and save it as `HOMEPAGE_VAR_WUD_API_KEY` in `homepage/.env`. Keep the dashboard on a trusted network.
 
 ### Beszel & Dozzle
 
 - **Beszel** (`http://<IP_ADDRESS>:8091`, LAN-only): Create an admin account on first visit, then click **Add System** and enter `/beszel_socket/beszel.sock` as the **Host / IP** (`mediabox.py` automatically copies the hub's public key into `beszel/.env` and recreates `beszel-agent`). For the Homepage widget, set `HOMEPAGE_VAR_BESZEL_USERNAME` (admin email) and `HOMEPAGE_VAR_BESZEL_PASSWORD` in `homepage/.env` and recreate Homepage.
 - **Dozzle** (`http://<IP_ADDRESS>:8888`, LAN-only): Streams live container logs read-only through `dockerproxy` with no additional setup.
+
+### Alerting (ntfy & Uptime Kuma)
+
+- **ntfy** (`http://<IP_ADDRESS>:2586`, LAN-only): Runs with `deny-all` default access. `mediabox.py` generates an admin account and publish token in `ntfy/.env` (`chmod 600`) and wires WUD update notifications (`wud/.env`) and `change_vpn.sh --if-unhealthy` failure alerts automatically. Sign in at `http://<IP_ADDRESS>:2586` (or via `tailscale serve --bg --https=2586 http://<IP_ADDRESS>:2586` in the ntfy mobile app) using `NTFY_ADMIN_USER` / `NTFY_ADMIN_PASSWORD` from `ntfy/.env` and subscribe to `NTFY_TOPIC` (default `mediabox`).
+- **Beszel → ntfy**: Under Beszel **Settings → Notifications**, add Shoutrrr URL `ntfy://:<NTFY_TOKEN>@ntfy:8080/<NTFY_TOPIC>?scheme=http` using values from `ntfy/.env`.
+- **Uptime Kuma** (`http://<IP_ADDRESS>:3001`, LAN-only): Create an admin account on first visit, add monitors (for example `http://ntfy:8080/v1/health`, `http://beszel:8090`, `http://radarr:7878`, `http://sonarr:8989`, `http://<IP_ADDRESS>:2283`), and configure an **Ntfy** notification provider pointing to `http://ntfy:8080` with **Access Token** authentication (`NTFY_TOKEN` from `ntfy/.env`). For the Homepage widget, create a Status Page in Uptime Kuma, set its slug as `HOMEPAGE_VAR_UPTIME_KUMA_SLUG` in `homepage/.env`, and recreate Homepage.
 
 ### Kometa Quickstart
 

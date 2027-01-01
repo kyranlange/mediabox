@@ -159,6 +159,13 @@
         description: Single Page Monitoring
         server: my-docker
         container: glances
+    - ntfy:
+        icon: "ntfy.png"
+        href: "http://locip:2586"
+        ping: "http://locip:2586/v1/health"
+        description: Push Notifications
+        server: my-docker
+        container: ntfy
     - Portainer:
         icon: "portainer.png"
         href: "http://locip:9000"
@@ -206,6 +213,17 @@
             type: tautulli
             url: http://locip:8181
             key: "{{HOMEPAGE_VAR_TAUTULLI_API_KEY}}"
+    - Uptime Kuma:
+        icon: "uptime-kuma.png"
+        href: "http://locip:3001"
+        ping: "http://locip:3001"
+        description: Service Uptime Monitoring
+        server: my-docker
+        container: uptime-kuma
+        widget:
+            type: uptimekuma
+            url: http://locip:3001
+            slug: "{{HOMEPAGE_VAR_UPTIME_KUMA_SLUG}}"
 
 - Watching:
     - Plex:

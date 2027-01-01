@@ -626,6 +626,44 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
+    # NTFY (Push Notifications)
+    # ----------------------------------------
+    ntfy:
+        image: binwiederhier/ntfy:latest
+        container_name: ntfy
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        command: ["serve"]
+        environment:
+            # Bind unprivileged container port 8080 so non-root startup needs no sysctl override.
+            - NTFY_LISTEN_HTTP=:8080
+            - NTFY_BASE_URL=http://${IP_ADDRESS}:2586
+            - NTFY_CACHE_FILE=/var/cache/ntfy/cache.db
+            - NTFY_ATTACHMENT_CACHE_DIR=/var/cache/ntfy/attachments
+            # Enforce deny-by-default auth; admin account and publish token live in user.db.
+            - NTFY_AUTH_FILE=/var/lib/ntfy/user.db
+            - NTFY_AUTH_DEFAULT_ACCESS=deny-all
+            - NTFY_ENABLE_LOGIN=true
+            - TZ=${TZ}
+        ports:
+            - '${IP_ADDRESS}:2586:8080'
+        volumes:
+            - './ntfy/cache:/var/cache/ntfy'
+            - './ntfy/data:/var/lib/ntfy'
+            - '/etc/localtime:/etc/localtime:ro'
+        healthcheck:
+            test: ["CMD-SHELL", "wget -q --tries=1 http://127.0.0.1:8080/v1/health -O - | grep -q '\"healthy\":true'"]
+            interval: 30s
+            timeout: 5s
+            retries: 5
+            start_period: 15s
+
+    # ----------------------------------------
     # OMBI
     # ----------------------------------------
     ombi:
@@ -869,6 +907,30 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
         depends_on:
             - plex
+
+    # ----------------------------------------
+    # UPTIME KUMA
+    # ----------------------------------------
+    uptime-kuma:
+        image: louislam/uptime-kuma:2-rootless
+        container_name: uptime-kuma
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            - UPTIME_KUMA_PORT=3001
+            - DATA_DIR=/app/data/
+            - TZ=${TZ}
+        ports:
+            # Published on 3001 to avoid colliding with wud on 3000.
+            - '${IP_ADDRESS}:3001:3001'
+        volumes:
+            - './uptime-kuma:/app/data'
+            - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
     # WHAT'S UP DOCKER

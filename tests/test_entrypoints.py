@@ -958,6 +958,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.orig_cwd = Path.cwd()
         self.enterContext(mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0))
+        self.enterContext(mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 0.0))
         (self.root / "prep").mkdir()
         for name in ("services.yaml", "settings.yaml", "docker.yaml", "bookmarks.yaml"):
             (self.root / "prep" / name).write_text("title: thishost locip\n", encoding="utf-8")
@@ -3464,6 +3465,7 @@ class TestChangeVpnMain(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.orig_cwd = Path.cwd()
         self.enterContext(mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0))
+        self.enterContext(mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 0.0))
 
     def tearDown(self):
         os.chdir(self.orig_cwd)
@@ -4695,6 +4697,210 @@ class TestPhase3MonitoringAndLogs(unittest.TestCase):
                 ["docker", "compose", "up", "-d", "--force-recreate", "beszel-agent"],
                 compose_calls,
             )
+
+
+class TestPhase3AlertingAndUptime(unittest.TestCase):
+    def _service_block(self, compose_text: str, service_name: str) -> str:
+        marker = f"\n    {service_name}:\n"
+        self.assertIn(marker, compose_text, f"Service '{service_name}' missing from compose file")
+        after = compose_text.split(marker, 1)[1]
+        lines: list[str] = []
+        for line in after.splitlines():
+            if line and not line.startswith("        ") and not line.startswith("    #"):
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+    def test_ntfy_and_uptime_kuma_services_hardened_and_synced_across_five_files(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+
+        # ntfy: non-root, no-new-privileges, deny-all auth, LAN-bound port 2586:8080, mediabox net.
+        ntfy_block = self._service_block(compose_text, "ntfy")
+        self.assertIn("image: binwiederhier/ntfy:latest", ntfy_block)
+        self.assertIn('user: "${PUID}:${PGID}"', ntfy_block)
+        self.assertIn("no-new-privileges:true", ntfy_block)
+        self.assertIn("'${IP_ADDRESS}:2586:8080'", ntfy_block)
+        self.assertIn("NTFY_LISTEN_HTTP=:8080", ntfy_block)
+        self.assertIn("NTFY_AUTH_FILE=/var/lib/ntfy/user.db", ntfy_block)
+        self.assertIn("NTFY_AUTH_DEFAULT_ACCESS=deny-all", ntfy_block)
+        self.assertIn("NTFY_ENABLE_LOGIN=true", ntfy_block)
+        self.assertIn("'./ntfy/data:/var/lib/ntfy'", ntfy_block)
+        self.assertIn("'./ntfy/cache:/var/cache/ntfy'", ntfy_block)
+        self.assertNotIn("/var/run/docker.sock", ntfy_block)
+
+        # uptime-kuma: rootless v2, non-root PUID:PGID, no-new-privileges, LAN port 3001:3001.
+        kuma_block = self._service_block(compose_text, "uptime-kuma")
+        self.assertIn("image: louislam/uptime-kuma:2-rootless", kuma_block)
+        self.assertIn('user: "${PUID}:${PGID}"', kuma_block)
+        self.assertIn("no-new-privileges:true", kuma_block)
+        self.assertIn("'${IP_ADDRESS}:3001:3001'", kuma_block)
+        self.assertIn("'./uptime-kuma:/app/data'", kuma_block)
+        self.assertNotIn("/var/run/docker.sock", kuma_block)
+        self.assertNotIn("- dockerproxy", kuma_block)
+
+        # Five-file service sync: SERVICE_DIRS, .gitignore, prep/services.yaml, README.md, docs.
+        for rel in ("ntfy/cache", "ntfy/data", "uptime-kuma"):
+            self.assertIn(rel, mediabox.SERVICE_DIRS)
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("ntfy", gitignore_lines)
+        self.assertIn("uptime-kuma", gitignore_lines)
+
+        services_yaml = (repo_root / "prep" / "services.yaml").read_text(encoding="utf-8")
+        self.assertIn("container: ntfy", services_yaml)
+        self.assertIn("http://locip:2586", services_yaml)
+        self.assertIn("container: uptime-kuma", services_yaml)
+        self.assertIn("http://locip:3001", services_yaml)
+        self.assertIn("type: uptimekuma", services_yaml)
+        self.assertIn("{{HOMEPAGE_VAR_UPTIME_KUMA_SLUG}}", services_yaml)
+
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("ntfy", readme_text)
+        self.assertIn("Uptime Kuma", readme_text)
+        self.assertIn("ntfy://:", readme_text)
+
+    def test_post_launch_provisions_ntfy_token_and_wires_wud_trigger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}), encoding="utf-8"
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}), encoding="utf-8"
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            mediabox.env_lib.ensure_wud_env(root / "wud")
+            mediabox.env_lib.ensure_ntfy_env(root / "ntfy")
+            (root / "ntfy" / "data" / "user.db").write_text("sqlite", encoding="utf-8")
+
+            compose_calls: list[list[str]] = []
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                compose_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch.object(
+                        mediabox.notify_lib,
+                        "provision_ntfy_auth",
+                        return_value=("mediabox", "tk_provisioned999"),
+                    ) as provision,
+                    mock.patch.object(
+                        mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
+                    ),
+                    mock.patch.object(
+                        mediabox.migrate, "find_empty_kometa_sections", return_value=set()
+                    ),
+                    mock.patch.object(
+                        mediabox.plex_lib,
+                        "discover_plex_url",
+                        return_value=("http://192.168.1.50:32400", False),
+                    ),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.50", "mediabox", "secret", True, os.getuid(), os.getgid()
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            provision.assert_called_once_with(Path("ntfy"))
+            self.assertEqual(
+                mediabox.env_lib.read_env_var(
+                    root / "wud" / ".env", "WUD_TRIGGER_NTFY_LOCAL_TOPIC"
+                ),
+                "mediabox",
+            )
+            self.assertEqual(
+                mediabox.env_lib.read_env_var(
+                    root / "wud" / ".env", "WUD_TRIGGER_NTFY_LOCAL_AUTH_TOKEN"
+                ),
+                "tk_provisioned999",
+            )
+            self.assertIn(
+                ["docker", "compose", "up", "-d", "--force-recreate", "wud"],
+                compose_calls,
+            )
+
+    def test_change_vpn_if_unhealthy_sends_ntfy_alert_only_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / ".env").write_text(
+                "IP_ADDRESS=192.168.1.50\nPIAUNAME=p1234567\nPIAPASS=secretpass\nVPN_REGION=AU Sydney\n",
+                encoding="utf-8",
+            )
+            for rel in ("gluetun/.env", "gluetun/deluge.env", "gluetun/auth/config.toml"):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("ok\n", encoding="utf-8")
+
+            def fake_run_unhealthy(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                if args[:2] == ["docker", "inspect"]:
+                    return subprocess.CompletedProcess(
+                        args, 0, stdout="running:unhealthy\n", stderr=""
+                    )
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(change_vpn, "REPO_ROOT", root),
+                    mock.patch("change_vpn.os.geteuid", return_value=1000),
+                    mock.patch("change_vpn.subprocess.run", side_effect=fake_run_unhealthy),
+                    mock.patch.object(
+                        change_vpn.vpn_lib,
+                        "configure_pia_wireguard",
+                        side_effect=RuntimeError("PIA API timeout"),
+                    ),
+                    mock.patch.object(change_vpn.notify_lib, "send_ntfy_alert") as send_alert,
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = change_vpn.main(["--if-unhealthy"])
+                self.assertEqual(rc, 1)
+                send_alert.assert_called_once()
+                title, message = send_alert.call_args.args[:2]
+                self.assertIn("Gluetun", title)
+                self.assertIn("PIA API timeout", message)
+                self.assertNotIn("secretpass", message)
+
+                # Healthy check exits 0 and does not send an alert.
+                def fake_run_healthy(
+                    args: list[str], **_kwargs
+                ) -> subprocess.CompletedProcess[str]:
+                    if args[:2] == ["docker", "inspect"]:
+                        return subprocess.CompletedProcess(
+                            args, 0, stdout="running:healthy\n", stderr=""
+                        )
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+                with (
+                    mock.patch.object(change_vpn, "REPO_ROOT", root),
+                    mock.patch("change_vpn.os.geteuid", return_value=1000),
+                    mock.patch("change_vpn.subprocess.run", side_effect=fake_run_healthy),
+                    mock.patch.object(change_vpn.notify_lib, "send_ntfy_alert") as send_alert,
+                    mock.patch("sys.stdout", io.StringIO()),
+                ):
+                    rc_ok = change_vpn.main(["--if-unhealthy"])
+                self.assertEqual(rc_ok, 0)
+                send_alert.assert_not_called()
+            finally:
+                os.chdir(orig)
 
 
 if __name__ == "__main__":

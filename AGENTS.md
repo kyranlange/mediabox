@@ -35,7 +35,7 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   or custom scripts.
 - **Security from the start**, considered before any change is written:
   - Bind published ports to `${IP_ADDRESS}` (not `0.0.0.0`) and treat dashboards (Homepage,
-    Portainer, WUD, Kometa Quickstart, Glances, Beszel, Dozzle, Syncthing) as LAN-only on a trusted network.
+    Portainer, WUD, Kometa Quickstart, Glances, Beszel, Dozzle, ntfy, Uptime Kuma, Syncthing) as LAN-only on a trusted network.
   - Run setup scripts as a non-root user (`mediabox.py` and `change_vpn.py` exit when
     `os.geteuid() == 0`) and run containers as the `mediabox` system account (`PUID`/`PGID` or
     `user: "${PUID}:${PGID}"`).
@@ -43,10 +43,10 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
     no published host port) over mounting `/var/run/docker.sock`. Justify any direct Docker socket
     mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
-    `beszel/.env`, `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
+    `beszel/.env`, `homepage/.env`, `immich/.env`, `ntfy/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
     `gluetun/auth/config.toml`, PIA/Deluge credentials, Homepage widget keys, Kometa tokens).
     Generated secret files (`.env`, `historical/env_files/*.env`, `beszel/.env`, `homepage/.env`,
-    `immich/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be
+    `immich/.env`, `ntfy/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be
     `chmod 600` (`wud` runs as root inside its container, so `./.env:ro` stays readable). `plex-meta-manager/config.yml` is
     created group `mediabox` `chmod 640` (falling back to `0644` with a warning if the operator is
     not in group `mediabox`).
@@ -143,7 +143,7 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   risk, naming the commits to review**:
   - **Always:** Docker socket mounts, Linux capabilities (`cap_add`), host networking or PID
     namespaces, VPN/network config (`gluetun`, `deluge`, `sabnzbd`, `speedtest-vpn`, `lib/vpn.py`), credential
-    handling (`.env`, `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`,
+    handling (`.env`, `beszel/.env`, `homepage/.env`, `immich/.env`, `ntfy/.env`, `wud/.env`, `gluetun/.env`,
     `gluetun/deluge.env`, `gluetun/auth/config.toml`), destructive or state-migrating changes in
     `mediabox.py`/`change_vpn.py`, or a new container image or tool.
   - **Worth one:** WUD auto-update changes, or a change spanning `docker-compose.yml`,

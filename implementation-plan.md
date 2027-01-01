@@ -66,7 +66,7 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
   - Retire `netdata` cleanly via `LEGACY_CONTAINERS` (eliminating `docker.sock:rw`, `SYS_PTRACE`, and `apparmor:unconfined`).
   - Add **Beszel** (`henrygd/beszel` hub + `henrygd/beszel-agent`, **MIT**) connected to `dockerproxy` via `DOCKER_HOST` (zero direct `docker.sock` mount) with `chmod 600` secret env and Homepage card/widget.
   - Add **Dozzle** (`amir20/dozzle:latest`, **MIT**) connected to `dockerproxy` via `DOCKER_HOST` (read-only container logs, `prep/icons/dozzle.png` already bundled).
-- [ ] **P3-2: Add ntfy & Uptime Kuma for proactive alerting** (`docker-compose.yml`, `mediabox.py`, `change_vpn.py`, `prep/services.yaml`, `README.md`)
+- [x] **P3-2: Add ntfy & Uptime Kuma for proactive alerting** (`docker-compose.yml`, `mediabox.py`, `change_vpn.py`, `prep/services.yaml`, `README.md`)
   - Add **ntfy** (`binwiederhier/ntfy`, **Apache-2.0 / GPLv2**) bound to `${IP_ADDRESS}` with auth/access control configured.
   - Add **Uptime Kuma** (`louislam/uptime-kuma`, **MIT**) with Homepage widget.
   - Wire optional ntfy triggers into WUD (notifying on updates for excluded containers: `gluetun`, `immich-server`, `immich-machine-learning`, `syncthing`), `change_vpn.sh --if-unhealthy` failures, Beszel, and Backrest.

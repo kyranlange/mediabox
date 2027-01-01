@@ -20,6 +20,7 @@ from lib import discovery, migrate
 from lib import env as env_lib
 from lib import homepage as homepage_lib
 from lib import immich as immich_lib
+from lib import notify as notify_lib
 from lib import plex as plex_lib
 from lib import speedtest as speedtest_lib
 from lib import syncthing as syncthing_lib
@@ -31,6 +32,7 @@ LOCAL_USERNAME = "mediabox"
 API_DISCOVERY_WAIT_TIMEOUT = 20.0
 BESZEL_KEY_WAIT_TIMEOUT = 20.0
 IMMICH_READY_WAIT_TIMEOUT = 120.0
+NTFY_READY_WAIT_TIMEOUT = 20.0
 SYNCTHING_READY_WAIT_TIMEOUT = 30.0
 
 ENV_HEADER = """\
@@ -66,6 +68,8 @@ SERVICE_DIRS: tuple[str, ...] = (
     "lazylibrarian",
     "lidarr",
     "metube",
+    "ntfy/cache",
+    "ntfy/data",
     "sabnzbdvpn/config",
     "ombi",
     "plex/Library/Application Support/Plex Media Server/Logs",
@@ -76,6 +80,7 @@ SERVICE_DIRS: tuple[str, ...] = (
     "speedtest-vpn",
     "syncthing/config",
     "tautulli",
+    "uptime-kuma",
     "wud/store",
 )
 
@@ -566,6 +571,8 @@ def _prepare_immich_permissions(
     """Apply group-writable mediabox permissions on user-mapped non-root container mounts."""
     st_config = Path("syncthing/config")
     beszel_data = Path("beszel/data")
+    ntfy_data = Path("ntfy/data")
+    uptime_kuma_dir = Path("uptime-kuma")
     paths: list[Path] = [
         Path("audiobookshelf"),
         Path("audiobookshelf/metadata"),
@@ -577,8 +584,11 @@ def _prepare_immich_permissions(
         Path(photo_dir, "library"),
         Path("immich/cache"),
         Path("immich/model-cache"),
+        Path("ntfy/cache"),
+        ntfy_data,
         Path("syncthing"),
         st_config,
+        uptime_kuma_dir,
     ]
     if media_root.strip():
         root_path = Path(media_root)
@@ -592,9 +602,9 @@ def _prepare_immich_permissions(
         )
     for path in paths:
         migrate.ensure_dir_group_writable(path, puid, pgid)
-    # Strip world permissions (2770) on directories holding private keys/metadata
+    # Strip world permissions (2770) on directories holding private keys/auth DBs
     # when containers run non-root.
-    for private_dir in (st_config, beszel_data):
+    for private_dir in (st_config, beszel_data, ntfy_data, uptime_kuma_dir):
         with contextlib.suppress(OSError):
             if private_dir.is_dir() and not private_dir.is_symlink():
                 mode = stat.S_IMODE(private_dir.stat().st_mode)
@@ -1460,6 +1470,8 @@ def _warn_container_permissions(
         (Path("beszel/socket"), "beszel / beszel-agent", False, False),
         (Path("dozzle"), "dozzle", False, False),
         (Path("metube"), "metube", False, False),
+        (Path("ntfy/cache"), "ntfy", False, False),
+        (Path("ntfy/data"), "ntfy", False, False),
         (Path("plex-meta-manager"), "kometa", False, False),
         (Path(book_dir, "Audio Books"), "audiobookshelf", False, False),
         (Path(photo_dir), "immich-server", False, False),
@@ -1468,6 +1480,7 @@ def _warn_container_permissions(
         (Path("immich/model-cache"), "immich-machine-learning", False, False),
         (Path("syncthing"), "syncthing", False, False),
         (Path("syncthing/config"), "syncthing", False, False),
+        (Path("uptime-kuma"), "uptime-kuma", False, False),
     ]
     if dl_dir.strip():
         targets.extend(
@@ -1771,6 +1784,35 @@ def _configure_post_launch(
                     f"Warning: could not sync Beszel agent public key ({exc}); "
                     "copy the hub public key into beszel/.env (KEY=...) and run "
                     "'docker compose up -d --force-recreate beszel-agent'.",
+                    file=sys.stderr,
+                )
+
+    # Provision ntfy admin account/token once user.db initializes and wire WUD's
+    # optional ntfy batch trigger in wud/.env without overwriting manual edits.
+    ntfy_env = Path("ntfy/.env")
+    if NTFY_READY_WAIT_TIMEOUT > 0 and ntfy_env.is_file():
+        ntfy_db = Path("ntfy/data/user.db")
+        if vpn_lib.wait_for_file(ntfy_db, timeout=NTFY_READY_WAIT_TIMEOUT):
+            try:
+                ntfy_creds = notify_lib.provision_ntfy_auth(Path("ntfy"))
+                if ntfy_creds is not None:
+                    ntfy_topic, ntfy_token = ntfy_creds
+                    if env_lib.sync_wud_ntfy_trigger(Path("wud"), ntfy_topic, ntfy_token):
+                        print(f"Configured WUD ntfy trigger for topic '{ntfy_topic}' in wud/.env.")
+                        recreate_wud = subprocess.run(
+                            ["docker", "compose", "up", "-d", "--force-recreate", "wud"],
+                            check=False,
+                        )
+                        if recreate_wud.returncode != 0:
+                            print(
+                                "Warning: could not recreate wud to load wud/.env; "
+                                "run 'docker compose up -d --force-recreate wud'.",
+                                file=sys.stderr,
+                            )
+            except (PermissionError, OSError, RuntimeError, ValueError) as exc:
+                print(
+                    f"Warning: could not provision ntfy auth or WUD trigger ({exc}); "
+                    "check 'docker compose logs ntfy'.",
                     file=sys.stderr,
                 )
 
@@ -2255,6 +2297,7 @@ def main(argv: list[str] | None = None) -> int:
     # BEFORE stopping the running stack or backing up .env so cancellation leaves state intact.
     try:
         env_lib.ensure_beszel_env(Path("beszel"))
+        env_lib.ensure_ntfy_env(Path("ntfy"))
         env_lib.ensure_wud_env(Path("wud"))
         env_lib.ensure_immich_env(Path("immich"))
         vpn_lib.ensure_gluetun_env(Path("gluetun"))
@@ -2286,7 +2329,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # Verify write access to repo root and backup dir BEFORE stopping containers.
     unwritable = _find_unwritable_paths(
-        (Path("."), Path("historical/env_files"), Path("beszel"), Path("gluetun"), Path("immich"))
+        (
+            Path("."),
+            Path("historical/env_files"),
+            Path("beszel"),
+            Path("gluetun"),
+            Path("immich"),
+            Path("ntfy"),
+        )
     )
     if unwritable:
         listed = ", ".join(str(p) for p in unwritable)

@@ -10,9 +10,22 @@ import sys
 from pathlib import Path
 
 from lib import env as env_lib
+from lib import notify as notify_lib
 from lib import vpn as vpn_lib
 
 REPO_ROOT = Path(__file__).resolve().parent
+
+
+def _notify_unhealthy_failure(enabled: bool, detail: str) -> None:
+    """Send a best-effort ntfy alert when --if-unhealthy refresh fails."""
+    if not enabled:
+        return
+    notify_lib.send_ntfy_alert(
+        "Mediabox Gluetun VPN refresh failed",
+        detail,
+        priority="high",
+        tags="warning,lock",
+    )
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -107,6 +120,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.if_unhealthy:
         needs_refresh = _check_gluetun_needs_refresh()
         if needs_refresh is None:
+            _notify_unhealthy_failure(
+                True, "Could not inspect the gluetun container during --if-unhealthy check."
+            )
             return 1
         if not needs_refresh:
             return 0
@@ -118,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
                 "VPN_REGION in .env is missing or invalid for WireGuard; "
                 "run ./change_vpn.py interactively.",
                 file=sys.stderr,
+            )
+            _notify_unhealthy_failure(
+                args.if_unhealthy, "VPN_REGION in .env is missing or invalid for WireGuard."
             )
             return 1
     else:
@@ -131,11 +150,15 @@ def main(argv: list[str] | None = None) -> int:
     pia_password = env_lib.read_env_var(env_path, "PIAPASS")
     if not pia_username or not pia_password:
         print("PIA credentials are missing from .env; run ./mediabox.py first.", file=sys.stderr)
+        _notify_unhealthy_failure(args.if_unhealthy, "PIA credentials are missing from .env.")
         return 1
     try:
         vpn_lib.configure_pia_wireguard(Path("gluetun"), pia_username, pia_password, region)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"Could not configure PIA WireGuard: {exc}", file=sys.stderr)
+        _notify_unhealthy_failure(
+            args.if_unhealthy, f"Could not refresh PIA WireGuard for {region}: {exc}"
+        )
         return 1
 
     env_lib.set_env_var(env_path, "VPN_REGION", region)
@@ -157,6 +180,11 @@ def main(argv: list[str] | None = None) -> int:
         ],
         check=False,
     )
+    if result.returncode != 0:
+        _notify_unhealthy_failure(
+            args.if_unhealthy,
+            f"docker compose recreate failed for Gluetun stack (exit {result.returncode}).",
+        )
     return result.returncode
 
 

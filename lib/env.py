@@ -298,3 +298,84 @@ def sync_beszel_agent_key(beszel_dir: Path = Path("beszel")) -> bool:
         ensure_beszel_env(beszel_dir)
     set_env_var(env_file, "KEY", pubkey)
     return True
+
+
+def ensure_ntfy_env(ntfy_dir: Path = Path("ntfy")) -> None:
+    """Create ntfy runtime dirs and a chmod-600 ntfy/.env if missing, preserving creds."""
+    env_file = ntfy_dir / ".env"
+
+    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
+        raise RuntimeError(f"{env_file} exists and is not a regular file.")
+
+    for sub in ("cache", "data"):
+        (ntfy_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    if env_file.is_file():
+        os.chmod(env_file, 0o600)
+        return
+
+    admin_password = secrets.token_hex(24)
+    content = (
+        "# ntfy admin credentials and publish token (chmod 600, gitignored).\n"
+        "# Used by mediabox.py (WUD trigger sync) and change_vpn.py (--if-unhealthy alerts).\n"
+        "NTFY_ADMIN_USER=admin\n"
+        f"NTFY_ADMIN_PASSWORD={admin_password}\n"
+        "NTFY_TOPIC=mediabox\n"
+        "NTFY_TOKEN=\n"
+    )
+    write_secret_file(env_file, content, mode=0o600)
+
+
+def sync_wud_ntfy_trigger(
+    wud_dir: Path,
+    topic: str,
+    token: str,
+    *,
+    ntfy_url: str = "http://ntfy:8080",
+) -> bool:
+    """Wire optional WUD_TRIGGER_NTFY_LOCAL_* entries into chmod-600 wud/.env once.
+
+    Skips without modifying wud/.env when any WUD_TRIGGER_NTFY_LOCAL_TOPIC,
+    WUD_TRIGGER_NTFY_LOCAL_AUTH_TOKEN, or WUD_TRIGGER_NTFY_LOCAL_AUTO entry is
+    already present so manual settings or explicit opt-outs are preserved.
+    """
+    env_file = wud_dir / ".env"
+    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
+        raise RuntimeError(f"{env_file} exists and is not a regular file.")
+
+    clean_topic = topic.strip()
+    clean_token = token.strip()
+    clean_url = ntfy_url.strip().rstrip("/")
+    for label, val in (("topic", clean_topic), ("token", clean_token), ("url", clean_url)):
+        if not val or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in val):
+            raise ValueError(f"Invalid ntfy {label} for WUD trigger.")
+    if not clean_url.startswith(("http://", "https://")):
+        raise ValueError(f"Invalid ntfy URL scheme for WUD trigger: {ntfy_url!r}")
+
+    if not env_file.is_file():
+        ensure_wud_env(wud_dir)
+
+    existing_lines = env_file.read_text(encoding="utf-8").splitlines()
+    present_keys = {
+        line.split("=", 1)[0].strip()
+        for line in existing_lines
+        if "=" in line and not line.lstrip().startswith("#")
+    }
+    sentinel_keys = {
+        "WUD_TRIGGER_NTFY_LOCAL_TOPIC",
+        "WUD_TRIGGER_NTFY_LOCAL_AUTH_TOKEN",
+        "WUD_TRIGGER_NTFY_LOCAL_AUTO",
+    }
+    if present_keys & sentinel_keys:
+        return False
+
+    additions = [
+        format_env_line("WUD_TRIGGER_NTFY_LOCAL_URL", clean_url),
+        format_env_line("WUD_TRIGGER_NTFY_LOCAL_TOPIC", clean_topic),
+        format_env_line("WUD_TRIGGER_NTFY_LOCAL_AUTH_TOKEN", clean_token),
+        "WUD_TRIGGER_NTFY_LOCAL_AUTO=true",
+        "WUD_TRIGGER_NTFY_LOCAL_MODE=batch",
+        "WUD_TRIGGER_NTFY_LOCAL_ONCE=true",
+    ]
+    write_env_lines(env_file, [*existing_lines, *additions])
+    return True
