@@ -387,7 +387,8 @@ def ensure_recyclarr_env(recyclarr_dir: Path = Path("recyclarr")) -> bool:
 
     Recyclarr v9's persistent server refuses to boot without a 32+ character
     RECYCLARR_API_KEY. Returns True when a new file was created, False when an
-    existing file was preserved (backfilling only a missing/blank key).
+    existing file was preserved (rotating only missing, blank, <32-character, or
+    whitespace/control-character keys).
     """
     env_file = recyclarr_dir / ".env"
     if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
@@ -405,7 +406,9 @@ def ensure_recyclarr_env(recyclarr_dir: Path = Path("recyclarr")) -> bool:
         return True
 
     existing_key = (read_env_var(env_file, "RECYCLARR_API_KEY") or "").strip()
-    if not existing_key:
+    if len(existing_key) < 32 or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in existing_key
+    ):
         set_env_var(env_file, "RECYCLARR_API_KEY", secrets.token_hex(32))
     os.chmod(env_file, 0o600)
     return False

@@ -332,6 +332,23 @@ class TestEnvHelpers(unittest.TestCase):
         self.assertGreaterEqual(len(new_key), 32)
         self.assertTrue(all(ch in "0123456789abcdef" for ch in new_key))
 
+        # Short (<32 chars) or whitespace-containing keys are rotated to a valid 32+ char hex key.
+        for bad_key in ("too-short-key", "a" * 20 + " " + "b" * 20):
+            with self.subTest(bad_key=bad_key):
+                env_lib.set_env_var(env_file, "RECYCLARR_API_KEY", bad_key)
+                os.chmod(env_file, 0o644)
+                self.assertFalse(env_lib.ensure_recyclarr_env(rdir))
+                self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+                rotated = env_lib.read_env_var(env_file, "RECYCLARR_API_KEY") or ""
+                self.assertGreaterEqual(len(rotated), 32)
+                self.assertTrue(all(ch in "0123456789abcdef" for ch in rotated))
+
+        # A valid 32-char custom key is preserved unchanged.
+        valid_custom = "0123456789abcdef0123456789abcdef"  # gitleaks:allow
+        env_lib.set_env_var(env_file, "RECYCLARR_API_KEY", valid_custom)
+        self.assertFalse(env_lib.ensure_recyclarr_env(rdir))
+        self.assertEqual(env_lib.read_env_var(env_file, "RECYCLARR_API_KEY"), valid_custom)
+
         # Symlinked .env must raise RuntimeError without modifying target.
         link_dir = self.root / "recyclarr_link"
         link_dir.mkdir()
