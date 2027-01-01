@@ -5718,5 +5718,137 @@ class TestPhase4Cleanuparr(unittest.TestCase):
                 os.chdir(orig)
 
 
+class TestPhase4Recyclarr(unittest.TestCase):
+    def test_compose_gitignore_ci_and_service_dirs_include_recyclarr(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("\n    recyclarr:\n", compose_text)
+
+        radarr_idx = compose_text.index("\n    radarr:\n")
+        recyclarr_idx = compose_text.index("\n    recyclarr:\n")
+        sabnzbd_idx = compose_text.index("\n    sabnzbd:\n")
+        self.assertLess(radarr_idx, recyclarr_idx)
+        self.assertLess(recyclarr_idx, sabnzbd_idx)
+
+        block = compose_text[recyclarr_idx:sabnzbd_idx]
+        for expected in (
+            "image: ghcr.io/recyclarr/recyclarr:9",
+            "container_name: recyclarr",
+            "logging: *default-logging",
+            "- mediabox",
+            'user: "${PUID}:${PGID}"',
+            "no-new-privileges:true",
+            "'./recyclarr/.env'",
+            "TZ=${TZ}",
+            "'./recyclarr/config:/config'",
+            "'/etc/localtime:/etc/localtime:ro'",
+        ):
+            self.assertIn(expected, block)
+        self.assertNotIn("ports:", block)
+
+        self.assertIn("recyclarr/config", mediabox.SERVICE_DIRS)
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("recyclarr", gitignore_lines)
+
+        ci_path = repo_root / ".dagger" / "modules" / "ci" / "src" / "ci" / "__init__.py"
+        if ci_path.is_file():
+            self.assertIn("recyclarr/.env", ci_path.read_text(encoding="utf-8"))
+
+    def test_prepare_permissions_tightens_recyclarr_config_to_2770(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            recyclarr_cfg = root / "recyclarr" / "config"
+            recyclarr_cfg.mkdir(parents=True)
+            os.chmod(recyclarr_cfg, 0o755)
+            photo_dir = root / "photos"
+            photo_dir.mkdir()
+            os.chdir(root)
+            try:
+                mediabox._prepare_immich_permissions(os.getuid(), os.getgid(), str(photo_dir))
+                self.assertEqual(stat.S_IMODE(recyclarr_cfg.stat().st_mode) & 0o007, 0)
+            finally:
+                os.chdir(orig)
+
+    def test_post_launch_syncs_recyclarr_secrets_and_triggers_initial_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}), encoding="utf-8"
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}), encoding="utf-8"
+            )
+            (root / "recyclarr" / "config").mkdir(parents=True)
+            (root / "recyclarr" / "config" / "recyclarr.yml").write_text(
+                "# recyclarr\n", encoding="utf-8"
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            mediabox.homepage_lib.fill_homepage_env_keys(
+                root / "homepage",
+                {
+                    "HOMEPAGE_VAR_RADARR_API_KEY": "radarr-secret",
+                    "HOMEPAGE_VAR_SONARR_API_KEY": "sonarr-secret",
+                },
+            )
+
+            out = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(
+                        mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
+                    ),
+                    mock.patch.object(
+                        mediabox.migrate, "find_empty_kometa_sections", return_value=set()
+                    ),
+                    mock.patch.object(
+                        mediabox.plex_lib,
+                        "discover_plex_url",
+                        return_value=("http://192.168.1.50:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+                    ),
+                    mock.patch.object(
+                        mediabox.recyclarr_lib,
+                        "run_recyclarr_sync",
+                        return_value=(True, ""),
+                    ) as sync_mock,
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.50", "mediabox", "secret", True, os.getuid(), os.getgid()
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            sync_mock.assert_called_once()
+            secrets_path = root / "recyclarr" / "config" / "secrets.yml"
+            self.assertTrue(secrets_path.is_file())
+            self.assertEqual(stat.S_IMODE(secrets_path.stat().st_mode), 0o640)
+            secrets_text = secrets_path.read_text(encoding="utf-8")
+            self.assertIn("radarr-secret", secrets_text)
+            self.assertIn("sonarr-secret", secrets_text)
+            stdout = out.getvalue()
+            self.assertIn("Space-Efficient 1080p", stdout)
+            self.assertIn("recyclarr sync --preview", stdout)
+            self.assertNotIn("radarr-secret", stdout)
+            self.assertNotIn("sonarr-secret", stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

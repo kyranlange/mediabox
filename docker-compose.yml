@@ -843,6 +843,28 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
+    # RECYCLARR
+    # ----------------------------------------
+    recyclarr:
+        image: ghcr.io/recyclarr/recyclarr:9
+        container_name: recyclarr
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        env_file:
+            # Holds auto-generated RECYCLARR_API_KEY (chmod 600, gitignored).
+            - './recyclarr/.env'
+        environment:
+            - TZ=${TZ}
+        volumes:
+            - './recyclarr/config:/config'
+            - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
     # SABNZBD
     # ----------------------------------------
     sabnzbd:

@@ -12,7 +12,7 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 - **Monitoring & logs:** Drop `netdata`; keep `glances` (hardened via `dockerproxy`), and add **Beszel** (MIT, host + per-container metrics/history/alerts) and **Dozzle** (MIT, live container logs via `dockerproxy`).
 - **Backups:** Add **Backrest** (GPLv3, Restic Web UI) to browse/check/prune the laptop's existing Restic repo on the NAS and optionally run daily encrypted snapshots of Mediabox DBs/configs alongside existing weekly `rdiff-backup` to external drives.
 - **Alerting & uptime:** Add **ntfy** (Apache-2.0 / GPLv2, mobile push inbox) and **Uptime Kuma** (MIT, HTTP/service outage checks + status dashboard).
-- **Media stack upgrades:** Replace `jackett` → **Prowlarr** (GPL-3.0) and `ombi` → **Seerr** (MIT); add **Bazarr** (GPL-3.0), **Cleanuparr** (GPL-3.0), and **Recyclarr** / **Profilarr** (MIT — choose one per `*arr` instance before enabling sync so they do not overwrite each other's custom formats).
+- **Media stack upgrades:** Replace `jackett` → **Prowlarr** (GPL-3.0) and `ombi` → **Seerr** (MIT); add **Bazarr** (GPL-3.0), **Cleanuparr** (GPL-3.0-or-later), and **Recyclarr v9** (MIT, selected over AGPL-3.0 Profilarr for declarative YAML and zero published ports; do not enable both against the same `*arr` instance).
 - **Download layout:** Reconcile `complete` vs `completed` non-destructively, plus design an opt-in unified `/data` mount layout for zero-copy hardlinks and atomic moves.
 
 ---
@@ -85,8 +85,8 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
   - Added **Bazarr** (`lscr.io/linuxserver/bazarr:latest`, **GPL-3.0**, `:6767`, `${MOVIEDIR}:/movies`, `${TVDIR}:/tv`, unified `/data` overlay) with `config/config.yaml` `auth.apikey` auto-discovery and Homepage widget (`HOMEPAGE_VAR_BAZARR_API_KEY`).
 - [x] **P4-4: Add Cleanuparr (queue hygiene)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)
   - Added **Cleanuparr** (`ghcr.io/cleanuparr/cleanuparr:latest`, **GPL-3.0-or-later**, `:11011`, `./cleanuparr:/config` tightened to mode `2770`, no default `/downloads` mount, Homepage card).
-- [ ] **P4-5: Add TRaSH Guides sync (Recyclarr / Profilarr)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)
-  - Evaluate **Profilarr** (Web UI, **MIT**) vs **Recyclarr** (YAML/CLI, **MIT**) before wiring both — do not enable both against the same Sonarr/Radarr instance simultaneously, as they manage the same custom formats and quality profiles and will overwrite each other. Pick the preferred UI/workflow (or clearly document single-owner usage) and integrate cleanly.
+- [x] **P4-5: Add TRaSH Guides sync (Recyclarr / Profilarr)** (`docker-compose.yml`, `mediabox.py`, `lib/env.py`, `lib/recyclarr.py`, `README.md`, `architecture.md`, `AGENTS.md`)
+  - Selected **Recyclarr v9** (`ghcr.io/recyclarr/recyclarr:9`, **MIT**, headless non-root with `no-new-privileges`, `recyclarr/.env` `chmod 600`, `recyclarr/config` mode `2770`); Profilarr is **AGPL-3.0**. Seeded active `Space-Efficient 1080p` HEVC/x265 defaults (`preferred_ratio: 0.0`, `score: 250`, no library-wide re-search) with `secrets.yml` auto-backfill and passive RSS upgrades.
 
 ### Phase 5: Operations, Diagnostics & Code Modularity
 

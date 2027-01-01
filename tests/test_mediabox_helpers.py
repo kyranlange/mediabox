@@ -305,6 +305,43 @@ class TestEnvHelpers(unittest.TestCase):
         self.assertFalse(env_lib.sync_beszel_agent_key(bdir))
         self.assertEqual(env_lib.read_env_var(beszel_env, "KEY"), sample_key)
 
+    def test_ensure_recyclarr_env_creates_chmod_600_api_key_and_preserves_existing(self):
+        rdir = self.root / "recyclarr"
+        created = env_lib.ensure_recyclarr_env(rdir)
+        self.assertTrue(created)
+
+        env_file = rdir / ".env"
+        self.assertTrue(env_file.is_file())
+        self.assertTrue((rdir / "config").is_dir())
+        self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+
+        api_key = env_lib.read_env_var(env_file, "RECYCLARR_API_KEY") or ""
+        self.assertGreaterEqual(len(api_key), 32)
+        self.assertTrue(all(ch in "0123456789abcdef" for ch in api_key))
+
+        # Second call preserves existing key without rotating it.
+        self.assertFalse(env_lib.ensure_recyclarr_env(rdir))
+        self.assertEqual(env_lib.read_env_var(env_file, "RECYCLARR_API_KEY"), api_key)
+
+        # Blank key gets backfilled and mode restored to 0600.
+        env_lib.set_env_var(env_file, "RECYCLARR_API_KEY", "")
+        os.chmod(env_file, 0o644)
+        self.assertFalse(env_lib.ensure_recyclarr_env(rdir))
+        self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+        new_key = env_lib.read_env_var(env_file, "RECYCLARR_API_KEY") or ""
+        self.assertGreaterEqual(len(new_key), 32)
+        self.assertTrue(all(ch in "0123456789abcdef" for ch in new_key))
+
+        # Symlinked .env must raise RuntimeError without modifying target.
+        link_dir = self.root / "recyclarr_link"
+        link_dir.mkdir()
+        outside = self.root / "outside_recyclarr.env"
+        outside.write_text("KEEP=1\n", encoding="utf-8")
+        (link_dir / ".env").symlink_to(outside)
+        with self.assertRaises(RuntimeError):
+            env_lib.ensure_recyclarr_env(link_dir)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP=1\n")
+
 
 class TestSystemHelpers(unittest.TestCase):
     def test_calc_cidr_network(self):

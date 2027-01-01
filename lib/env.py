@@ -380,3 +380,32 @@ def sync_wud_ntfy_trigger(
     ]
     write_env_lines(env_file, [*existing_lines, *additions])
     return True
+
+
+def ensure_recyclarr_env(recyclarr_dir: Path = Path("recyclarr")) -> bool:
+    """Create or top up chmod-600 recyclarr/.env with RECYCLARR_API_KEY without rotating it.
+
+    Recyclarr v9's persistent server refuses to boot without a 32+ character
+    RECYCLARR_API_KEY. Returns True when a new file was created, False when an
+    existing file was preserved (backfilling only a missing/blank key).
+    """
+    env_file = recyclarr_dir / ".env"
+    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
+        raise RuntimeError(f"{env_file} exists and is not a regular file.")
+
+    (recyclarr_dir / "config").mkdir(parents=True, exist_ok=True)
+
+    if not env_file.is_file():
+        api_key = secrets.token_hex(32)
+        content = (
+            "# Recyclarr v9 internal server API key (chmod 600, gitignored).\n"
+            f"RECYCLARR_API_KEY={api_key}\n"
+        )
+        write_secret_file(env_file, content, mode=0o600)
+        return True
+
+    existing_key = (read_env_var(env_file, "RECYCLARR_API_KEY") or "").strip()
+    if not existing_key:
+        set_env_var(env_file, "RECYCLARR_API_KEY", secrets.token_hex(32))
+    os.chmod(env_file, 0o600)
+    return False

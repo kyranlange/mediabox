@@ -22,6 +22,7 @@ from lib import homepage as homepage_lib
 from lib import immich as immich_lib
 from lib import notify as notify_lib
 from lib import plex as plex_lib
+from lib import recyclarr as recyclarr_lib
 from lib import speedtest as speedtest_lib
 from lib import syncthing as syncthing_lib
 from lib import system as sys_lib
@@ -80,6 +81,7 @@ SERVICE_DIRS: tuple[str, ...] = (
     "portainer",
     "prowlarr",
     "radarr",
+    "recyclarr/config",
     "seerr/config",
     "sonarr",
     "speedtest",
@@ -679,6 +681,7 @@ def _prepare_immich_permissions(
     beszel_data = Path("beszel/data")
     cleanuparr_dir = Path("cleanuparr")
     ntfy_data = Path("ntfy/data")
+    recyclarr_config = Path("recyclarr/config")
     seerr_config = Path("seerr/config")
     uptime_kuma_dir = Path("uptime-kuma")
     photo_backups = Path(photo_dir, "backups")
@@ -702,6 +705,7 @@ def _prepare_immich_permissions(
         Path("immich/model-cache"),
         Path("ntfy/cache"),
         ntfy_data,
+        recyclarr_config,
         seerr_config,
         Path("syncthing"),
         st_config,
@@ -731,6 +735,7 @@ def _prepare_immich_permissions(
         cleanuparr_dir,
         Path("ntfy/cache"),
         ntfy_data,
+        recyclarr_config,
         seerr_config,
         uptime_kuma_dir,
     ):
@@ -1644,6 +1649,7 @@ def _warn_container_permissions(
         (Path("ntfy/cache"), "ntfy", False, False),
         (Path("ntfy/data"), "ntfy", False, False),
         (Path("plex-meta-manager"), "kometa", False, False),
+        (Path("recyclarr/config"), "recyclarr", False, False),
         (Path("seerr/config"), "seerr", False, False),
         (Path(book_dir, "Audio Books"), "audiobookshelf", False, False),
         (Path(photo_dir), "immich-server", False, False),
@@ -2286,6 +2292,63 @@ def _configure_post_launch(
                     file=sys.stderr,
                 )
 
+    # Backfill blank *arr keys into recyclarr/config/secrets.yml and run an initial sync
+    # when new secrets were written (Recyclarr never forces a library-wide re-search).
+    recyclarr_cfg_dir = Path("recyclarr/config")
+    if (recyclarr_cfg_dir / "recyclarr.yml").is_file():
+        recyclarr_keys: dict[str, str] = {}
+        for service, hp_var in (
+            ("radarr", "HOMEPAGE_VAR_RADARR_API_KEY"),
+            ("sonarr", "HOMEPAGE_VAR_SONARR_API_KEY"),
+        ):
+            val = discovered_keys.get(service, "").strip()
+            if not val:
+                hp_vals = [
+                    item.strip()
+                    for item in env_lib.read_env_values(Path("homepage/.env"), hp_var)
+                    if item.strip()
+                ]
+                if hp_vals:
+                    val = hp_vals[-1]
+            recyclarr_keys[service] = val
+        if recyclarr_keys["radarr"] or recyclarr_keys["sonarr"]:
+            try:
+                updated_recyclarr = recyclarr_lib.sync_recyclarr_secrets(
+                    recyclarr_cfg_dir,
+                    radarr_api_key=recyclarr_keys["radarr"],
+                    sonarr_api_key=recyclarr_keys["sonarr"],
+                    gid=pgid,
+                )
+                if updated_recyclarr:
+                    print(
+                        "Auto-populated recyclarr/config/secrets.yml keys: "
+                        f"{', '.join(updated_recyclarr)}"
+                    )
+                if updated_recyclarr and recyclarr_keys["radarr"] and recyclarr_keys["sonarr"]:
+                    sync_ok, sync_detail = recyclarr_lib.run_recyclarr_sync()
+                    if sync_ok:
+                        print(
+                            "\n--- Recyclarr Space-Efficient Profiles Synced ---\n"
+                            "  Synced 'Space-Efficient 1080p' (HEVC/x265 preferred, "
+                            "preferred_ratio: 0.0)\n"
+                            "  to Radarr and Sonarr with no library-wide re-search.\n"
+                            "  Pick 'Space-Efficient 1080p' for new media; existing items "
+                            "assigned to it\n"
+                            "  upgrade passively via RSS. Preview edits with:\n"
+                            "    docker exec recyclarr recyclarr sync --preview\n"
+                        )
+                    else:
+                        print(
+                            f"Warning: initial Recyclarr sync failed ({sync_detail}); "
+                            "retry with 'docker exec recyclarr recyclarr sync'.",
+                            file=sys.stderr,
+                        )
+            except (PermissionError, RuntimeError, ValueError, OSError) as exc:
+                print(
+                    f"Warning: could not update recyclarr/config/secrets.yml ({exc}).",
+                    file=sys.stderr,
+                )
+
     # Run Syncthing folder provisioning after Immich readiness so fresh installs
     # have ${PHOTODIR}/library/.immich initialized before registering immich-library.
     syncthing_api_key = discovered_keys.get("syncthing", "").strip()
@@ -2637,6 +2700,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         env_lib.ensure_beszel_env(Path("beszel"))
         env_lib.ensure_ntfy_env(Path("ntfy"))
+        env_lib.ensure_recyclarr_env(Path("recyclarr"))
         env_lib.ensure_wud_env(Path("wud"))
         env_lib.ensure_immich_env(Path("immich"))
         vpn_lib.ensure_gluetun_env(Path("gluetun"))
@@ -2675,6 +2739,7 @@ def main(argv: list[str] | None = None) -> int:
             Path("gluetun"),
             Path("immich"),
             Path("ntfy"),
+            Path("recyclarr"),
         )
     )
     if unwritable:
@@ -2845,6 +2910,18 @@ def main(argv: list[str] | None = None) -> int:
                 )
         except (RuntimeError, ValueError, OSError) as exc:
             print(f"Warning: could not initialise Kometa config ({exc}).", file=sys.stderr)
+
+        try:
+            created_recyclarr = recyclarr_lib.ensure_recyclarr_configs(
+                Path("recyclarr/config"), gid=pgid
+            )
+            if created_recyclarr:
+                print(
+                    "Created starter Recyclarr config(s) in recyclarr/config/: "
+                    f"{', '.join(created_recyclarr)}"
+                )
+        except (RuntimeError, OSError) as exc:
+            print(f"Warning: could not initialise Recyclarr config ({exc}).", file=sys.stderr)
 
         # Gracefully stop and remove retired containers (no SIGKILL) and archive muximux/.
         retired, retire_errors = migrate.retire_legacy_containers()

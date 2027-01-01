@@ -29,6 +29,7 @@ Components include:
 *   [Portainer Docker Container manager](https://portainer.io/)
 *   [Prowlarr indexer manager](https://prowlarr.com/)
 *   [Radarr movie library manager](https://radarr.video/)
+*   [Recyclarr TRaSH Guides profile sync](https://recyclarr.dev/)
 *   [SABnzbd Usenet download tool (routed via Gluetun VPN)](https://github.com/sabnzbd/sabnzbd)
 *   [Seerr media request manager](https://seerr.dev/)
 *   [Sonarr TV library manager](https://sonarr.tv/)
@@ -186,6 +187,13 @@ WUD checks container images every six hours and automatically updates Compose-ma
 - **Side-by-side operation**: Prowlarr (`http://<IP_ADDRESS>:9696`, LAN-only) runs alongside Jackett (`http://<IP_ADDRESS>:9117`) so existing trackers stay online while you move them. Jackett's per-indexer credentials are encrypted with ASP.NET Core DataProtection keys and cannot be auto-imported; `mediabox.py` auto-discovers `HOMEPAGE_VAR_PROWLARR_API_KEY`, registers high-signal `ntfy` health alerts, and prints a secret-free list of detected `jackett/Jackett/Indexers/*.json` names.
 - **FlareSolverr proxy**: Under **Settings → Indexers → Indexer Proxies**, add a FlareSolverr proxy pointing to `http://flaresolverr:8191` with tag `flaresolverr`, then apply the same tag to Cloudflare-protected indexers.
 - **Sync `*arr` apps**: Add indexers natively in Prowlarr using Jackett as a reference, then add applications under **Settings → Apps** using internal container URLs (`http://sonarr:8989`, `http://radarr:7878`, `http://lidarr:8686`). Once verified, remove the old Jackett Torznab feeds inside Sonarr, Radarr, and Lidarr so duplicates are not queried.
+
+### Recyclarr (Space-Efficient Quality Profiles)
+
+- **Headless sync**: Runs `ghcr.io/recyclarr/recyclarr:9` (MIT) on `mediabox` with zero published LAN ports and a generated `RECYCLARR_API_KEY` in `recyclarr/.env` (`chmod 600`). `mediabox.py` seeds `recyclarr/config/settings.yml` (daily `04:00` schedule) and `recyclarr/config/recyclarr.yml`, and backfills blank `*arr` keys into `recyclarr/config/secrets.yml` (`0640`, group `mediabox`) without overwriting edits.
+- **Pre-configured profile (`Space-Efficient 1080p`)**: Backed by Radarr `HD Bluray + WEB` and Sonarr `WEB-1080p` (HDR allowed) with `preferred_ratio: 0.0` (targeting the smaller end of each quality size slider) and positive scoring (`+250`) for `x265 (HD)` while neutralizing TRaSH's `x265 (no HDR/DV)` block (`0`) and preserving low-quality release blocks.
+- **Passive upgrades (no full library re-search)**: Recyclarr never triggers a library search. Select `Space-Efficient 1080p` for new media (and in Seerr); switch existing items once via Radarr **Movies → Edit Movies** or Sonarr **Series → Mass Editor** without clicking Search so upgrades happen passively via RSS.
+- **Previewing edits**: After editing `recyclarr/config/recyclarr.yml`, dry-run changes with `docker exec recyclarr recyclarr sync --preview`, then apply with `docker exec recyclarr recyclarr sync`.
 
 ### Kometa Quickstart
 
