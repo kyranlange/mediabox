@@ -10,7 +10,7 @@ Components include:
 *   [Deluge torrent client (routed via Gluetun VPN)](http://deluge-torrent.org/)
 *   [Docker Socket Proxy](https://github.com/Tecnativa/docker-socket-proxy)
 *   [Dozzle live container log viewer](https://dozzle.dev/)
-*   [Flaresolverr proxy server to bypass Cloudflare protection (Used with Jackett)](https://github.com/FlareSolverr/FlareSolverr)
+*   [Flaresolverr proxy server to bypass Cloudflare protection (Used with Prowlarr / Jackett)](https://github.com/FlareSolverr/FlareSolverr)
 *   [Glances system monitoring](https://nicolargo.github.io/glances/)
 *   [Gluetun VPN client gateway](https://github.com/qdm12/gluetun)
 *   [Homepage - Server Dashboard](https://github.com/benphelps/homepage)
@@ -26,6 +26,7 @@ Components include:
 *   [Ombi media assistant](http://www.ombi.io/)
 *   [Plex media server](https://www.plex.tv/)
 *   [Portainer Docker Container manager](https://portainer.io/)
+*   [Prowlarr indexer manager](https://prowlarr.com/)
 *   [Radarr movie library manager](https://radarr.video/)
 *   [SABnzbd Usenet download tool (routed via Gluetun VPN)](https://github.com/sabnzbd/sabnzbd)
 *   [Sonarr TV library manager](https://sonarr.tv/)
@@ -120,7 +121,7 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, SABnzbd, Tautulli, Plex, and Syncthing without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
+Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, Prowlarr, SABnzbd, Tautulli, Plex, and Syncthing without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
 
 If setup warns that it could not create a Speedtest token, create one with **Read Results** access at each tracker, then add it to `homepage/.env`:
 
@@ -167,7 +168,7 @@ WUD checks container images every six hours and automatically updates Compose-ma
 
 ### Alerting (ntfy & Uptime Kuma)
 
-- **ntfy** (`http://<IP_ADDRESS>:2586`, LAN-only): Runs with `deny-all` default access. `mediabox.py` polls `/v1/health`, creates `NTFY_ADMIN_USER`/`NTFY_ADMIN_PASSWORD` in `ntfy/.env` (`chmod 600`) for operator login and subscription, mints `NTFY_TOKEN` for a separate non-admin `publisher` account scoped write-only to `NTFY_TOPIC` (default `mediabox`), auto-wires WUD (`wud/.env`), Sonarr, Radarr (high-signal health, import-failure, and manual-interaction alerts), and `change_vpn.sh --if-unhealthy`, and prints a post-launch checklist with an optional test notification. If upgrading from an earlier Phase 3 install with an admin-owned `NTFY_TOKEN`, clear `NTFY_TOKEN=` in `ntfy/.env` (and update `wud/.env`, Beszel, Uptime Kuma, Backrest, Sonarr, and Radarr) then re-run `./mediabox.sh` to rotate to a write-only token. Sign in at `http://<IP_ADDRESS>:2586` (or via `tailscale serve --bg --https=2586 http://<IP_ADDRESS>:2586` in the ntfy mobile app) using `NTFY_ADMIN_USER` / `NTFY_ADMIN_PASSWORD` from `ntfy/.env` and subscribe to `NTFY_TOPIC`. On iOS, set `NTFY_UPSTREAM_BASE_URL=https://ntfy.sh` on `ntfy` in `docker-compose.override.yml` for instant APNs background wake-ups (only empty poll IDs transit `ntfy.sh`).
+- **ntfy** (`http://<IP_ADDRESS>:2586`, LAN-only): Runs with `deny-all` default access. `mediabox.py` polls `/v1/health`, creates `NTFY_ADMIN_USER`/`NTFY_ADMIN_PASSWORD` in `ntfy/.env` (`chmod 600`) for operator login and subscription, mints `NTFY_TOKEN` for a separate non-admin `publisher` account scoped write-only to `NTFY_TOPIC` (default `mediabox`), auto-wires WUD (`wud/.env`), Sonarr, Radarr, Prowlarr (high-signal health, import-failure, and manual-interaction alerts), and `change_vpn.sh --if-unhealthy`, and prints a post-launch checklist with an optional test notification. If upgrading from an earlier Phase 3 install with an admin-owned `NTFY_TOKEN`, clear `NTFY_TOKEN=` in `ntfy/.env` (and update `wud/.env`, Beszel, Uptime Kuma, Backrest, Sonarr, and Radarr) then re-run `./mediabox.sh` to rotate to a write-only token. Sign in at `http://<IP_ADDRESS>:2586` (or via `tailscale serve --bg --https=2586 http://<IP_ADDRESS>:2586` in the ntfy mobile app) using `NTFY_ADMIN_USER` / `NTFY_ADMIN_PASSWORD` from `ntfy/.env` and subscribe to `NTFY_TOPIC`. On iOS, set `NTFY_UPSTREAM_BASE_URL=https://ntfy.sh` on `ntfy` in `docker-compose.override.yml` for instant APNs background wake-ups (only empty poll IDs transit `ntfy.sh`).
 - **Beszel → ntfy**: Under Beszel **Settings → Notifications**, add Shoutrrr URL `ntfy://:<NTFY_TOKEN>@ntfy:8080/<NTFY_TOPIC>?scheme=http` using values from `ntfy/.env`.
 - **Uptime Kuma** (`http://<IP_ADDRESS>:3001`, LAN-only): Create an admin account on first visit, add monitors (for example `http://ntfy:8080/v1/health`, `http://beszel:8090`, `http://radarr:7878`, `http://sonarr:8989`, `http://<IP_ADDRESS>:2283`), and configure an **Ntfy** notification provider pointing to `http://ntfy:8080` with **Access Token** authentication (`NTFY_TOKEN` from `ntfy/.env`). For the Homepage widget, create a Status Page in Uptime Kuma, set its slug as `HOMEPAGE_VAR_UPTIME_KUMA_SLUG` in `homepage/.env`, and recreate Homepage.
 
@@ -177,6 +178,12 @@ WUD checks container images every six hours and automatically updates Compose-ma
 - **Shared laptop Restic repo safety**: Browse and restore snapshots on demand, and schedule `check` / `prune` jobs outside your laptop's backup window. Never run `unlock` in Backrest while a laptop backup is actively running.
 - **Daily Mediabox snapshots**: Mount any extra read-only app config folders (for example `./radarr:/userdata/radarr:ro`) via `docker-compose.override.yml`. Never mount live `immich/postgres` — back up `/userdata/immich-backups` instead. Generated `chmod 600` `.env` files are owned by the setup operator rather than `mediabox`, so Backrest cannot read them directly.
 - **Notifications**: Add Shoutrrr URL `ntfy://:<NTFY_TOKEN>@ntfy:8080/<NTFY_TOPIC>?scheme=http` in Backrest's repository or plan hooks (using values from `ntfy/.env`).
+
+### Prowlarr (Migrating from Jackett)
+
+- **Side-by-side operation**: Prowlarr (`http://<IP_ADDRESS>:9696`, LAN-only) runs alongside Jackett (`http://<IP_ADDRESS>:9117`) so existing trackers stay online while you move them. Jackett's per-indexer credentials are encrypted with ASP.NET Core DataProtection keys and cannot be auto-imported; `mediabox.py` auto-discovers `HOMEPAGE_VAR_PROWLARR_API_KEY`, registers high-signal `ntfy` health alerts, and prints a secret-free list of detected `jackett/Jackett/Indexers/*.json` names.
+- **FlareSolverr proxy**: Under **Settings → Indexers → Indexer Proxies**, add a FlareSolverr proxy pointing to `http://flaresolverr:8191` with tag `flaresolverr`, then apply the same tag to Cloudflare-protected indexers.
+- **Sync `*arr` apps**: Add indexers natively in Prowlarr using Jackett as a reference, then add applications under **Settings → Apps** using internal container URLs (`http://sonarr:8989`, `http://radarr:7878`, `http://lidarr:8686`). Once verified, remove the old Jackett Torznab feeds inside Sonarr, Radarr, and Lidarr so duplicates are not queried.
 
 ### Kometa Quickstart
 

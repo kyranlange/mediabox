@@ -79,6 +79,15 @@ SERVICE_KEY_SOURCES: tuple[ServiceKeySource, ...] = (
         kometa_section=None,
     ),
     ServiceKeySource(
+        service="prowlarr",
+        host_relpath=Path("prowlarr/config.xml"),
+        container="prowlarr",
+        container_path="/config/config.xml",
+        format="servarr_xml",
+        homepage_var="HOMEPAGE_VAR_PROWLARR_API_KEY",
+        kometa_section=None,
+    ),
+    ServiceKeySource(
         service="sabnzbd",
         host_relpath=Path("sabnzbdvpn/config/sabnzbd.ini"),
         container="sabnzbd",
@@ -123,7 +132,7 @@ def _is_valid_api_key(value: str) -> bool:
 
 
 def parse_servarr_api_key(text: str) -> str | None:
-    """Extract <ApiKey> from Radarr, Sonarr, or Lidarr config.xml."""
+    """Extract <ApiKey> from Radarr, Sonarr, Lidarr, or Prowlarr config.xml."""
     try:
         # Stdlib-only parser on bounded local service config XML (Python 3.12 Expat disables XXE).
         root = ET.fromstring(text)  # noqa: S314

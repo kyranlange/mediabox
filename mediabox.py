@@ -77,6 +77,7 @@ SERVICE_DIRS: tuple[str, ...] = (
     "ombi",
     "plex/Library/Application Support/Plex Media Server/Logs",
     "portainer",
+    "prowlarr",
     "radarr",
     "sonarr",
     "speedtest",
@@ -1851,7 +1852,7 @@ def _print_alerting_and_backrest_guidance(
     print(
         "  iOS push:      set NTFY_UPSTREAM_BASE_URL=https://ntfy.sh in docker-compose.override.yml"
     )
-    print("  Auto-wired:    WUD, Sonarr/Radarr (when API keys exist), and")
+    print("  Auto-wired:    WUD, Sonarr/Radarr/Prowlarr (when API keys exist), and")
     print("                 change_vpn.sh --if-unhealthy (once added to crontab -e; see README.md)")
     print(
         f"  Manual hooks:  Beszel (http://{locip}:8091) & Backrest (http://{locip}:9898) -> "
@@ -1886,6 +1887,29 @@ def _print_alerting_and_backrest_guidance(
                 "'docker compose logs ntfy' and ntfy/.env.",
                 file=sys.stderr,
             )
+
+
+def _print_prowlarr_migration_guidance(locip: str, jackett_dir: Path) -> None:
+    """Print a secret-free Jackett -> Prowlarr side-by-side migration checklist when needed."""
+    indexers = migrate.find_jackett_indexers(jackett_dir)
+    if not indexers:
+        return
+    print("\n--- Jackett -> Prowlarr Side-by-Side Migration ---")
+    print(f"  Jackett (keep open as reference): http://{locip}:9117")
+    print(f"  Prowlarr (add indexers natively): http://{locip}:9696")
+    print(f"  Detected Jackett indexers ({len(indexers)}): {', '.join(indexers)}")
+    print(
+        "  FlareSolverr proxy: Settings -> Indexers -> Indexer Proxies -> "
+        "http://flaresolverr:8191 (tag: flaresolverr)"
+    )
+    print(
+        "  Sync *arr apps:     Settings -> Apps -> "
+        "http://sonarr:8989 | http://radarr:7878 | http://lidarr:8686"
+    )
+    print(
+        "  Cleanup:            Remove old Jackett Torznab feeds in *arr once Prowlarr sync "
+        "is verified."
+    )
 
 
 def _configure_post_launch(
@@ -2216,12 +2240,14 @@ def _configure_post_launch(
                     file=sys.stderr,
                 )
 
-    # Idempotently wire high-signal ntfy health/import-failure alerts into Sonarr and Radarr.
+    # Idempotently wire high-signal ntfy health/import-failure alerts into Sonarr, Radarr,
+    # and Prowlarr.
     if ntfy_creds is not None:
         ntfy_topic, ntfy_token = ntfy_creds
-        for service, port, hp_var in (
-            ("sonarr", 8989, "HOMEPAGE_VAR_SONARR_API_KEY"),
-            ("radarr", 7878, "HOMEPAGE_VAR_RADARR_API_KEY"),
+        for service, port, hp_var, api_version in (
+            ("sonarr", 8989, "HOMEPAGE_VAR_SONARR_API_KEY", "v3"),
+            ("radarr", 7878, "HOMEPAGE_VAR_RADARR_API_KEY", "v3"),
+            ("prowlarr", 9696, "HOMEPAGE_VAR_PROWLARR_API_KEY", "v1"),
         ):
             api_key = discovered_keys.get(service, "").strip()
             if not api_key:
@@ -2238,6 +2264,7 @@ def _configure_post_launch(
                 if notify_lib.ensure_servarr_ntfy_notification(
                     f"http://{locip}:{port}",
                     api_key,
+                    api_version=api_version,
                     topic=ntfy_topic,
                     token=ntfy_token,
                 ):
@@ -2369,6 +2396,8 @@ def _configure_post_launch(
         _print_alerting_and_backrest_guidance(
             locip, ntfy_creds=ntfy_creds, backrest_repos_dir=backrest_repos_dir
         )
+
+    _print_prowlarr_migration_guidance(locip, Path("jackett"))
 
     stale_ovpn = migrate.find_stale_openvpn_files(REPO_ROOT)
     if stale_ovpn:

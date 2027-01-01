@@ -77,8 +77,8 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 
 - **Adversarial review:** Always required (new container images, credential/API key discovery, legacy container retirement).
 
-- [ ] **P4-1: Replace Jackett with Prowlarr** (`docker-compose.yml`, `mediabox.py`, `lib/discovery.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
-  - Add **Prowlarr** (`lscr.io/linuxserver/prowlarr:latest`, **GPL-3.0**) with `config.xml` `<ApiKey>` auto-discovery, Homepage widget (`prep/icons/prowlarr.png` bundled), and FlareSolverr proxy docs; provide safe side-by-side migration path before retiring `jackett`.
+- [x] **P4-1: Replace Jackett with Prowlarr** (`docker-compose.yml`, `mediabox.py`, `lib/discovery.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
+  - Added **Prowlarr** (`lscr.io/linuxserver/prowlarr:latest`, **GPL-3.0**) side-by-side alongside `jackett` (`:9696` vs `:9117`) with `config.xml` `<ApiKey>` auto-discovery, Homepage widget (`prep/icons/prowlarr.png` bundled), `/api/v1/notification` `ntfy` wiring, FlareSolverr proxy docs, and secret-free Jackett indexer checklist; retire `jackett` via `LEGACY_CONTAINERS` in a follow-up commit once indexers are migrated.
 - [ ] **P4-2: Replace Ombi with Seerr** (`docker-compose.yml`, `mediabox.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
   - Add **Seerr** (`seerr-team/seerr`, **MIT**) supporting Plex, Jellyfin, and Emby with Homepage widget; provide safe migration path before retiring `ombi`.
 - [ ] **P4-3: Add Bazarr (subtitles)** (`docker-compose.yml`, `mediabox.py`, `lib/discovery.py`, `prep/services.yaml`, `README.md`)

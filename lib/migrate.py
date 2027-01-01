@@ -419,6 +419,29 @@ def find_restic_repos(repos_dir: Path) -> list[str]:
     return sorted(found)
 
 
+def find_jackett_indexers(jackett_dir: Path) -> list[str]:
+    """Return sorted stems of regular Jackett indexer JSON configs without reading contents.
+
+    Inspects jackett_dir/Jackett/Indexers read-only without following symlinks so
+    mediabox.py can print a secret-free Jackett -> Prowlarr migration checklist.
+    """
+    for segment in (jackett_dir, jackett_dir / "Jackett", jackett_dir / "Jackett" / "Indexers"):
+        st = _lstat_or_none(segment)
+        if st is None or not stat.S_ISDIR(st.st_mode):
+            return []
+
+    indexers_dir = jackett_dir / "Jackett" / "Indexers"
+    names: list[str] = []
+    with contextlib.suppress(OSError):
+        for entry in os.scandir(indexers_dir):
+            if entry.name.startswith(".") or not entry.name.endswith(".json"):
+                continue
+            entry_st = _lstat_or_none(Path(entry.path))
+            if entry_st is not None and stat.S_ISREG(entry_st.st_mode):
+                names.append(entry.name[:-5])
+    return sorted(names)
+
+
 def check_dir_writable_by_ids(path: Path, uid: int, gid: int) -> bool:
     """Return True if uid/gid has POSIX rwx access to directory path."""
     return _has_mode_bits_for_ids(path.stat(), uid, gid, 0o7)

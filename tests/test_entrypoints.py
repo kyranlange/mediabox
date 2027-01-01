@@ -5408,5 +5408,175 @@ class TestPhase3GuidedAlertingAndBackrest(unittest.TestCase):
             self.assertNotIn(admin_pw, stdout)
 
 
+class TestPhase4ProwlarrSideBySide(unittest.TestCase):
+    def test_compose_gitignore_and_service_dirs_include_prowlarr_alongside_jackett(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("\n    jackett:\n", compose_text)
+        self.assertIn("\n    prowlarr:\n", compose_text)
+
+        portainer_idx = compose_text.index("\n    portainer:\n")
+        prowlarr_idx = compose_text.index("\n    prowlarr:\n")
+        radarr_idx = compose_text.index("\n    radarr:\n")
+        self.assertLess(portainer_idx, prowlarr_idx)
+        self.assertLess(prowlarr_idx, radarr_idx)
+
+        block = compose_text[prowlarr_idx:radarr_idx]
+        for expected in (
+            "image: lscr.io/linuxserver/prowlarr:latest",
+            "container_name: prowlarr",
+            "logging: *default-logging",
+            "- mediabox",
+            "'${IP_ADDRESS}:9696:9696'",
+            "PUID=${PUID}",
+            "PGID=${PGID}",
+            "TZ=${TZ}",
+            "'./prowlarr:/config'",
+            "'/etc/localtime:/etc/localtime:ro'",
+        ):
+            self.assertIn(expected, block)
+
+        self.assertIn("prowlarr", mediabox.SERVICE_DIRS)
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("jackett", gitignore_lines)
+        self.assertIn("prowlarr", gitignore_lines)
+
+    def test_post_launch_wires_prowlarr_ntfy_and_prints_jackett_migration_checklist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}), encoding="utf-8"
+            )
+            (root / "jackett" / "Jackett" / "Indexers").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}), encoding="utf-8"
+            )
+            (root / "jackett" / "Jackett" / "Indexers" / "1337x.json").write_text(
+                "{}", encoding="utf-8"
+            )
+            (root / "jackett" / "Jackett" / "Indexers" / "torrentleech.json").write_text(
+                json.dumps({"cookie": "SECRET_COOKIE_DO_NOT_PRINT"}), encoding="utf-8"
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            mediabox.homepage_lib.fill_homepage_env_keys(
+                root / "homepage",
+                {"HOMEPAGE_VAR_PROWLARR_API_KEY": "prowlarr-key"},
+            )
+            mediabox.env_lib.ensure_wud_env(root / "wud")
+            mediabox.env_lib.ensure_ntfy_env(root / "ntfy")
+
+            out = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch.object(
+                        mediabox.notify_lib, "wait_for_ntfy_ready", return_value=True
+                    ),
+                    mock.patch.object(
+                        mediabox.notify_lib,
+                        "provision_ntfy_auth",
+                        return_value=("mediabox", "tk_pub999"),
+                    ),
+                    mock.patch.object(
+                        mediabox.notify_lib,
+                        "ensure_servarr_ntfy_notification",
+                        return_value=True,
+                    ) as wire_servarr,
+                    mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=False),
+                    mock.patch.object(
+                        mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
+                    ),
+                    mock.patch.object(
+                        mediabox.migrate, "find_empty_kometa_sections", return_value=set()
+                    ),
+                    mock.patch.object(
+                        mediabox.plex_lib,
+                        "discover_plex_url",
+                        return_value=("http://192.168.1.50:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+                    ),
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.50", "mediabox", "secret", True, os.getuid(), os.getgid()
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            wire_servarr.assert_called_once()
+            call = wire_servarr.call_args
+            self.assertEqual(call.args[:2], ("http://192.168.1.50:9696", "prowlarr-key"))
+            self.assertEqual(call.kwargs.get("api_version"), "v1")
+
+            stdout = out.getvalue()
+            for expected in (
+                "1337x",
+                "torrentleech",
+                "http://192.168.1.50:9696",
+                "http://192.168.1.50:9117",
+                "http://flaresolverr:8191",
+                "http://sonarr:8989",
+                "http://radarr:7878",
+                "http://lidarr:8686",
+            ):
+                self.assertIn(expected, stdout)
+            self.assertNotIn("SECRET_COOKIE_DO_NOT_PRINT", stdout)
+
+            # Without Jackett Indexers directory, checklist header is omitted.
+            import shutil
+
+            shutil.rmtree(root / "jackett" / "Jackett" / "Indexers")
+            out_no_idx = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(
+                        mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
+                    ),
+                    mock.patch.object(
+                        mediabox.migrate, "find_empty_kometa_sections", return_value=set()
+                    ),
+                    mock.patch.object(
+                        mediabox.plex_lib,
+                        "discover_plex_url",
+                        return_value=("http://192.168.1.50:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+                    ),
+                    mock.patch("sys.stdout", out_no_idx),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc2 = mediabox._configure_post_launch(
+                        "192.168.1.50", "mediabox", "secret", True, os.getuid(), os.getgid()
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc2, 0)
+            self.assertNotIn("Jackett -> Prowlarr", out_no_idx.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -560,6 +560,81 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
         self.assertEqual(fields["topics"], ["mediabox"])
         self.assertEqual(fields["accessToken"], "tk_pub123")
 
+    def test_ensure_servarr_ntfy_notification_supports_prowlarr_v1_api(self):
+        class _JsonResp:
+            def __init__(self, payload: object, status: int = 200) -> None:
+                self._body = json.dumps(payload).encode("utf-8")
+                self.status = status
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        posted: dict[str, object] = {}
+        schema_template = [
+            {
+                "name": "",
+                "implementation": "Ntfy",
+                "configContract": "NtfySettings",
+                "onGrab": True,
+                "onHealthIssue": False,
+                "fields": [
+                    {"name": "serverUrl", "type": "textbox", "value": ""},
+                    {"name": "topics", "type": "tag", "value": []},
+                    {"name": "accessToken", "type": "password", "value": ""},
+                ],
+            }
+        ]
+
+        def fake_create(req, timeout=10.0):
+            if req.get_method() == "GET" and req.full_url.endswith("/api/v1/notification"):
+                return _JsonResp([])
+            if req.get_method() == "GET" and req.full_url.endswith("/api/v1/notification/schema"):
+                return _JsonResp(schema_template)
+            if req.get_method() == "POST" and req.full_url.endswith("/api/v1/notification"):
+                posted["headers"] = {k.lower(): v for k, v in req.header_items()}
+                posted["body"] = json.loads(req.data.decode("utf-8"))
+                return _JsonResp({"id": 9}, status=201)
+            raise AssertionError(f"Unexpected request: {req.get_method()} {req.full_url}")
+
+        with mock.patch("lib.notify._open_ntfy_request", side_effect=fake_create):
+            self.assertTrue(
+                notify_lib.ensure_servarr_ntfy_notification(
+                    "http://192.168.1.50:9696",
+                    "prowlarr-key",
+                    api_version="v1",
+                    topic="mediabox",
+                    token="tk_pub123",
+                )
+            )
+
+        self.assertEqual(posted["headers"]["x-api-key"], "prowlarr-key")  # type: ignore[index]
+        body = posted["body"]
+        assert isinstance(body, dict)
+        self.assertEqual(body["name"], "Mediabox ntfy")
+        self.assertTrue(body["onHealthIssue"])
+        self.assertFalse(body["onGrab"])
+        fields = {f["name"]: f["value"] for f in body["fields"]}
+        self.assertEqual(fields["serverUrl"], "http://ntfy:8080")
+        self.assertEqual(fields["topics"], ["mediabox"])
+        self.assertEqual(fields["accessToken"], "tk_pub123")
+
+        with mock.patch("lib.notify._open_ntfy_request") as open_req:
+            with self.assertRaises(ValueError):
+                notify_lib.ensure_servarr_ntfy_notification(
+                    "http://192.168.1.50:9696",
+                    "prowlarr-key",
+                    api_version="v99",
+                    topic="mediabox",
+                    token="tk_pub123",
+                )
+            open_req.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

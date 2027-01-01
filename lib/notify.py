@@ -97,19 +97,23 @@ def ensure_servarr_ntfy_notification(
     base_url: str,
     api_key: str,
     *,
+    api_version: str = "v3",
     ntfy_url: str = "http://ntfy:8080",
     topic: str = "mediabox",
     token: str = "",
     name: str = "Mediabox ntfy",
     timeout: float = 10.0,
 ) -> bool:
-    """Idempotently register a high-signal ntfy connection in Sonarr or Radarr.
+    """Idempotently register a high-signal ntfy connection in Sonarr, Radarr, or Prowlarr.
 
     Skips without modifying settings if any Ntfy notification already exists.
-    Otherwise fetches /api/v3/notification/schema, disables noisy grab/download
-    events, enables health and import/manual-interaction alerts, and POSTs the
-    new provider using a write-only ntfy access token.
+    Otherwise fetches /api/{api_version}/notification/schema (v3 for Sonarr/Radarr,
+    v1 for Prowlarr), disables noisy grab/download events, enables health and
+    import/manual-interaction alerts, and POSTs the new provider using a write-only
+    ntfy access token.
     """
+    if api_version not in ("v1", "v3"):
+        raise ValueError(f"Unsupported *arr API version: {api_version!r}")
     clean_base = _validate_http_url(base_url)
     clean_ntfy_url = _validate_http_url(ntfy_url)
     clean_key = api_key.strip()
@@ -148,14 +152,15 @@ def ensure_servarr_ntfy_notification(
         except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError) as exc:
             raise RuntimeError(f"{method} {path} failed: {exc}") from exc
 
-    existing = _servarr_json("GET", "/api/v3/notification")
+    notification_path = f"/api/{api_version}/notification"
+    existing = _servarr_json("GET", notification_path)
     if isinstance(existing, list) and any(
         isinstance(item, dict) and str(item.get("implementation", "")).lower() == "ntfy"
         for item in existing
     ):
         return False
 
-    schemas = _servarr_json("GET", "/api/v3/notification/schema")
+    schemas = _servarr_json("GET", f"{notification_path}/schema")
     template = None
     if isinstance(schemas, list):
         for item in schemas:
@@ -197,7 +202,7 @@ def ensure_servarr_ntfy_notification(
             elif fname == "authMethodUsernamePassword":
                 field["value"] = False
 
-    _servarr_json("POST", "/api/v3/notification", payload=payload)
+    _servarr_json("POST", notification_path, payload=payload)
     return True
 
 

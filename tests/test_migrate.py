@@ -1041,5 +1041,34 @@ class TestImmichStorageMigration(unittest.TestCase):
             self.assertEqual(migrate.find_restic_repos(reg), [])
 
 
+class TestFindJackettIndexers(unittest.TestCase):
+    def test_find_jackett_indexers_lists_regular_json_stems_and_skips_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            indexers = base / "jackett" / "Jackett" / "Indexers"
+            indexers.mkdir(parents=True)
+            (indexers / "torrentleech.json").write_text("{}", encoding="utf-8")
+            (indexers / "1337x.json").write_text("{}", encoding="utf-8")
+            (indexers / ".hidden.json").write_text("{}", encoding="utf-8")
+            (indexers / "1337x.json.bak").write_text("{}", encoding="utf-8")
+            (indexers / "notes.txt").write_text("notes", encoding="utf-8")
+            (indexers / "subdir.json").mkdir()
+            (indexers / "linked.json").symlink_to(indexers / "1337x.json")
+
+            self.assertEqual(
+                migrate.find_jackett_indexers(base / "jackett"),
+                ["1337x", "torrentleech"],
+            )
+
+            # Symlinked Indexers directory must return [].
+            jackett2 = base / "jackett2" / "Jackett"
+            jackett2.mkdir(parents=True)
+            (jackett2 / "Indexers").symlink_to(indexers)
+            self.assertEqual(migrate.find_jackett_indexers(base / "jackett2"), [])
+
+            # Missing directory must return [].
+            self.assertEqual(migrate.find_jackett_indexers(base / "missing"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,17 @@
         description: Youtube Downloader
         server: my-docker
         container: metube
+    - Prowlarr:
+        icon: "prowlarr.png"
+        href: http://locip:9696
+        ping: http://locip:9696
+        description: Indexer Manager
+        server: my-docker
+        container: prowlarr
+        widget:
+            type: prowlarr
+            url: http://locip:9696
+            key: "{{HOMEPAGE_VAR_PROWLARR_API_KEY}}"
     - Sabnzbd:
         icon: "sabnzbd.png"
         href: http://locip:8080

@@ -466,6 +466,24 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
         self.assertEqual(regular_proc.returncode, 0)
         self.assertEqual(regular_proc.stdout, "<configuration/>")
 
+    def test_discovers_prowlarr_api_key_from_config_xml(self):
+        self._write_file("prowlarr/config.xml", "<Config><ApiKey>prowlarr_key_8</ApiKey></Config>")
+
+        sources_by_name = {src.service: src for src in discovery.SERVICE_KEY_SOURCES}
+        self.assertIn("prowlarr", sources_by_name)
+        prowlarr_src = sources_by_name["prowlarr"]
+        self.assertEqual(prowlarr_src.homepage_var, "HOMEPAGE_VAR_PROWLARR_API_KEY")
+        self.assertEqual(prowlarr_src.host_relpath, Path("prowlarr/config.xml"))
+        self.assertEqual(prowlarr_src.container, "prowlarr")
+        self.assertEqual(prowlarr_src.container_path, "/config/config.xml")
+        self.assertEqual(prowlarr_src.format, "servarr_xml")
+
+        res = discovery.discover_service_api_keys(
+            self.root, puid=112, pgid=113, needed_services={"prowlarr"}, wait_timeout=0.0
+        )
+        self.assertEqual(res.keys, {"prowlarr": "prowlarr_key_8"})
+        self.assertEqual(res.warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()
