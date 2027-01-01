@@ -35,7 +35,7 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
   or custom scripts.
 - **Security from the start**, considered before any change is written:
   - Bind published ports to `${IP_ADDRESS}` (not `0.0.0.0`) and treat dashboards (Homepage,
-    Portainer, WUD, Kometa Quickstart, Glances, Netdata, Syncthing) as LAN-only on a trusted network.
+    Portainer, WUD, Kometa Quickstart, Glances, Beszel, Dozzle, Syncthing) as LAN-only on a trusted network.
   - Run setup scripts as a non-root user (`mediabox.py` and `change_vpn.py` exit when
     `os.geteuid() == 0`) and run containers as the `mediabox` system account (`PUID`/`PGID` or
     `user: "${PUID}:${PGID}"`).
@@ -43,10 +43,10 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
     no published host port) over mounting `/var/run/docker.sock`. Justify any direct Docker socket
     mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
-    `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
+    `beszel/.env`, `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
     `gluetun/auth/config.toml`, PIA/Deluge credentials, Homepage widget keys, Kometa tokens).
-    Generated secret files (`.env`, `historical/env_files/*.env`, `homepage/.env`, `immich/.env`,
-    `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be
+    Generated secret files (`.env`, `historical/env_files/*.env`, `beszel/.env`, `homepage/.env`,
+    `immich/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be
     `chmod 600` (`wud` runs as root inside its container, so `./.env:ro` stays readable). `plex-meta-manager/config.yml` is
     created group `mediabox` `chmod 640` (falling back to `0644` with a warning if the operator is
     not in group `mediabox`).
@@ -199,7 +199,7 @@ Validation commands safe to run in a checkout without starting the stack:
       yaml.safe_load(open(p))'
   ```
 - Compose config validation (use a temporary env file outside the repo and remove any temporary
-  `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`, and `gluetun/deluge.env` placeholders
+  `beszel/.env`, `homepage/.env`, `immich/.env`, `wud/.env`, `gluetun/.env`, and `gluetun/deluge.env` placeholders
   afterwards if absent):
   ```bash
   docker compose --env-file /tmp/mediabox.env config -q

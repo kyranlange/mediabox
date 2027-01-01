@@ -957,6 +957,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.orig_cwd = Path.cwd()
+        self.enterContext(mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0))
         (self.root / "prep").mkdir()
         for name in ("services.yaml", "settings.yaml", "docker.yaml", "bookmarks.yaml"):
             (self.root / "prep" / name).write_text("title: thishost locip\n", encoding="utf-8")
@@ -3462,6 +3463,7 @@ class TestChangeVpnMain(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.orig_cwd = Path.cwd()
+        self.enterContext(mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 0.0))
 
     def tearDown(self):
         os.chdir(self.orig_cwd)
@@ -4355,7 +4357,7 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
             self.assertIn("- immich", services[immich_svc])
             self.assertNotIn("- mediabox", services[immich_svc])
 
-        for dual_net_svc in ("glances", "homepage"):
+        for dual_net_svc in ("dozzle", "glances", "homepage"):
             self.assertIn("- mediabox", services[dual_net_svc])
             self.assertIn("- dockerproxy", services[dual_net_svc])
 
@@ -4365,10 +4367,12 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
             "sabnzbd",
             "speedtest-vpn",
             "dockerproxy",
+            "beszel-agent",
             "immich-machine-learning",
             "immich-postgres",
             "immich-redis",
             "immich-server",
+            "dozzle",
             "glances",
             "homepage",
         }
@@ -4452,7 +4456,6 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
             "jackett.png",
             "jellyfin.png",
             "lidarr.png",
-            "netdata.png",
             "ombi.png",
             "plex.png",
             "portainer.png",
@@ -4542,6 +4545,156 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
         self.assertIn("networks: [mediabox]", agents_text)
         self.assertIn("lscr.io/linuxserver/", agents_text)
         self.assertIn("immich-server` and `plex`", agents_text)
+
+
+class TestPhase3MonitoringAndLogs(unittest.TestCase):
+    def _service_block(self, compose_text: str, service_name: str) -> str:
+        marker = f"\n    {service_name}:\n"
+        self.assertIn(marker, compose_text, f"Service '{service_name}' missing from compose file")
+        after = compose_text.split(marker, 1)[1]
+        lines: list[str] = []
+        for line in after.splitlines():
+            if line and not line.startswith("        ") and not line.startswith("    #"):
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+    def test_netdata_retired_and_beszel_dozzle_hardened_via_dockerproxy(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+
+        # Netdata is retired from Compose, prep/services.yaml, and icons, and in LEGACY_CONTAINERS.
+        self.assertNotIn("\n    netdata:\n", compose_text)
+        self.assertIn("netdata", mediabox.migrate.LEGACY_CONTAINERS)
+        self.assertFalse((repo_root / "prep" / "icons" / "netdata.png").exists())
+
+        # dockerproxy exposes read-only EVENTS and PING for Dozzle and Beszel Agent.
+        proxy_block = self._service_block(compose_text, "dockerproxy")
+        self.assertIn("EVENTS=1", proxy_block)
+        self.assertIn("PING=1", proxy_block)
+        self.assertIn("POST=0", proxy_block)
+
+        # Beszel hub: non-root, no-new-privileges, LAN-bound port 8091:8090, mediabox network.
+        beszel_block = self._service_block(compose_text, "beszel")
+        self.assertIn("image: henrygd/beszel:latest", beszel_block)
+        self.assertIn('user: "${PUID}:${PGID}"', beszel_block)
+        self.assertIn("no-new-privileges:true", beszel_block)
+        self.assertIn("'${IP_ADDRESS}:8091:8090'", beszel_block)
+        self.assertIn("'./beszel/data:/beszel_data'", beszel_block)
+        self.assertIn("'./beszel/socket:/beszel_socket'", beszel_block)
+        self.assertNotIn("/var/run/docker.sock", beszel_block)
+
+        # Beszel agent: non-root, no-new-privileges, internal dockerproxy only, no docker.sock,
+        # no beszel/data mount (keeps private key isolated), Unix socket + beszel/.env.
+        agent_block = self._service_block(compose_text, "beszel-agent")
+        self.assertIn("image: henrygd/beszel-agent:latest", agent_block)
+        self.assertIn('user: "${PUID}:${PGID}"', agent_block)
+        self.assertIn("no-new-privileges:true", agent_block)
+        self.assertIn("        networks:\n            - dockerproxy", agent_block)
+        self.assertNotIn("- mediabox", agent_block)
+        self.assertNotIn("ports:", agent_block)
+        self.assertNotIn("/var/run/docker.sock", agent_block)
+        self.assertNotIn("./beszel/data", agent_block)
+        self.assertIn("DOCKER_HOST=tcp://dockerproxy:2375", agent_block)
+        self.assertIn("LISTEN=/beszel_socket/beszel.sock", agent_block)
+        self.assertIn("'./beszel/.env'", agent_block)
+
+        # Dozzle: non-root, no-new-privileges, LAN-bound port 8888:8080, dockerproxy + mediabox.
+        dozzle_block = self._service_block(compose_text, "dozzle")
+        self.assertIn("image: amir20/dozzle:latest", dozzle_block)
+        self.assertIn('user: "${PUID}:${PGID}"', dozzle_block)
+        self.assertIn("no-new-privileges:true", dozzle_block)
+        self.assertIn("'${IP_ADDRESS}:8888:8080'", dozzle_block)
+        self.assertIn("DOCKER_HOST=tcp://dockerproxy:2375", dozzle_block)
+        self.assertIn("DOZZLE_NO_ANALYTICS=true", dozzle_block)
+        self.assertNotIn("/var/run/docker.sock", dozzle_block)
+
+        # Five-file service sync: SERVICE_DIRS, .gitignore, prep/services.yaml, README.md, CI.
+        for rel in ("beszel/agent", "beszel/data", "beszel/socket", "dozzle"):
+            self.assertIn(rel, mediabox.SERVICE_DIRS)
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("beszel", gitignore_lines)
+        self.assertIn("dozzle", gitignore_lines)
+        services_yaml = (repo_root / "prep" / "services.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("container: netdata", services_yaml)
+        self.assertIn("container: beszel", services_yaml)
+        self.assertIn("type: beszel", services_yaml)
+        self.assertIn("{{HOMEPAGE_VAR_BESZEL_USERNAME}}", services_yaml)
+        self.assertIn("{{HOMEPAGE_VAR_BESZEL_PASSWORD}}", services_yaml)
+        self.assertIn("container: dozzle", services_yaml)
+        self.assertIn("http://locip:8091", services_yaml)
+        self.assertIn("http://locip:8888", services_yaml)
+
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Beszel", readme_text)
+        self.assertIn("Dozzle", readme_text)
+        self.assertNotIn("[NetData", readme_text)
+
+        ci_path = repo_root / ".dagger" / "modules" / "ci" / "src" / "ci" / "__init__.py"
+        if ci_path.is_file():
+            self.assertIn("beszel/.env", ci_path.read_text(encoding="utf-8"))
+
+    def test_post_launch_syncs_beszel_pubkey_and_recreates_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}), encoding="utf-8"
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}), encoding="utf-8"
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            mediabox.env_lib.ensure_beszel_env(root / "beszel")
+            pubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBeszelHubKey"
+            (root / "beszel" / "data" / "id_ed25519.pub").write_text(
+                f"{pubkey}\n", encoding="utf-8"
+            )
+
+            compose_calls: list[list[str]] = []
+
+            def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                compose_calls.append(args)
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 5.0),
+                    mock.patch.object(
+                        mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
+                    ),
+                    mock.patch.object(
+                        mediabox.migrate, "find_empty_kometa_sections", return_value=set()
+                    ),
+                    mock.patch.object(
+                        mediabox.plex_lib,
+                        "discover_plex_url",
+                        return_value=("http://192.168.1.50:32400", False),
+                    ),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.50", "mediabox", "secret", True, os.getuid(), os.getgid()
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(mediabox.env_lib.read_env_var(root / "beszel" / ".env", "KEY"), pubkey)
+            self.assertIn(
+                ["docker", "compose", "up", "-d", "--force-recreate", "beszel-agent"],
+                compose_calls,
+            )
 
 
 if __name__ == "__main__":

@@ -197,8 +197,9 @@ class Ci:
                     "sh",
                     "-ec",
                     (
-                        "mkdir -p wud gluetun homepage immich && "
-                        "touch wud/.env gluetun/.env gluetun/deluge.env homepage/.env immich/.env && "
+                        "mkdir -p beszel wud gluetun homepage immich && "
+                        "touch beszel/.env wud/.env gluetun/.env gluetun/deluge.env "
+                        "homepage/.env immich/.env && "
                         "cat <<'EOF' > /tmp/mediabox.env\n"
                         "HOSTNAME=mediabox-ci\n"
                         "IP_ADDRESS=192.168.1.10\n"

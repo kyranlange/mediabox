@@ -246,3 +246,55 @@ def ensure_immich_env(immich_dir: Path = Path("immich")) -> None:
         f"POSTGRES_PASSWORD={db_password}\n"
     )
     write_secret_file(env_file, content, mode=0o600)
+
+
+def ensure_beszel_env(beszel_dir: Path = Path("beszel")) -> None:
+    """Create Beszel runtime dirs and a chmod-600 beszel/.env if missing, preserving KEY."""
+    env_file = beszel_dir / ".env"
+
+    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
+        raise RuntimeError(f"{env_file} exists and is not a regular file.")
+
+    for sub in ("agent", "data", "socket"):
+        (beszel_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    if env_file.is_file():
+        os.chmod(env_file, 0o600)
+        return
+
+    content = (
+        "# Beszel agent key (populated automatically from beszel/data/id_ed25519.pub).\nKEY=\n"
+    )
+    write_secret_file(env_file, content, mode=0o600)
+
+
+def sync_beszel_agent_key(beszel_dir: Path = Path("beszel")) -> bool:
+    """Populate blank KEY= in beszel/.env from beszel/data/id_ed25519.pub without overwriting.
+
+    Returns True when KEY was written, False when already set or pubkey is not yet generated.
+    """
+    env_file = beszel_dir / ".env"
+    if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
+        raise RuntimeError(f"{env_file} exists and is not a regular file.")
+
+    current_key = (read_env_var(env_file, "KEY") or "").strip() if env_file.is_file() else ""
+    if current_key:
+        return False
+
+    pub_file = beszel_dir / "data" / "id_ed25519.pub"
+    if pub_file.is_symlink():
+        raise RuntimeError(f"{pub_file} is a symlink; refusing to read Beszel public key.")
+    if not pub_file.is_file():
+        return False
+
+    lines = [line.strip() for line in pub_file.read_text(encoding="utf-8").splitlines() if line]
+    if len(lines) != 1 or not lines[0].startswith("ssh-"):
+        raise ValueError(f"{pub_file} does not contain a valid single-line SSH public key.")
+    pubkey = lines[0]
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in pubkey):
+        raise ValueError(f"{pub_file} contains invalid control characters.")
+
+    if not env_file.is_file():
+        ensure_beszel_env(beszel_dir)
+    set_env_var(env_file, "KEY", pubkey)
+    return True

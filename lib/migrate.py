@@ -23,6 +23,7 @@ LEGACY_CONTAINERS: tuple[str, ...] = (
     "homer",
     "ouroboros",
     "plex-meta-manager",
+    "netdata",
 )
 IMMICH_SYSTEM_FOLDERS: tuple[str, ...] = (
     "backups",

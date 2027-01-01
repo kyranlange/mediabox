@@ -46,6 +46,61 @@ services:
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
+    # BESZEL (Hub)
+    # ----------------------------------------
+    beszel:
+        image: henrygd/beszel:latest
+        container_name: beszel
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            - APP_URL=http://${IP_ADDRESS}:8091
+            - TZ=${TZ}
+        ports:
+            # Published on 8091 to avoid colliding with gluetun/sabnzbd on 8090.
+            - '${IP_ADDRESS}:8091:8090'
+        volumes:
+            - './beszel/data:/beszel_data'
+            - './beszel/socket:/beszel_socket'
+            - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
+    # BESZEL AGENT
+    # ----------------------------------------
+    beszel-agent:
+        image: henrygd/beszel-agent:latest
+        container_name: beszel-agent
+        restart: unless-stopped
+        logging: *default-logging
+        # Joins only internal dockerproxy (no LAN/internet ports); talks to beszel
+        # hub over the shared local Unix socket in ./beszel/socket.
+        networks:
+            - dockerproxy
+        depends_on:
+            - beszel
+            - dockerproxy
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        env_file:
+            # Holds KEY= populated from beszel/data/id_ed25519.pub (chmod 600, gitignored).
+            - './beszel/.env'
+        environment:
+            - LISTEN=/beszel_socket/beszel.sock
+            # Query container metrics through read-only dockerproxy instead of docker.sock.
+            - DOCKER_HOST=tcp://dockerproxy:2375
+            - TZ=${TZ}
+        volumes:
+            - './beszel/agent:/var/lib/beszel-agent'
+            - './beszel/socket:/beszel_socket'
+            - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
     # DELUGE
     # ----------------------------------------
     deluge:
@@ -87,13 +142,44 @@ services:
         security_opt:
             - no-new-privileges:true
         environment:
-            - CONTAINERS=1 # Read-only container listing/stats for Homepage and Glances
-            - INFO=1 # Read-only Docker daemon info for Glances
-            - VERSION=1 # Read-only Docker API version for Glances/Homepage
+            - CONTAINERS=1 # Read-only container listing/stats for Homepage, Glances, Beszel, Dozzle
+            - EVENTS=1 # Read-only container lifecycle stream for Dozzle and Beszel Agent
+            - INFO=1 # Read-only Docker daemon info for Glances, Beszel Agent, Dozzle
+            - PING=1 # Read-only health check endpoint for Docker SDK clients
+            - VERSION=1 # Read-only Docker API version for clients
             - POST=0 # Disallow any POST operations (effectively read-only)
             - TZ=${TZ}
         volumes:
             - /var/run/docker.sock:/var/run/docker.sock:ro # Mounted as read-only
+            - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
+    # DOZZLE (Live container logs)
+    # ----------------------------------------
+    dozzle:
+        image: amir20/dozzle:latest
+        container_name: dozzle
+        restart: unless-stopped
+        logging: *default-logging
+        # Joins mediabox for LAN UI and internal dockerproxy for read-only log streaming.
+        networks:
+            - mediabox
+            - dockerproxy
+        depends_on:
+            - dockerproxy
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            # Stream logs through read-only dockerproxy instead of mounting docker.sock.
+            - DOCKER_HOST=tcp://dockerproxy:2375
+            - DOZZLE_NO_ANALYTICS=true
+            - TZ=${TZ}
+        ports:
+            # Published on 8888 to avoid colliding with gluetun/sabnzbd on 8080.
+            - '${IP_ADDRESS}:8888:8080'
+        volumes:
+            - './dozzle:/data'
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------
@@ -537,32 +623,6 @@ services:
         volumes:
             - '${MISCDIR}:/downloads'
             - './metube:/state'
-            - '/etc/localtime:/etc/localtime:ro'
-
-    # ----------------------------------------
-    # NETDATA
-    # ----------------------------------------
-    netdata:
-        image: netdata/netdata:latest
-        container_name: netdata
-        hostname: '${HOSTNAME}'
-        restart: unless-stopped
-        logging: *default-logging
-        networks:
-            - mediabox
-        ports:
-            - '${IP_ADDRESS}:19999:19999'
-        cap_add:
-            - SYS_PTRACE
-        security_opt:
-            - apparmor:unconfined
-        environment:
-            - PGID=${DOCKERGRP}
-            - TZ=${TZ}
-        volumes:
-            - '/proc:/host/proc:ro'
-            - '/sys:/host/sys:ro'
-            - '/var/run/docker.sock:/var/run/docker.sock:rw'
             - '/etc/localtime:/etc/localtime:ro'
 
     # ----------------------------------------

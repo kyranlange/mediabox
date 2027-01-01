@@ -5,8 +5,10 @@ Mediabox is an all Docker Container based media aggregator stack.
 Components include:
 
 *   [AudioBookShelf](https://www.audiobookshelf.org)
+*   [Beszel system & container monitoring](https://beszel.dev/)
 *   [Deluge torrent client (routed via Gluetun VPN)](http://deluge-torrent.org/)
 *   [Docker Socket Proxy](https://github.com/Tecnativa/docker-socket-proxy)
+*   [Dozzle live container log viewer](https://dozzle.dev/)
 *   [Flaresolverr proxy server to bypass Cloudflare protection (Used with Jackett)](https://github.com/FlareSolverr/FlareSolverr)
 *   [Glances system monitoring](https://nicolargo.github.io/glances/)
 *   [Gluetun VPN client gateway](https://github.com/qdm12/gluetun)
@@ -19,7 +21,6 @@ Components include:
 *   [LazyLibrarian Book collection manager](https://lazylibrarian.gitlab.io/)
 *   [Lidarr Music collection manager](https://lidarr.audio/)
 *   [MeTube Web GUI for youtube-dl](https://github.com/alexta69/metube)
-*   [NetData System Monitoring](https://github.com/netdata/netdata)
 *   [Ombi media assistant](http://www.ombi.io/)
 *   [Plex media server](https://www.plex.tv/)
 *   [Portainer Docker Container manager](https://portainer.io/)
@@ -156,6 +157,11 @@ All `deluge` and `sabnzbd` traffic routes exclusively through Gluetun's PIA Wire
 
 WUD checks container images every six hours and automatically updates Compose-managed containers. It backs up changes to `docker-compose.yml.back` and removes unused old images after successful updates. Open the dashboard at `http://<IP_ADDRESS>:3000`; the initial username is `admin`, and the generated password is stored in `wud/.env`. For the Homepage status widget, create a read-only Personal API Token under **My Profile → Personal API Tokens** and save it as `HOMEPAGE_VAR_WUD_API_KEY` in `homepage/.env`. Keep the dashboard on a trusted network.
 
+### Beszel & Dozzle
+
+- **Beszel** (`http://<IP_ADDRESS>:8091`, LAN-only): Create an admin account on first visit, then click **Add System** and enter `/beszel_socket/beszel.sock` as the **Host / IP** (`mediabox.py` automatically copies the hub's public key into `beszel/.env` and recreates `beszel-agent`). For the Homepage widget, set `HOMEPAGE_VAR_BESZEL_USERNAME` (admin email) and `HOMEPAGE_VAR_BESZEL_PASSWORD` in `homepage/.env` and recreate Homepage.
+- **Dozzle** (`http://<IP_ADDRESS>:8888`, LAN-only): Streams live container logs read-only through `dockerproxy` with no additional setup.
+
 ### Kometa Quickstart
 
 Kometa Quickstart is available at `http://<IP_ADDRESS>:7171`. Its application data is stored in `kometa-quickstart/`; the existing Kometa configuration is mounted at `/kometa-config`. To work with the configuration used by the Kometa container, choose Quickstart's external/containerized config mode and set its config path to `/kometa-config`. Kometa continues to run in its separate container. Keep port 7171 on a trusted network; do not expose it directly to the internet.
@@ -289,6 +295,7 @@ Notes for upgrades:
 - **Upgrading from older checkouts**:
   - `mediabox.py` now pre-creates `${DLDIR}/complete`, `${DLDIR}/complete/books`, and `${DLDIR}/incomplete` to match `docker-compose.yml` (and warns if Docker previously created them as `root:root`). Any existing `${DLDIR}/completed` directory is left untouched; see [architecture.md](architecture.md#downloads--unified-media-layout-hardlinks) for optional unified `/data` hardlink setup (`MEDIAROOT`).
   - Bridge services (including `gluetun`) now share the dedicated `mediabox` Compose network; if applying `docker-compose.yml` manually instead of via `./mediabox.sh`, recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together (`docker compose up -d --force-recreate gluetun deluge sabnzbd speedtest-vpn`).
+  - `netdata` has been replaced by **Beszel** (`:8091`) and **Dozzle** (`:8888`); `mediabox.py` automatically stops and removes the retired `netdata` container on upgrade.
   - `audiobookshelf` now runs as the non-root `mediabox` user (`PUID:PGID`); if upgrading from an older checkout where `audiobookshelf` ran as `root`, fix ownership on `audiobookshelf/` (`sudo chown -R <PUID>:<PGID> audiobookshelf`, reported automatically by `mediabox.py`) as well as any legacy root-owned subfolders AudioBookShelf created under `${PODCASTDIR}` (and `${BOOKDIR}/Audio Books` if it writes metadata/covers there).
   - `dockerproxy` is now isolated on an internal Docker network (no LAN port `2375`); `mediabox.py` merges `host: dockerproxy` into `homepage/docker.yaml` automatically, or writes `homepage/docker.yaml.new` if `homepage/docker.yaml` was customised or lacks a `homepage/.base/docker.yaml` baseline (Homepage Docker widgets stay disconnected until `.new` is applied and `homepage` is restarted).
   - If `plex-meta-manager/config.yml` was tracked in Git on your checkout, back it up before `git pull` and restore it as an untracked file afterwards.

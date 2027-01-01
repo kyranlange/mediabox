@@ -251,6 +251,60 @@ class TestEnvHelpers(unittest.TestCase):
             env_lib.ensure_immich_env(link_dir)
         self.assertEqual(target.read_text(encoding="utf-8"), "KEEP=1\n")
 
+    def test_ensure_beszel_env_and_sync_agent_key(self):
+        bdir = self.root / "beszel"
+        env_lib.ensure_beszel_env(bdir)
+
+        beszel_env = bdir / ".env"
+        self.assertTrue(beszel_env.is_file())
+        for sub in ("data", "socket", "agent"):
+            self.assertTrue((bdir / sub).is_dir())
+        self.assertEqual(stat.S_IMODE(beszel_env.stat().st_mode), 0o600)
+        self.assertEqual(env_lib.read_env_var(beszel_env, "KEY"), "")
+
+        # Rejects symlinks and non-regular files for beszel/.env.
+        bad_dir = self.root / "beszel_bad"
+        (bad_dir / ".env").mkdir(parents=True)
+        with self.assertRaises(RuntimeError):
+            env_lib.ensure_beszel_env(bad_dir)
+
+        link_dir = self.root / "beszel_link"
+        link_dir.mkdir()
+        outside = self.root / "outside_beszel.env"
+        outside.write_text("KEEP=1\n", encoding="utf-8")
+        (link_dir / ".env").symlink_to(outside)
+        with self.assertRaises(RuntimeError):
+            env_lib.ensure_beszel_env(link_dir)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP=1\n")
+
+        # sync_beszel_agent_key returns False before pubkey exists.
+        self.assertFalse(env_lib.sync_beszel_agent_key(bdir))
+
+        # Rejects symlinked or invalid pubkey files.
+        pub_path = bdir / "data" / "id_ed25519.pub"
+        fake_pub = self.root / "fake.pub"
+        fake_pub.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey\n", encoding="utf-8")
+        pub_path.symlink_to(fake_pub)
+        with self.assertRaises(RuntimeError):
+            env_lib.sync_beszel_agent_key(bdir)
+        pub_path.unlink()
+
+        pub_path.write_text("not-an-ssh-key\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            env_lib.sync_beszel_agent_key(bdir)
+
+        # Populates blank KEY= from valid id_ed25519.pub with mode 0600, preserving existing KEY.
+        sample_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHubKey beszel"
+        pub_path.write_text(f"{sample_key}\n", encoding="utf-8")
+        self.assertTrue(env_lib.sync_beszel_agent_key(bdir))
+        self.assertEqual(env_lib.read_env_var(beszel_env, "KEY"), sample_key)
+        self.assertEqual(stat.S_IMODE(beszel_env.stat().st_mode), 0o600)
+
+        # Second call does not overwrite an already populated KEY.
+        pub_path.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherKey\n", encoding="utf-8")
+        self.assertFalse(env_lib.sync_beszel_agent_key(bdir))
+        self.assertEqual(env_lib.read_env_var(beszel_env, "KEY"), sample_key)
+
 
 class TestSystemHelpers(unittest.TestCase):
     def test_calc_cidr_network(self):

@@ -62,7 +62,7 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 
 - **Adversarial review:** Always required (new container images, Docker socket proxy endpoints, backup/NAS mounts, notification credentials).
 
-- [ ] **P3-1: Replace `netdata` with Beszel + Dozzle** (`docker-compose.yml`, `mediabox.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
+- [x] **P3-1: Replace `netdata` with Beszel + Dozzle** (`docker-compose.yml`, `mediabox.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
   - Retire `netdata` cleanly via `LEGACY_CONTAINERS` (eliminating `docker.sock:rw`, `SYS_PTRACE`, and `apparmor:unconfined`).
   - Add **Beszel** (`henrygd/beszel` hub + `henrygd/beszel-agent`, **MIT**) connected to `dockerproxy` via `DOCKER_HOST` (zero direct `docker.sock` mount) with `chmod 600` secret env and Homepage card/widget.
   - Add **Dozzle** (`amir20/dozzle:latest`, **MIT**) connected to `dockerproxy` via `DOCKER_HOST` (read-only container logs, `prep/icons/dozzle.png` already bundled).

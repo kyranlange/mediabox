@@ -132,6 +132,26 @@
             type: whatsupdocker
             url: http://locip:3000
             key: "{{HOMEPAGE_VAR_WUD_API_KEY}}"
+    - Beszel:
+        icon: "beszel.png"
+        href: "http://locip:8091"
+        ping: "http://locip:8091"
+        description: Host & Container Metrics
+        server: my-docker
+        container: beszel
+        widget:
+            type: beszel
+            url: http://locip:8091
+            username: "{{HOMEPAGE_VAR_BESZEL_USERNAME}}"
+            password: "{{HOMEPAGE_VAR_BESZEL_PASSWORD}}"
+            version: 2
+    - Dozzle:
+        icon: "dozzle.png"
+        href: "http://locip:8888"
+        ping: "http://locip:8888"
+        description: Live Container Logs
+        server: my-docker
+        container: dozzle
     - Glances:
         icon: "glances.png"
         href: "http://locip:61208"
@@ -139,13 +159,6 @@
         description: Single Page Monitoring
         server: my-docker
         container: glances
-    - Netdata:
-        icon: "netdata.png"
-        href: "http://locip:19999"
-        ping: "http://locip:19999"
-        description: Real Time Performance Monitoring
-        server: my-docker
-        container: netdata
     - Portainer:
         icon: "portainer.png"
         href: "http://locip:9000"

@@ -29,6 +29,7 @@ from lib import vpn as vpn_lib
 REPO_ROOT = Path(__file__).resolve().parent
 LOCAL_USERNAME = "mediabox"
 API_DISCOVERY_WAIT_TIMEOUT = 20.0
+BESZEL_KEY_WAIT_TIMEOUT = 20.0
 IMMICH_READY_WAIT_TIMEOUT = 120.0
 SYNCTHING_READY_WAIT_TIMEOUT = 30.0
 
@@ -46,10 +47,14 @@ ENV_HEADER = """\
 # Pre-create bind-mounted directories as the operator so Docker does not create them as root:root.
 SERVICE_DIRS: tuple[str, ...] = (
     "audiobookshelf/metadata",
+    "beszel/agent",
+    "beszel/data",
+    "beszel/socket",
     "delugevpn/config",
+    "dozzle",
+    "flaresolverr",
     "glances",
     "gluetun",
-    "flaresolverr",
     "historical/env_files",
     "homepage",
     "immich/cache",
@@ -560,9 +565,14 @@ def _prepare_immich_permissions(
 ) -> None:
     """Apply group-writable mediabox permissions on user-mapped non-root container mounts."""
     st_config = Path("syncthing/config")
+    beszel_data = Path("beszel/data")
     paths: list[Path] = [
         Path("audiobookshelf"),
         Path("audiobookshelf/metadata"),
+        Path("beszel/agent"),
+        beszel_data,
+        Path("beszel/socket"),
+        Path("dozzle"),
         Path(photo_dir),
         Path(photo_dir, "library"),
         Path("immich/cache"),
@@ -582,13 +592,14 @@ def _prepare_immich_permissions(
         )
     for path in paths:
         migrate.ensure_dir_group_writable(path, puid, pgid)
-    # Strip world permissions on syncthing/config (2770) so non-0600 index/metadata
-    # files are not world-readable when Syncthing runs non-root with UMASK=002.
-    with contextlib.suppress(OSError):
-        if st_config.is_dir() and not st_config.is_symlink():
-            mode = stat.S_IMODE(st_config.stat().st_mode)
-            if mode & 0o007:
-                os.chmod(st_config, mode & ~0o007)
+    # Strip world permissions (2770) on directories holding private keys/metadata
+    # when containers run non-root.
+    for private_dir in (st_config, beszel_data):
+        with contextlib.suppress(OSError):
+            if private_dir.is_dir() and not private_dir.is_symlink():
+                mode = stat.S_IMODE(private_dir.stat().st_mode)
+                if mode & 0o007:
+                    os.chmod(private_dir, mode & ~0o007)
 
 
 def _check_unchanged_immich_photodir_mounted(
@@ -1444,6 +1455,10 @@ def _warn_container_permissions(
     targets: list[tuple[Path, str, bool, bool]] = [
         # Walk audiobookshelf/ to catch legacy root-owned DB/config files from earlier releases.
         (Path("audiobookshelf"), "audiobookshelf", False, True),
+        (Path("beszel/agent"), "beszel-agent", False, False),
+        (Path("beszel/data"), "beszel", False, False),
+        (Path("beszel/socket"), "beszel / beszel-agent", False, False),
+        (Path("dozzle"), "dozzle", False, False),
         (Path("metube"), "metube", False, False),
         (Path("plex-meta-manager"), "kometa", False, False),
         (Path(book_dir, "Audio Books"), "audiobookshelf", False, False),
@@ -1727,6 +1742,37 @@ def _configure_post_launch(
         )
     finally:
         _docker_service_cmd("start", "jackett")
+
+    # Auto-populate blank KEY= in beszel/.env from Beszel Hub's generated SSH public key
+    # so the local beszel-agent authenticates without mounting beszel/data (private key).
+    beszel_env = Path("beszel/.env")
+    if (
+        BESZEL_KEY_WAIT_TIMEOUT > 0
+        and beszel_env.is_file()
+        and not (env_lib.read_env_var(beszel_env, "KEY") or "").strip()
+    ):
+        beszel_pub = Path("beszel/data/id_ed25519.pub")
+        if vpn_lib.wait_for_file(beszel_pub, timeout=BESZEL_KEY_WAIT_TIMEOUT):
+            try:
+                if env_lib.sync_beszel_agent_key(Path("beszel")):
+                    print("Auto-populated Beszel agent public key in beszel/.env.")
+                    recreate_agent = subprocess.run(
+                        ["docker", "compose", "up", "-d", "--force-recreate", "beszel-agent"],
+                        check=False,
+                    )
+                    if recreate_agent.returncode != 0:
+                        print(
+                            "Warning: could not recreate beszel-agent to load beszel/.env; "
+                            "run 'docker compose up -d --force-recreate beszel-agent'.",
+                            file=sys.stderr,
+                        )
+            except (PermissionError, OSError, RuntimeError, ValueError) as exc:
+                print(
+                    f"Warning: could not sync Beszel agent public key ({exc}); "
+                    "copy the hub public key into beszel/.env (KEY=...) and run "
+                    "'docker compose up -d --force-recreate beszel-agent'.",
+                    file=sys.stderr,
+                )
 
     # Defer homepage container recreate so PLEX_URL and discovered widget keys
     # trigger at most one `docker compose up -d --force-recreate homepage`.
@@ -2208,6 +2254,7 @@ def main(argv: list[str] | None = None) -> int:
     # Validate/create WUD, Immich, Gluetun, and Homepage secret files and resolve VPN region
     # BEFORE stopping the running stack or backing up .env so cancellation leaves state intact.
     try:
+        env_lib.ensure_beszel_env(Path("beszel"))
         env_lib.ensure_wud_env(Path("wud"))
         env_lib.ensure_immich_env(Path("immich"))
         vpn_lib.ensure_gluetun_env(Path("gluetun"))
@@ -2239,7 +2286,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Verify write access to repo root and backup dir BEFORE stopping containers.
     unwritable = _find_unwritable_paths(
-        (Path("."), Path("historical/env_files"), Path("gluetun"), Path("immich"))
+        (Path("."), Path("historical/env_files"), Path("beszel"), Path("gluetun"), Path("immich"))
     )
     if unwritable:
         listed = ", ".join(str(p) for p in unwritable)
