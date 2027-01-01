@@ -5904,5 +5904,171 @@ class TestPhase5Doctor(unittest.TestCase):
                 os.chdir(orig)
 
 
+class TestPhase5Subcommands(unittest.TestCase):
+    def test_parse_args_supports_sync_homepage_and_discover_keys_and_rejects_combinations(self):
+        self.assertTrue(mediabox._parse_args(["--sync-homepage"]).sync_homepage)
+        self.assertTrue(mediabox._parse_args(["--discover-keys"]).discover_keys)
+
+        for combo in (
+            ["--doctor", "--sync-homepage"],
+            ["--doctor", "--discover-keys"],
+            ["--sync-homepage", "--discover-keys"],
+            ["--sync-homepage", "--import-immich", "/tmp/photos"],
+            ["--discover-keys", "--import-immich", "/tmp/photos"],
+        ):
+            with (
+                self.subTest(combo=combo),
+                mock.patch("mediabox.subprocess.run") as run_mock,
+                mock.patch("sys.stderr", io.StringIO()) as err,
+            ):
+                rc = mediabox.main(combo)
+                self.assertEqual(rc, 1)
+                self.assertTrue(err.getvalue().strip())
+                run_mock.assert_not_called()
+
+    def test_sync_homepage_renders_templates_and_restarts_only_homepage_without_stopping_stack(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            (root / "prep").mkdir()
+            for fname in mediabox.homepage_lib.HOMEPAGE_TEMPLATE_FILES:
+                (root / "prep" / fname).write_text(
+                    "host: locip\nname: thishost\n", encoding="utf-8"
+                )
+
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch("sys.stderr", io.StringIO()) as err_missing,
+                ):
+                    self.assertEqual(mediabox.main(["--sync-homepage"]), 1)
+                    self.assertIn(".env", err_missing.getvalue())
+
+                env_file = root / ".env"
+                env_file.write_text("IP_ADDRESS=192.168.1.50\nHOSTNAME=nas01\n", encoding="utf-8")
+                docker_cmds: list[tuple[str, str]] = []
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch(
+                        "mediabox._docker_service_cmd",
+                        side_effect=lambda action, name: docker_cmds.append((action, name)),
+                    ),
+                    mock.patch("mediabox.subprocess.run") as run_mock,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox.main(["--sync-homepage"])
+
+                self.assertEqual(rc, 0)
+                self.assertIn(
+                    "host: 192.168.1.50",
+                    (root / "homepage/services.yaml").read_text(encoding="utf-8"),
+                )
+                self.assertEqual(stat.S_IMODE((root / "homepage/.env").stat().st_mode), 0o600)
+                self.assertEqual(
+                    env_file.read_text(encoding="utf-8"),
+                    "IP_ADDRESS=192.168.1.50\nHOSTNAME=nas01\n",
+                )
+                self.assertEqual(docker_cmds, [("restart", "homepage")])
+                run_mock.assert_not_called()
+            finally:
+                os.chdir(orig)
+
+    def test_discover_keys_backfills_homepage_kometa_and_recyclarr_without_stopping_stack_or_leaking(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            for svc, key in (
+                ("radarr", "radarr_secret_1"),
+                ("sonarr", "sonarr_secret_2"),
+                ("prowlarr", "prowlarr_secret_3"),
+            ):
+                (root / svc).mkdir(parents=True)
+                (root / svc / "config.xml").write_text(
+                    f"<Config><ApiKey>{key}</ApiKey></Config>\n", encoding="utf-8"
+                )
+            kometa_cfg = root / "plex-meta-manager/config.yml"
+            kometa_cfg.parent.mkdir(parents=True)
+            kometa_cfg.write_text("radarr:\n  token: \n", encoding="utf-8")
+            os.chmod(kometa_cfg, 0o640)
+            (root / "recyclarr/config").mkdir(parents=True)
+            (root / "recyclarr/config/recyclarr.yml").write_text("# cfg\n", encoding="utf-8")
+
+            compose_calls: list[list[str]] = []
+            docker_cmds: list[tuple[str, str]] = []
+            out = io.StringIO()
+            err = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch(
+                        "mediabox.speedtest_lib.create_read_results_token",
+                        side_effect=RuntimeError("skip"),
+                    ),
+                    mock.patch(
+                        "mediabox._docker_service_cmd",
+                        side_effect=lambda action, name: docker_cmds.append((action, name)),
+                    ),
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        side_effect=lambda args, **_kw: (
+                            compose_calls.append(list(args))
+                            or subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                        ),
+                    ),
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", err),
+                ):
+                    rc = mediabox.main(["--discover-keys"])
+
+                self.assertEqual(rc, 0)
+                hp_env = root / "homepage/.env"
+                self.assertEqual(
+                    mediabox.env_lib.read_env_var(hp_env, "HOMEPAGE_VAR_RADARR_API_KEY"),
+                    "radarr_secret_1",
+                )
+                self.assertEqual(
+                    mediabox.env_lib.read_env_var(hp_env, "HOMEPAGE_VAR_SONARR_API_KEY"),
+                    "sonarr_secret_2",
+                )
+                self.assertEqual(
+                    mediabox.env_lib.read_env_var(hp_env, "HOMEPAGE_VAR_PROWLARR_API_KEY"),
+                    "prowlarr_secret_3",
+                )
+                self.assertIn("radarr_secret_1", kometa_cfg.read_text(encoding="utf-8"))
+                secrets_path = root / "recyclarr/config/secrets.yml"
+                self.assertTrue(secrets_path.is_file())
+                self.assertEqual(stat.S_IMODE(secrets_path.stat().st_mode), 0o640)
+                secrets_text = secrets_path.read_text(encoding="utf-8")
+                self.assertIn("radarr_secret_1", secrets_text)
+                self.assertIn("sonarr_secret_2", secrets_text)
+                self.assertIn(
+                    ["docker", "compose", "up", "-d", "--force-recreate", "homepage"],
+                    compose_calls,
+                )
+                self.assertNotIn(["docker", "compose", "stop"], compose_calls)
+                combined = out.getvalue() + err.getvalue()
+                for secret in ("radarr_secret_1", "sonarr_secret_2", "prowlarr_secret_3"):
+                    self.assertNotIn(secret, combined)
+            finally:
+                os.chdir(orig)
+
+
 if __name__ == "__main__":
     unittest.main()

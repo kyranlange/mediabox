@@ -85,7 +85,7 @@ class Ci:
     @check
     @function
     async def tests(self) -> None:
-        """Compile Python scripts, run unit tests as non-root, and enforce 80%+ lib/ coverage."""
+        """Compile Python scripts, run unit tests as non-root, and enforce 80%+ coverage."""
         await (
             self.python_env()
             .with_user("ci")
@@ -98,7 +98,8 @@ class Ci:
                     (
                         "python3 -m py_compile mediabox.py change_vpn.py setup_syncthing_client.py "
                         "lib/*.py tests/*.py && "
-                        "coverage run --source=lib -m unittest discover -s tests -v && "
+                        "coverage run --source=lib,mediabox,change_vpn,setup_syncthing_client "
+                        "-m unittest discover -s tests -v && "
                         "coverage report -m --fail-under=80"
                     ),
                 ]

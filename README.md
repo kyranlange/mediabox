@@ -94,6 +94,18 @@ Once the prerequisites are all taken care of you can move forward with using med
 
 5.  Configure Kometa in `plex-meta-manager/config.yml` (`mediabox.py` creates it from `plex-meta-manager/config.yml.template` when missing, auto-fills blank Radarr, Sonarr, Tautulli, and claimed Plex tokens after startup without overwriting existing values), or use Kometa Quickstart at `http://<IP_ADDRESS>:7171`. See the [Kometa Quickstart guide](https://kometa.wiki/en/latest/kometa/scripts/quickstart/) for setup details.
 
+### CLI options
+
+`./mediabox.sh` and `./mediabox.py` accept the same flags (pass `--help` for full usage). Standalone flags are mutually exclusive and never run as root:
+
+| Command | Effect | Stops stack? |
+| --- | --- | --- |
+| `./mediabox.sh` | Interactive first-time setup or non-destructive upgrade | Yes (on upgrade) |
+| `./mediabox.sh --doctor` | Read-only audit of secret modes, mount writability, Gluetun health + forwarded port, WUD overlay safety, disk space, and stale legacy items | No |
+| `./mediabox.sh --sync-homepage` | 3-way merge `prep/*.yaml` into `homepage/` and restart only `homepage` | No |
+| `./mediabox.sh --discover-keys` | Backfill blank `homepage/.env`, Kometa, and Recyclarr keys from running services (recreating `homepage` only if `homepage/.env` changed) | No |
+| `./mediabox.sh --import-immich [PATH]` | Import an existing photo folder into Immich via ephemeral `immich-cli` | No |
+
 ### Setup prompts
 
 On first setup, `mediabox.py` prompts for:
@@ -319,7 +331,7 @@ Install [Tailscale](https://tailscale.com/download) natively on the Mediabox hos
 ## Upgrading
 
 1.  Pull the latest repository changes with `git pull` (`mediabox.py` does not self-update Git).
-2.  Run `./mediabox.sh --doctor` anytime for a read-only audit of secret permissions, `mediabox` mount writability, Gluetun health and forwarded port, WUD overlay safety, disk space, and stale legacy files without stopping containers.
+2.  Optionally run `./mediabox.sh --doctor` to audit permissions, Gluetun, WUD overlays, and disk space before upgrading (see [CLI options](#cli-options) for non-disruptive subcommands).
 3.  Run `./mediabox.sh` (or `./mediabox.py`) as the same non-root user.
 4.  Confirm or update your existing media paths, PIA credentials, and VPN region when prompted. `mediabox.py` backs up `.env` to `historical/env_files/` (`chmod 600`), preserves `APP_KEY` and any extra `.env` keys (such as FlareSolverr's `LOG_LEVEL`), and keeps existing generated secrets intact.
 

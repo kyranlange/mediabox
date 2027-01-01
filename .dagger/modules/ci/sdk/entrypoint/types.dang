@@ -20,7 +20,7 @@ type ModuleTypes {
         )
         .withFunction(
           function("tests", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Compile Python scripts, run unit tests as non-root, and enforce 80%+ lib/ coverage.")
+            .withDescription("Compile Python scripts, run unit tests as non-root, and enforce 80%+ coverage.")
             .withCheck
         )
         .withFunction(

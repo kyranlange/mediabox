@@ -1566,6 +1566,23 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--sync-homepage",
+        action="store_true",
+        help=(
+            "Re-render prep/*.yaml into homepage/ using 3-way merge and restart only "
+            "the homepage container without stopping the stack."
+        ),
+    )
+    parser.add_argument(
+        "--discover-keys",
+        action="store_true",
+        help=(
+            "Auto-discover missing service API keys and backfill homepage/.env, "
+            "plex-meta-manager/config.yml, and recyclarr/config/secrets.yml without "
+            "stopping the stack."
+        ),
+    )
+    parser.add_argument(
         "--import-immich",
         nargs="?",
         const="",
@@ -1640,6 +1657,199 @@ def _run_doctor() -> int:
     results = doctor_lib.run_doctor(REPO_ROOT, uid=puid, gid=pgid)
     print(doctor_lib.format_doctor_report(results))
     return 1 if doctor_lib.has_failures(results) else 0
+
+
+def _run_sync_homepage() -> int:
+    """Re-sync prep/*.yaml into homepage/ and restart only Homepage without stopping the stack."""
+    env_path = Path(".env")
+    if not env_path.is_file() or env_path.is_symlink():
+        print("No .env found; run './mediabox.sh' first to initialize Mediabox.", file=sys.stderr)
+        return 1
+
+    locip = (env_lib.read_env_var(env_path, "IP_ADDRESS") or "").strip()
+    if not locip:
+        print("IP_ADDRESS is missing from .env; run './mediabox.sh' first.", file=sys.stderr)
+        return 1
+    thishost = (env_lib.read_env_var(env_path, "HOSTNAME") or "").strip() or socket.gethostname()
+
+    try:
+        puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
+    except KeyError:
+        puid, pgid = os.getuid(), os.getgid()
+
+    try:
+        if homepage_lib.ensure_homepage_env(Path("homepage")):
+            print("Created starter homepage/.env (mode 600) for Homepage widget API keys.")
+    except (RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    _sync_homepage_configs(locip, thishost, puid, pgid)
+    _docker_service_cmd("restart", "homepage")
+    return 0
+
+
+def _run_discover_keys() -> int:
+    """Backfill blank Homepage, Kometa, and Recyclarr API keys without stopping the stack."""
+    try:
+        puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
+    except KeyError:
+        print(
+            "The user does not exist; execute below commands to create and try again:\n"
+            "  > sudo adduser --no-create-home --shell /bin/false --group --system mediabox\n"
+            "  > sudo usermod -aG docker mediabox",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        homepage_lib.ensure_homepage_env(Path("homepage"))
+    except (RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    speedtest_token_vars = (
+        ("speedtest", "speedtest-tracker", "HOMEPAGE_VAR_SPEEDTEST_API_KEY"),
+        ("speedtest-vpn", "speedtest-tracker-vpn", "HOMEPAGE_VAR_SPEEDTEST_VPN_API_KEY"),
+    )
+    empty_hp_vars = homepage_lib.find_empty_homepage_vars(
+        Path("homepage"),
+        (
+            *(src.homepage_var for src in discovery.SERVICE_KEY_SOURCES),
+            *(homepage_var for _, _, homepage_var in speedtest_token_vars),
+        ),
+    )
+    speedtest_updates: dict[str, str] = {}
+    for service, container, homepage_var in speedtest_token_vars:
+        if homepage_var not in empty_hp_vars:
+            continue
+        try:
+            speedtest_updates[homepage_var] = speedtest_lib.create_read_results_token(
+                container, puid, pgid
+            )
+        except RuntimeError as exc:
+            print(
+                f"Warning: could not create the Homepage API token for {service} ({exc}).",
+                file=sys.stderr,
+            )
+
+    kometa_cfg = Path("plex-meta-manager/config.yml")
+    empty_kometa_sections = migrate.find_empty_kometa_sections(kometa_cfg)
+    needed_services = {
+        src.service
+        for src in discovery.SERVICE_KEY_SOURCES
+        if src.homepage_var in empty_hp_vars
+        or (src.kometa_section is not None and src.kometa_section in empty_kometa_sections)
+    }
+    discovered_keys: dict[str, str] = {}
+    any_updated = False
+    homepage_env_changed = False
+
+    if needed_services:
+        disc = discovery.discover_service_api_keys(
+            REPO_ROOT,
+            puid=puid,
+            pgid=pgid,
+            needed_services=needed_services,
+            wait_timeout=API_DISCOVERY_WAIT_TIMEOUT,
+            status_stream=sys.stdout,
+        )
+        discovered_keys = disc.keys
+        for warning in disc.warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
+
+        kometa_updates = {
+            src.kometa_section: disc.keys[src.service]
+            for src in discovery.SERVICE_KEY_SOURCES
+            if src.kometa_section is not None and src.service in disc.keys
+        }
+        if kometa_updates:
+            try:
+                updated_kometa = migrate.fill_kometa_missing_tokens(kometa_cfg, kometa_updates)
+                if updated_kometa:
+                    any_updated = True
+                    print(
+                        "Auto-populated Kometa tokens in plex-meta-manager/config.yml: "
+                        f"{', '.join(updated_kometa)}"
+                    )
+                    _docker_service_cmd("restart", "kometa")
+            except (PermissionError, OSError, RuntimeError, ValueError) as exc:
+                print(
+                    f"Warning: could not update {kometa_cfg} ({exc}).",
+                    file=sys.stderr,
+                )
+
+    hp_updates = {
+        src.homepage_var: discovered_keys[src.service]
+        for src in discovery.SERVICE_KEY_SOURCES
+        if src.service in discovered_keys
+    }
+    hp_updates.update(speedtest_updates)
+    if hp_updates:
+        try:
+            updated_hp = homepage_lib.fill_homepage_env_keys(Path("homepage"), hp_updates)
+            if updated_hp:
+                any_updated = True
+                homepage_env_changed = True
+                print(f"Auto-populated homepage/.env keys: {', '.join(updated_hp)}")
+        except (PermissionError, OSError, RuntimeError) as exc:
+            print(
+                f"Warning: could not update homepage/.env with discovered keys ({exc}).",
+                file=sys.stderr,
+            )
+
+    recyclarr_cfg_dir = Path("recyclarr/config")
+    if (recyclarr_cfg_dir / "recyclarr.yml").is_file():
+        recyclarr_keys: dict[str, str] = {}
+        for service, hp_var in (
+            ("radarr", "HOMEPAGE_VAR_RADARR_API_KEY"),
+            ("sonarr", "HOMEPAGE_VAR_SONARR_API_KEY"),
+        ):
+            val = discovered_keys.get(service, "").strip()
+            if not val:
+                hp_vals = [
+                    item.strip()
+                    for item in env_lib.read_env_values(Path("homepage/.env"), hp_var)
+                    if item.strip()
+                ]
+                if hp_vals:
+                    val = hp_vals[-1]
+            recyclarr_keys[service] = val
+        if recyclarr_keys["radarr"] or recyclarr_keys["sonarr"]:
+            try:
+                updated_recyclarr = recyclarr_lib.sync_recyclarr_secrets(
+                    recyclarr_cfg_dir,
+                    radarr_api_key=recyclarr_keys["radarr"],
+                    sonarr_api_key=recyclarr_keys["sonarr"],
+                    gid=pgid,
+                )
+                if updated_recyclarr:
+                    any_updated = True
+                    print(
+                        "Auto-populated recyclarr/config/secrets.yml keys: "
+                        f"{', '.join(updated_recyclarr)}"
+                    )
+            except (PermissionError, RuntimeError, ValueError, OSError) as exc:
+                print(
+                    f"Warning: could not update recyclarr/config/secrets.yml ({exc}).",
+                    file=sys.stderr,
+                )
+
+    if homepage_env_changed:
+        recreate = subprocess.run(
+            ["docker", "compose", "up", "-d", "--force-recreate", "homepage"],
+            check=False,
+        )
+        if recreate.returncode != 0:
+            print(
+                "Warning: could not recreate homepage to load updated homepage/.env; "
+                "run 'docker compose up -d --force-recreate homepage'.",
+                file=sys.stderr,
+            )
+
+    if not any_updated:
+        print("All discoverable API keys are already populated.")
+    return 0
 
 
 def _warn_container_permissions(
@@ -2515,11 +2725,28 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     args = _parse_args([] if argv is None else argv)
-    if args.doctor and args.import_immich is not None:
-        print("Cannot combine --doctor with --import-immich.", file=sys.stderr)
+    selected_modes = [
+        flag
+        for flag, enabled in (
+            ("--doctor", args.doctor),
+            ("--sync-homepage", args.sync_homepage),
+            ("--discover-keys", args.discover_keys),
+            ("--import-immich", args.import_immich is not None),
+        )
+        if enabled
+    ]
+    if len(selected_modes) > 1:
+        print(
+            f"Cannot combine standalone options: {', '.join(selected_modes)}.",
+            file=sys.stderr,
+        )
         return 1
     if args.doctor:
         return _run_doctor()
+    if args.sync_homepage:
+        return _run_sync_homepage()
+    if args.discover_keys:
+        return _run_discover_keys()
     if args.import_immich is not None:
         return _run_standalone_immich_import(args.import_immich, caller_cwd=caller_cwd)
 
