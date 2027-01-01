@@ -1002,7 +1002,8 @@ services:
 
 networks:
     # Internal bridge network isolates dockerproxy from LAN/internet while serving
-    # read-only container metrics to Homepage and Glances over container DNS.
+    # read-only container metrics and logs to Homepage, Glances, Beszel Agent, and
+    # Dozzle over container DNS.
     dockerproxy:
         driver: bridge
         internal: true

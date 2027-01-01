@@ -5088,6 +5088,9 @@ class TestPhase3Backrest(unittest.TestCase):
             try:
                 mediabox._prepare_immich_permissions(os.getuid(), os.getgid(), str(photo_dir))
                 self.assertEqual(
+                    stat.S_IMODE((root / "backrest" / "cache").stat().st_mode) & 0o007, 0
+                )
+                self.assertEqual(
                     stat.S_IMODE((root / "backrest" / "config").stat().st_mode) & 0o007, 0
                 )
                 self.assertEqual(
@@ -5108,6 +5111,178 @@ class TestPhase3Backrest(unittest.TestCase):
                 self.assertIn("backrest", err.getvalue().lower())
             finally:
                 os.chdir(orig)
+
+
+class TestPhase3ReviewFixes(unittest.TestCase):
+    def test_unchanged_backrest_repos_dir_unmounted_prompts_before_stop_and_skips_mkdir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            missing_dir = base / "nas-unmounted"
+            empty_dir = base / "nas-empty"
+            empty_dir.mkdir()
+            populated_dir = base / "nas-mounted"
+            populated_dir.mkdir()
+            (populated_dir / "config").write_text("restic", encoding="utf-8")
+
+            # Missing unchanged BACKREST_REPOS_DIR warns, prompts default=False, and returns False.
+            err_missing = io.StringIO()
+            with (
+                mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=False) as prompt,
+                mock.patch("sys.stderr", err_missing),
+            ):
+                self.assertFalse(
+                    mediabox._check_unchanged_backrest_repos_mounted(
+                        str(missing_dir), str(missing_dir)
+                    )
+                )
+            prompt.assert_called_once()
+            self.assertEqual(prompt.call_args.kwargs.get("default"), False)
+            self.assertIn(str(missing_dir), err_missing.getvalue())
+
+            # Empty unchanged BACKREST_REPOS_DIR warns, prompts default=False, and returns False.
+            err_empty = io.StringIO()
+            with (
+                mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=False) as prompt,
+                mock.patch("sys.stderr", err_empty),
+            ):
+                self.assertFalse(
+                    mediabox._check_unchanged_backrest_repos_mounted(str(empty_dir), str(empty_dir))
+                )
+            prompt.assert_called_once()
+            self.assertEqual(prompt.call_args.kwargs.get("default"), False)
+            self.assertIn(str(empty_dir), err_empty.getvalue())
+
+            # Populated unchanged BACKREST_REPOS_DIR returns True without prompting.
+            with mock.patch("mediabox.sys_lib.prompt_yes_no") as prompt:
+                self.assertTrue(
+                    mediabox._check_unchanged_backrest_repos_mounted(
+                        str(populated_dir), str(populated_dir)
+                    )
+                )
+            prompt.assert_not_called()
+
+            # _resolve_media_directories skips creating missing unchanged BACKREST_REPOS_DIR.
+            dirs = {
+                "DLDIR": str(base / "dl"),
+                "TVDIR": str(base / "tv"),
+                "MISCDIR": str(base / "misc"),
+                "MOVIEDIR": str(base / "movies"),
+                "MUSICDIR": str(base / "music"),
+                "BOOKDIR": str(base / "books"),
+                "PODCASTDIR": str(base / "podcasts"),
+                "PHOTODIR": str(base / "photos"),
+                "IMMICH_EXTERNAL_PHOTODIR": "",
+                "MEDIAROOT": "",
+                "BACKREST_REPOS_DIR": str(missing_dir),
+            }
+            mediabox._resolve_media_directories(dirs, skip_backrest_mkdir=True)
+            self.assertFalse(missing_dir.exists())
+
+    def test_prepare_permissions_strips_world_bits_on_cache_and_socket_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            photo_dir = root / "photos"
+            photo_dir.mkdir()
+            targets = (
+                root / "ntfy" / "cache",
+                root / "backrest" / "cache",
+                root / "beszel" / "socket",
+            )
+            for path in targets:
+                path.mkdir(parents=True)
+                os.chmod(path, 0o777)
+
+            os.chdir(root)
+            try:
+                mediabox._prepare_immich_permissions(os.getuid(), os.getgid(), str(photo_dir))
+                for path in targets:
+                    with self.subTest(path=str(path.relative_to(root))):
+                        self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o007, 0)
+            finally:
+                os.chdir(orig)
+
+    def test_post_launch_warns_on_beszel_and_ntfy_wait_timeouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            (root / "delugevpn" / "config").mkdir(parents=True)
+            (root / "delugevpn" / "config" / "core.conf").write_text(
+                json.dumps({"allow_remote": True, "listen_interface": ""}), encoding="utf-8"
+            )
+            (root / "jackett" / "Jackett").mkdir(parents=True)
+            (root / "jackett" / "Jackett" / "ServerConfig.json").write_text(
+                json.dumps({"FlareSolverrUrl": "http://192.168.1.50:8191"}), encoding="utf-8"
+            )
+            (root / "homepage").mkdir()
+            mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
+            mediabox.env_lib.ensure_beszel_env(root / "beszel")
+            mediabox.env_lib.ensure_ntfy_env(root / "ntfy")
+
+            def fake_wait(path: Path, **_kwargs) -> bool:
+                return path.name in ("core.conf", "ServerConfig.json")
+
+            err = io.StringIO()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(mediabox, "API_DISCOVERY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
+                    mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 1.0),
+                    mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 1.0),
+                    mock.patch.object(mediabox.vpn_lib, "wait_for_file", side_effect=fake_wait),
+                    mock.patch.object(
+                        mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
+                    ),
+                    mock.patch.object(
+                        mediabox.migrate, "find_empty_kometa_sections", return_value=set()
+                    ),
+                    mock.patch.object(
+                        mediabox.plex_lib,
+                        "discover_plex_url",
+                        return_value=("http://192.168.1.50:32400", False),
+                    ),
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err),
+                ):
+                    rc = mediabox._configure_post_launch(
+                        "192.168.1.50", "mediabox", "secret", True, os.getuid(), os.getgid()
+                    )
+            finally:
+                os.chdir(orig)
+
+            self.assertEqual(rc, 0)
+            stderr = err.getvalue()
+            self.assertIn("id_ed25519.pub", stderr)
+            self.assertIn("beszel-agent", stderr)
+            self.assertIn("user.db", stderr)
+            self.assertIn("ntfy", stderr)
+
+    def test_docs_and_compose_comments_list_backrest_exclusion_and_dockerproxy_clients(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        wud_section = readme_text.split("### WUD", 1)[1].split("### ", 1)[0]
+        self.assertIn("backrest", wud_section)
+
+        plan_text = (repo_root / "implementation-plan.md").read_text(encoding="utf-8")
+        p3_2_line = next(
+            line
+            for line in plan_text.splitlines()
+            if "Wire optional ntfy triggers into WUD" in line
+        )
+        self.assertIn("backrest", p3_2_line)
+
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        networks_section = compose_text.split("\nnetworks:\n", 1)[1]
+        proxy_comment = networks_section.split("    dockerproxy:\n", 1)[0]
+        self.assertIn("Beszel Agent", proxy_comment)
+        self.assertIn("Dozzle", proxy_comment)
 
 
 if __name__ == "__main__":

@@ -464,7 +464,9 @@ def _safe_mkdir(path: Path) -> None:
         )
 
 
-def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
+def _resolve_media_directories(
+    dirs: dict[str, str], *, skip_backrest_mkdir: bool = False
+) -> dict[str, str]:
     resolved = dict(dirs)
     if not resolved["DLDIR"]:
         resolved["DLDIR"] = str(REPO_ROOT / "content")
@@ -504,7 +506,7 @@ def _resolve_media_directories(dirs: dict[str, str]) -> dict[str, str]:
             _safe_mkdir(root_path / sub)
 
     backrest_repos_dir = resolved.get("BACKREST_REPOS_DIR", "").strip()
-    if backrest_repos_dir:
+    if backrest_repos_dir and not skip_backrest_mkdir:
         _safe_mkdir(Path(backrest_repos_dir))
     return resolved
 
@@ -710,13 +712,16 @@ def _prepare_immich_permissions(
         )
     for path in paths:
         migrate.ensure_dir_group_writable(path, puid, pgid)
-    # Strip world permissions (2770) on directories holding private keys/auth DBs
-    # when containers run non-root.
+    # Strip world permissions (2770) on directories holding private keys, auth DBs,
+    # cached alert/repo data, or the local Beszel Unix socket when running non-root.
     for private_dir in (
         st_config,
+        Path("backrest/cache"),
         backrest_config,
         backrest_data,
         beszel_data,
+        Path("beszel/socket"),
+        Path("ntfy/cache"),
         ntfy_data,
         uptime_kuma_dir,
     ):
@@ -773,6 +778,43 @@ def _check_unchanged_immich_photodir_mounted(
         "Continue anyway (only answer yes if recovering from an interrupted first boot)?",
         default=False,
     )
+
+
+def _check_unchanged_backrest_repos_mounted(old_repos_dir: str, new_repos_dir: str) -> bool:
+    """Guard unchanged BACKREST_REPOS_DIR against unmounted NAS shares on upgrades."""
+    if not old_repos_dir.strip() or not new_repos_dir.strip():
+        return True
+    old_raw = Path(old_repos_dir).expanduser()
+    new_raw = Path(new_repos_dir).expanduser()
+    if old_raw.is_symlink() or new_raw.is_symlink():
+        return True
+    try:
+        if old_raw.resolve() != new_raw.resolve():
+            return True
+    except OSError:
+        return True
+
+    if not new_raw.is_dir():
+        print(
+            f"Warning: BACKREST_REPOS_DIR '{new_raw}' does not exist — "
+            "an external or NAS share may be unmounted.",
+            file=sys.stderr,
+        )
+        return sys_lib.prompt_yes_no("Continue anyway?", default=False)
+
+    try:
+        with os.scandir(new_raw) as entries:
+            if any(True for _ in entries):
+                return True
+    except (PermissionError, OSError):
+        return True
+
+    print(
+        f"Warning: BACKREST_REPOS_DIR '{new_raw}' is completely empty — "
+        "an external or NAS share may be unmounted.",
+        file=sys.stderr,
+    )
+    return sys_lib.prompt_yes_no("Continue anyway?", default=False)
 
 
 def _is_immich_db_initialized(postgres_dir: Path) -> bool:
@@ -1915,9 +1957,15 @@ def _configure_post_launch(
                     "'docker compose up -d --force-recreate beszel-agent'.",
                     file=sys.stderr,
                 )
+        else:
+            print(
+                f"Warning: timed out waiting for {beszel_pub}; check 'docker compose logs beszel' "
+                "and re-run ./mediabox.sh so beszel-agent receives KEY=.",
+                file=sys.stderr,
+            )
 
-    # Provision ntfy admin account/token once user.db initializes and wire WUD's
-    # optional ntfy batch trigger in wud/.env without overwriting manual edits.
+    # Provision ntfy admin account and write-only publisher token once user.db initializes,
+    # then wire WUD's optional ntfy batch trigger in wud/.env without overwriting manual edits.
     ntfy_env = Path("ntfy/.env")
     if NTFY_READY_WAIT_TIMEOUT > 0 and ntfy_env.is_file():
         ntfy_db = Path("ntfy/data/user.db")
@@ -1944,6 +1992,12 @@ def _configure_post_launch(
                     "check 'docker compose logs ntfy'.",
                     file=sys.stderr,
                 )
+        else:
+            print(
+                f"Warning: timed out waiting for {ntfy_db}; check 'docker compose logs ntfy' "
+                "and re-run ./mediabox.sh to provision NTFY_TOKEN and WUD alerts.",
+                file=sys.stderr,
+            )
 
     # Defer homepage container recreate so PLEX_URL and discovered widget keys
     # trigger at most one `docker compose up -d --force-recreate homepage`.
@@ -2298,6 +2352,7 @@ def main(argv: list[str] | None = None) -> int:
 
     previous_photodir = dirs["PHOTODIR"]
     previous_external_photodir = dirs["IMMICH_EXTERNAL_PHOTODIR"].strip()
+    previous_backrest_repos_dir = dirs["BACKREST_REPOS_DIR"].strip()
     change_dirs = not is_upgrade
     change_pia = not is_upgrade
     change_vpn = not is_upgrade
@@ -2518,6 +2573,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
+        if not _check_unchanged_backrest_repos_mounted(
+            previous_backrest_repos_dir, backrest_repos_dir
+        ):
+            print(
+                "Aborted before stopping containers; mount BACKREST_REPOS_DIR and re-run "
+                "./mediabox.sh.",
+                file=sys.stderr,
+            )
+            return 1
 
     # Probe Plex's *.plex.direct TLS certificate while Plex is still running on upgrades.
     plex_url, plex_is_https = plex_lib.discover_plex_url(
@@ -2553,7 +2617,14 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 return 1
 
-        dirs = _resolve_media_directories(dirs)
+        unchanged_backrest = False
+        if is_upgrade and previous_backrest_repos_dir and backrest_repos_dir:
+            with contextlib.suppress(OSError):
+                unchanged_backrest = (
+                    Path(previous_backrest_repos_dir).expanduser().resolve()
+                    == Path(backrest_repos_dir).expanduser().resolve()
+                )
+        dirs = _resolve_media_directories(dirs, skip_backrest_mkdir=unchanged_backrest)
         for rel_dir in SERVICE_DIRS:
             _safe_mkdir(Path(rel_dir))
 

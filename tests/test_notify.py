@@ -1,9 +1,12 @@
 """Unit tests for ntfy credential setup, WUD trigger sync, and alert delivery."""
 
+import http.server
 import os
+import socket
 import stat
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -129,14 +132,14 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
                 tmp_env = Path(args[idx + 1])
                 captured_env_file_content.append(tmp_env.read_text(encoding="utf-8"))
                 captured_env_file_mode.append(stat.S_IMODE(tmp_env.stat().st_mode))
-                return subprocess.CompletedProcess(
-                    args, 0, stdout="user admin added with role admin\n", stderr=""
-                )
+                return subprocess.CompletedProcess(args, 0, stdout="user added\n", stderr="")
+            if "access" in args:
+                return subprocess.CompletedProcess(args, 0, stdout="access granted\n", stderr="")
             if "token" in args:
                 return subprocess.CompletedProcess(
                     args,
                     0,
-                    stdout="token tk_0123456789abcdef0123456789abcdef created for user admin, never expires.\n",
+                    stdout="token tk_0123456789abcdef0123456789abcdef created for user publisher, never expires.\n",
                     stderr="",
                 )
             raise AssertionError(f"Unexpected command: {args}")
@@ -145,9 +148,11 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
             result = notify_lib.provision_ntfy_auth(ntfy_dir)
 
         self.assertEqual(result, ("mediabox", "tk_0123456789abcdef0123456789abcdef"))
-        self.assertEqual(len(seen_calls), 2)
-        self.assertEqual(captured_env_file_content, [f"NTFY_PASSWORD={password}\n"])
-        self.assertEqual(captured_env_file_mode, [0o600])
+        self.assertEqual(len(seen_calls), 4)
+        self.assertEqual(captured_env_file_content[0], f"NTFY_PASSWORD={password}\n")
+        self.assertEqual(captured_env_file_mode, [0o600, 0o600])
+        self.assertEqual(seen_calls[2][-4:], ["access", "publisher", "mediabox", "wo"])
+        self.assertEqual(seen_calls[3][-1], "publisher")
         self.assertEqual(
             env_lib.read_env_var(env_file, "NTFY_TOKEN"), "tk_0123456789abcdef0123456789abcdef"
         )
@@ -166,10 +171,12 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
         def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
             if "user" in args:
                 return subprocess.CompletedProcess(
-                    args, 1, stdout="", stderr="user admin already exists\n"
+                    args, 1, stdout="", stderr="user already exists\n"
                 )
+            if "access" in args:
+                return subprocess.CompletedProcess(args, 0, stdout="access granted\n", stderr="")
             return subprocess.CompletedProcess(
-                args, 0, stdout="token tk_reuseduser123456 created for user admin\n", stderr=""
+                args, 0, stdout="token tk_reuseduser123456 created for user publisher\n", stderr=""
             )
 
         with mock.patch("lib.notify.subprocess.run", side_effect=fake_run):
@@ -182,23 +189,23 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
         env_path.write_text("IP_ADDRESS=192.168.1.50\n", encoding="utf-8")
 
         # Missing ntfy/.env returns False without touching network.
-        with mock.patch("lib.notify.urllib.request.urlopen") as urlopen:
+        with mock.patch("lib.notify._open_ntfy_request") as open_req:
             self.assertFalse(
                 notify_lib.send_ntfy_alert(
                     "VPN failed", "details", ntfy_dir=ntfy_dir, env_path=env_path
                 )
             )
-            urlopen.assert_not_called()
+            open_req.assert_not_called()
 
         # Blank NTFY_TOKEN returns False without touching network.
         env_lib.ensure_ntfy_env(ntfy_dir)
-        with mock.patch("lib.notify.urllib.request.urlopen") as urlopen:
+        with mock.patch("lib.notify._open_ntfy_request") as open_req:
             self.assertFalse(
                 notify_lib.send_ntfy_alert(
                     "VPN failed", "details", ntfy_dir=ntfy_dir, env_path=env_path
                 )
             )
-            urlopen.assert_not_called()
+            open_req.assert_not_called()
 
         # Configured token posts to http://<IP_ADDRESS>:2586/<topic> with Bearer auth.
         env_lib.set_env_var(ntfy_dir / ".env", "NTFY_TOKEN", "tk_validtoken12345")
@@ -213,7 +220,7 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
             def __exit__(self, *_args):
                 return False
 
-        def fake_urlopen(req, timeout=10.0):
+        def fake_open(req, timeout=10.0):
             captured["url"] = req.full_url
             captured["method"] = req.get_method()
             captured["headers"] = dict(req.header_items())
@@ -221,7 +228,7 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
             captured["timeout"] = timeout
             return _FakeResp()
 
-        with mock.patch("lib.notify.urllib.request.urlopen", side_effect=fake_urlopen):
+        with mock.patch("lib.notify._open_ntfy_request", side_effect=fake_open):
             ok = notify_lib.send_ntfy_alert(
                 "Gluetun refresh failed",
                 "WireGuard refresh failed for AU Sydney",
@@ -248,9 +255,7 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
         env_lib.ensure_ntfy_env(ntfy_dir)
         env_lib.set_env_var(ntfy_dir / ".env", "NTFY_TOKEN", "tk_validtoken12345")
 
-        with mock.patch(
-            "lib.notify.urllib.request.urlopen", side_effect=OSError("connection refused")
-        ):
+        with mock.patch("lib.notify._open_ntfy_request", side_effect=OSError("connection refused")):
             self.assertFalse(
                 notify_lib.send_ntfy_alert(
                     "VPN failed", "details", ntfy_dir=ntfy_dir, env_path=env_path
@@ -258,13 +263,157 @@ class TestNtfyProvisionAndAlert(unittest.TestCase):
             )
 
         env_lib.set_env_var(ntfy_dir / ".env", "NTFY_URL", "file:///etc/passwd")
-        with mock.patch("lib.notify.urllib.request.urlopen") as urlopen:
+        with mock.patch("lib.notify._open_ntfy_request") as open_req:
             self.assertFalse(
                 notify_lib.send_ntfy_alert(
                     "VPN failed", "details", ntfy_dir=ntfy_dir, env_path=env_path
                 )
             )
-            urlopen.assert_not_called()
+            open_req.assert_not_called()
+
+    def test_provision_ntfy_auth_mints_write_only_publisher_token(self):
+        ntfy_dir = self.root / "ntfy"
+        env_lib.ensure_ntfy_env(ntfy_dir)
+        env_file = ntfy_dir / ".env"
+
+        seen_calls: list[list[str]] = []
+        env_files_seen: list[tuple[str, int, str]] = []
+
+        def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            seen_calls.append(args)
+            if "user" in args and "add" in args:
+                idx = args.index("--env-file")
+                tmp_env = Path(args[idx + 1])
+                env_files_seen.append(
+                    (
+                        args[-1],
+                        stat.S_IMODE(tmp_env.stat().st_mode),
+                        tmp_env.read_text(encoding="utf-8"),
+                    )
+                )
+                return subprocess.CompletedProcess(args, 0, stdout="user added\n", stderr="")
+            if "access" in args:
+                return subprocess.CompletedProcess(args, 0, stdout="granted\n", stderr="")
+            if "token" in args and "add" in args:
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    stdout="token tk_pubonly123456 created for user publisher, never expires.\n",
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected command: {args}")
+
+        with mock.patch("lib.notify.subprocess.run", side_effect=fake_run):
+            result = notify_lib.provision_ntfy_auth(ntfy_dir)
+
+        self.assertEqual(result, ("mediabox", "tk_pubonly123456"))
+        self.assertEqual(len(seen_calls), 4)
+        self.assertEqual(seen_calls[0][-4:], ["user", "add", "--role=admin", "admin"])
+        self.assertEqual(seen_calls[1][-3:], ["user", "add", "publisher"])
+        self.assertNotIn("--role=admin", seen_calls[1])
+        self.assertEqual(seen_calls[2][-4:], ["access", "publisher", "mediabox", "wo"])
+        self.assertEqual(seen_calls[3][-4:], ["token", "add", "--label=mediabox", "publisher"])
+        self.assertEqual([item[0] for item in env_files_seen], ["admin", "publisher"])
+        for _user, mode, content in env_files_seen:
+            self.assertEqual(mode, 0o600)
+            self.assertTrue(content.startswith("NTFY_PASSWORD=") and len(content.strip()) > 14)
+        self.assertEqual(env_lib.read_env_var(env_file, "NTFY_TOKEN"), "tk_pubonly123456")
+
+    def test_send_ntfy_alert_catches_http_exceptions_and_rejects_bad_urls(self):
+        ntfy_dir = self.root / "ntfy"
+        env_path = self.root / ".env"
+        env_path.write_text("IP_ADDRESS=192.168.1.50\n", encoding="utf-8")
+        env_lib.ensure_ntfy_env(ntfy_dir)
+        env_lib.set_env_var(ntfy_dir / ".env", "NTFY_TOKEN", "tk_validtoken12345")
+
+        for bad_url in ("http://bad host:2586", "http://192.168.1.50:notaport"):
+            with self.subTest(bad_url=bad_url):
+                env_lib.set_env_var(ntfy_dir / ".env", "NTFY_URL", bad_url)
+                self.assertFalse(
+                    notify_lib.send_ntfy_alert(
+                        "VPN failed", "details", ntfy_dir=ntfy_dir, env_path=env_path
+                    )
+                )
+
+        # Real loopback socket returning malformed status line triggers http.client.BadStatusLine.
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        def _serve_bad_status() -> None:
+            conn, _addr = srv.accept()
+            with conn:
+                conn.recv(1024)
+                conn.sendall(b"NOT_HTTP\r\n\r\n")
+
+        thread = threading.Thread(target=_serve_bad_status, daemon=True)
+        thread.start()
+        try:
+            env_lib.set_env_var(ntfy_dir / ".env", "NTFY_URL", f"http://127.0.0.1:{port}")
+            self.assertFalse(
+                notify_lib.send_ntfy_alert(
+                    "VPN failed", "details", ntfy_dir=ntfy_dir, env_path=env_path
+                )
+            )
+        finally:
+            thread.join(timeout=2.0)
+            srv.close()
+
+    def test_send_ntfy_alert_does_not_follow_redirects_or_forward_bearer_token(self):
+        ntfy_dir = self.root / "ntfy"
+        env_path = self.root / ".env"
+        env_path.write_text("IP_ADDRESS=127.0.0.1\n", encoding="utf-8")
+        env_lib.ensure_ntfy_env(ntfy_dir)
+        env_lib.set_env_var(ntfy_dir / ".env", "NTFY_TOKEN", "tk_secret123")
+
+        sink_requests: list[tuple[str, str, str | None]] = []
+
+        class _SinkHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                sink_requests.append(("GET", self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                sink_requests.append(("POST", self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+        sink_srv = http.server.HTTPServer(("127.0.0.1", 0), _SinkHandler)
+        sink_port = sink_srv.server_address[1]
+
+        class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{sink_port}/sink")
+                self.end_headers()
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+        redir_srv = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        redir_port = redir_srv.server_address[1]
+
+        sink_thread = threading.Thread(target=sink_srv.serve_forever, daemon=True)
+        redir_thread = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+        sink_thread.start()
+        redir_thread.start()
+        try:
+            env_lib.set_env_var(ntfy_dir / ".env", "NTFY_URL", f"http://127.0.0.1:{redir_port}")
+            ok = notify_lib.send_ntfy_alert("Alert", "body", ntfy_dir=ntfy_dir, env_path=env_path)
+            self.assertFalse(ok)
+            self.assertEqual(sink_requests, [])
+        finally:
+            redir_srv.shutdown()
+            sink_srv.shutdown()
+            redir_srv.server_close()
+            sink_srv.server_close()
+            redir_thread.join(timeout=2.0)
+            sink_thread.join(timeout=2.0)
 
 
 if __name__ == "__main__":
