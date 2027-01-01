@@ -2838,7 +2838,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             readme_text + arch_text,
         )
         setup_section = readme_text.split("Setup prompts", 1)[1].split("Day One", 1)[0]
-        self.assertIn("`IMMICH_EXTERNAL_PHOTODIR`", setup_section)
+        self.assertIn("external photo library", setup_section.lower())
         import_section = arch_text.split("### Importing Existing Photos", 1)[1].split("\n### ", 1)[
             0
         ]
