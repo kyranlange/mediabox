@@ -319,9 +319,21 @@ def _run_standalone_immich_import(source_arg: str, *, caller_cwd: Path) -> int:
         print("No .env found; run './mediabox.sh' first to initialize Mediabox.", file=sys.stderr)
         return 1
 
-    locip = (env_lib.read_env_var(env_path, "IP_ADDRESS") or "").strip()
-    if not locip:
+    configured_ip = (env_lib.read_env_var(env_path, "IP_ADDRESS") or "").strip()
+    if not configured_ip:
         print("IP_ADDRESS is missing from .env; run './mediabox.sh' first.", file=sys.stderr)
+        return 1
+    try:
+        locip, _lannet = sys_lib.detect_primary_ipv4_and_cidr()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Could not detect the host IPv4 address ({exc}).", file=sys.stderr)
+        return 1
+    if configured_ip != locip:
+        print(
+            f"IP_ADDRESS in .env ({configured_ip}) no longer matches the host's current "
+            f"primary IPv4 address ({locip}); run './mediabox.sh' before importing.",
+            file=sys.stderr,
+        )
         return 1
 
     photo_dir = (env_lib.read_env_var(env_path, "PHOTODIR") or "").strip()

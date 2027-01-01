@@ -1369,6 +1369,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             mock.patch("mediabox.os.geteuid", return_value=1000),
             mock.patch("mediabox.subprocess.run", side_effect=fake_run),
             mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
+            mock.patch(
                 "mediabox.immich_lib.wait_for_immich_ready",
                 return_value={"isInitialized": True},
             ),
@@ -1396,6 +1400,32 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             resolve_storage_label=mock.ANY,
         )
 
+    def test_main_import_immich_rejects_stale_env_address_before_connecting(self):
+        env_path = self._seed_existing_env()
+        env_path.write_text(
+            env_path.read_text(encoding="utf-8") + "IP_ADDRESS=192.168.1.50\n",
+            encoding="utf-8",
+        )
+        ready = mock.Mock(return_value={"isInitialized": True})
+        err = io.StringIO()
+
+        with (
+            mock.patch.object(mediabox, "REPO_ROOT", self.root),
+            mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.51", "192.168.1.0/24"),
+            ),
+            mock.patch("mediabox.immich_lib.wait_for_immich_ready", ready),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = mediabox.main(["--import-immich", "."])
+
+        self.assertEqual(rc, 1)
+        ready.assert_not_called()
+        self.assertIn("IP_ADDRESS in .env", err.getvalue())
+        self.assertIn("192.168.1.51", err.getvalue())
+
     def test_main_import_immich_error_paths_and_interactive_prompt(self):
         # Missing .env -> exit 1
         err = io.StringIO()
@@ -1413,6 +1443,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
             mock.patch("sys.stderr", err2),
         ):
             self.assertEqual(mediabox.main(["--import-immich", "/tmp"]), 1)
@@ -1424,6 +1458,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
             mock.patch("sys.stderr", err3),
         ):
             self.assertEqual(mediabox.main(["--import-immich", "/tmp"]), 1)
@@ -1438,6 +1476,10 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
         with (
             mock.patch.object(mediabox, "REPO_ROOT", self.root),
             mock.patch("mediabox.os.geteuid", return_value=1000),
+            mock.patch(
+                "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                return_value=("192.168.1.50", "192.168.1.0/24"),
+            ),
             mock.patch(
                 "mediabox.immich_lib.wait_for_immich_ready",
                 return_value={"isInitialized": True},
@@ -5954,9 +5996,7 @@ class TestPhase5Subcommands(unittest.TestCase):
                     ),
                     mock.patch(
                         "mediabox._docker_service_cmd",
-                        side_effect=lambda action, name: (
-                            docker_cmds.append((action, name)) or True
-                        ),
+                        side_effect=lambda action, name: docker_cmds.append((action, name)) or True,
                     ),
                     mock.patch("mediabox.subprocess.run") as run_mock,
                     mock.patch("sys.stdout", io.StringIO()),
@@ -6146,9 +6186,7 @@ class TestPhase5Subcommands(unittest.TestCase):
                     ),
                     mock.patch(
                         "mediabox._docker_service_cmd",
-                        side_effect=lambda action, name: (
-                            docker_cmds.append((action, name)) or True
-                        ),
+                        side_effect=lambda action, name: docker_cmds.append((action, name)) or True,
                     ),
                     mock.patch(
                         "mediabox.subprocess.run",
