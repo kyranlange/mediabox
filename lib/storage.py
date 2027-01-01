@@ -89,6 +89,41 @@ PRIVATE_SERVICE_DIRS: tuple[str, ...] = (
     "uptime-kuma",
 )
 
+# Repo-relative bind mounts checked for non-root mediabox write access (single source
+# of truth shared between warn_container_permissions() and lib/doctor.py).
+REPO_CONTAINER_MOUNT_DIRS: tuple[tuple[str, str], ...] = (
+    ("backrest/cache", "backrest"),
+    ("backrest/config", "backrest"),
+    ("backrest/data", "backrest"),
+    ("beszel/agent", "beszel-agent"),
+    ("beszel/data", "beszel"),
+    ("beszel/socket", "beszel / beszel-agent"),
+    ("cleanuparr", "cleanuparr"),
+    ("dozzle", "dozzle"),
+    ("immich/cache", "immich-server"),
+    ("immich/model-cache", "immich-machine-learning"),
+    ("metube", "metube"),
+    ("ntfy/cache", "ntfy"),
+    ("ntfy/data", "ntfy"),
+    ("plex-meta-manager", "kometa"),
+    ("recyclarr/config", "recyclarr"),
+    ("seerr/config", "seerr"),
+    ("syncthing", "syncthing"),
+    ("syncthing/config", "syncthing"),
+    ("uptime-kuma", "uptime-kuma"),
+)
+
+
+def unified_media_mount_paths(media_root: str | Path) -> tuple[Path, ...]:
+    """Return MEDIAROOT and all unified /data parent and child directories."""
+    root_path = Path(media_root)
+    return (
+        root_path,
+        root_path / "usenet",
+        root_path / "media",
+        *(root_path / sub for sub in migrate.UNIFIED_MEDIA_SUBDIRS),
+    )
+
 
 def safe_mkdir(path: Path) -> None:
     """Create a directory tree, warning instead of raising on OS errors."""
@@ -338,15 +373,7 @@ def prepare_container_permissions(
         Path("uptime-kuma"),
     ]
     if media_root.strip():
-        root_path = Path(media_root)
-        paths.extend(
-            [
-                root_path,
-                root_path / "usenet",
-                root_path / "media",
-                *(root_path / sub for sub in migrate.UNIFIED_MEDIA_SUBDIRS),
-            ]
-        )
+        paths.extend(unified_media_mount_paths(media_root))
     for path in paths:
         migrate.ensure_dir_group_writable(path, puid, pgid)
     # Strip world permissions (2770) on directories holding private keys, auth DBs,
@@ -377,29 +404,11 @@ def warn_container_permissions(
     targets: list[tuple[Path, str, bool, bool]] = [
         # Walk audiobookshelf/ to catch legacy root-owned DB/config files from earlier releases.
         (Path("audiobookshelf"), "audiobookshelf", False, True),
-        (Path("backrest/cache"), "backrest", False, False),
-        (Path("backrest/config"), "backrest", False, False),
-        (Path("backrest/data"), "backrest", False, False),
-        (Path("beszel/agent"), "beszel-agent", False, False),
-        (Path("beszel/data"), "beszel", False, False),
-        (Path("beszel/socket"), "beszel / beszel-agent", False, False),
-        (Path("cleanuparr"), "cleanuparr", False, False),
-        (Path("dozzle"), "dozzle", False, False),
-        (Path("metube"), "metube", False, False),
-        (Path("ntfy/cache"), "ntfy", False, False),
-        (Path("ntfy/data"), "ntfy", False, False),
-        (Path("plex-meta-manager"), "kometa", False, False),
-        (Path("recyclarr/config"), "recyclarr", False, False),
-        (Path("seerr/config"), "seerr", False, False),
+        *((Path(rel), service, False, False) for rel, service in REPO_CONTAINER_MOUNT_DIRS),
         (Path(book_dir, "Audio Books"), "audiobookshelf", False, False),
         (Path(photo_dir), "immich-server", False, False),
         (Path(photo_dir, "backups"), "immich-server / backrest", False, False),
         (Path(photo_dir, "library"), "immich-server", False, False),
-        (Path("immich/cache"), "immich-server", False, False),
-        (Path("immich/model-cache"), "immich-machine-learning", False, False),
-        (Path("syncthing"), "syncthing", False, False),
-        (Path("syncthing/config"), "syncthing", False, False),
-        (Path("uptime-kuma"), "uptime-kuma", False, False),
     ]
     if dl_dir.strip():
         targets.extend(
@@ -421,13 +430,7 @@ def warn_container_permissions(
             )
         )
     if media_root.strip():
-        root_path = Path(media_root)
-        for path in (
-            root_path,
-            root_path / "usenet",
-            root_path / "media",
-            *(root_path / sub for sub in migrate.UNIFIED_MEDIA_SUBDIRS),
-        ):
+        for path in unified_media_mount_paths(media_root):
             targets.append(
                 (
                     path,

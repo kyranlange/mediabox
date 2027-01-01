@@ -5954,7 +5954,9 @@ class TestPhase5Subcommands(unittest.TestCase):
                     ),
                     mock.patch(
                         "mediabox._docker_service_cmd",
-                        side_effect=lambda action, name: docker_cmds.append((action, name)),
+                        side_effect=lambda action, name: (
+                            docker_cmds.append((action, name)) or True
+                        ),
                     ),
                     mock.patch("mediabox.subprocess.run") as run_mock,
                     mock.patch("sys.stdout", io.StringIO()),
@@ -5977,12 +5979,137 @@ class TestPhase5Subcommands(unittest.TestCase):
             finally:
                 os.chdir(orig)
 
+    def test_sync_homepage_returns_nonzero_and_skips_restart_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            (root / ".env").write_text(
+                "IP_ADDRESS=192.168.1.50\nHOSTNAME=nas01\n", encoding="utf-8"
+            )
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch("mediabox._sync_homepage_configs", return_value=False),
+                    mock.patch("mediabox._docker_service_cmd") as cmd_mock,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    self.assertEqual(mediabox.main(["--sync-homepage"]), 1)
+                    cmd_mock.assert_not_called()
+
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch("mediabox._sync_homepage_configs", return_value=True),
+                    mock.patch("mediabox._docker_service_cmd", return_value=False),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    self.assertEqual(mediabox.main(["--sync-homepage"]), 1)
+            finally:
+                os.chdir(orig)
+
+    def test_doctor_and_sync_homepage_fail_when_mediabox_user_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            (root / ".env").write_text(
+                "IP_ADDRESS=192.168.1.50\nHOSTNAME=nas01\n", encoding="utf-8"
+            )
+            os.chmod(root / ".env", 0o600)
+            os.chdir(root)
+            try:
+                out = io.StringIO()
+                err = io.StringIO()
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        side_effect=KeyError("mediabox"),
+                    ),
+                    mock.patch(
+                        "lib.doctor._default_runner",
+                        return_value=subprocess.CompletedProcess(
+                            ["docker"], 0, stdout="", stderr=""
+                        ),
+                    ),
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", err),
+                ):
+                    rc_doc = mediabox.main(["--doctor"])
+                self.assertEqual(rc_doc, 1)
+                self.assertIn("[FAIL]", out.getvalue())
+                self.assertIn("adduser", out.getvalue())
+                self.assertNotIn("[PASS] Mounts", out.getvalue())
+
+                err_sync = io.StringIO()
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        side_effect=KeyError("mediabox"),
+                    ),
+                    mock.patch("sys.stderr", err_sync),
+                ):
+                    rc_sync = mediabox.main(["--sync-homepage"])
+                self.assertEqual(rc_sync, 1)
+                self.assertIn("adduser", err_sync.getvalue())
+            finally:
+                os.chdir(orig)
+
+    def test_discover_keys_requires_regular_env_file_and_does_not_create_homepage_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            os.chdir(root)
+            try:
+                err_missing = io.StringIO()
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch("sys.stderr", err_missing),
+                ):
+                    rc_missing = mediabox.main(["--discover-keys"])
+                self.assertEqual(rc_missing, 1)
+                self.assertIn(".env", err_missing.getvalue())
+                self.assertFalse((root / "homepage").exists())
+
+                target = root / "real.env"
+                target.write_text("IP_ADDRESS=192.168.1.50\n", encoding="utf-8")
+                (root / ".env").symlink_to(target)
+                err_sym = io.StringIO()
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch("sys.stderr", err_sym),
+                ):
+                    rc_sym = mediabox.main(["--discover-keys"])
+                self.assertEqual(rc_sym, 1)
+                self.assertFalse((root / "homepage").exists())
+            finally:
+                os.chdir(orig)
+
     def test_discover_keys_backfills_homepage_kometa_and_recyclarr_without_stopping_stack_or_leaking(
         self,
     ):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             orig = Path.cwd()
+            (root / ".env").write_text("IP_ADDRESS=192.168.1.50\n", encoding="utf-8")
             mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
             for svc, key in (
                 ("radarr", "radarr_secret_1"),
@@ -6019,7 +6146,9 @@ class TestPhase5Subcommands(unittest.TestCase):
                     ),
                     mock.patch(
                         "mediabox._docker_service_cmd",
-                        side_effect=lambda action, name: docker_cmds.append((action, name)),
+                        side_effect=lambda action, name: (
+                            docker_cmds.append((action, name)) or True
+                        ),
                     ),
                     mock.patch(
                         "mediabox.subprocess.run",

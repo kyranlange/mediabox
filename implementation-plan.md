@@ -93,7 +93,7 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 - **Adversarial review:** Worth one (refactoring `mediabox.py` and adding new CLI flags).
 
 - [x] **P5-1: Add `./mediabox.sh --doctor` (read-only health, security & permission audit)** (`mediabox.py`, `lib/doctor.py`, `README.md`)
-  - Checks `0600`/`0640`/`2770` secret permissions and symlinks, `mediabox` mount writability (including nested `audiobookshelf/` files), Gluetun tunnel health + forwarded port, WUD exclusions and `COMPOSE_FILE` order, deduplicated disk space, and stale legacy items without stopping containers.
+  - Checks secret file modes (`0600` strict, `0640` group-owned by `mediabox`), `0700` `gluetun/auth`, non-world-readable private directories, and symlinks, `mediabox` mount writability (including nested `audiobookshelf/` files), Gluetun tunnel health + forwarded port, WUD exclusions and `COMPOSE_FILE` order, deduplicated disk space, and stale legacy items without stopping containers.
 - [x] **P5-2: Modularise `mediabox.py` and add non-disruptive subcommands** (`mediabox.py`, `lib/storage.py`, `lib/prompts.py`, `lib/provision.py`, `.dagger/modules/ci/src/ci/__init__.py`)
   - Added `--sync-homepage`, `--discover-keys`, entrypoint CI coverage (`--source=lib,mediabox,change_vpn,setup_syncthing_client`), and split `mediabox.py` into `lib/storage.py`, `lib/prompts.py`, and `lib/provision.py` with shared key-discovery/Recyclarr sync helpers.
 - [x] **P5-3: Expand API key auto-discovery** (`lib/discovery.py`)

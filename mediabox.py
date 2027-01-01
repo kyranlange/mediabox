@@ -171,12 +171,12 @@ def _handle_immich_photodir_change(
     )
 
 
-def _docker_service_cmd(action: str, container: str) -> None:
-    provision_lib.docker_service_cmd(action, container)
+def _docker_service_cmd(action: str, container: str) -> bool:
+    return provision_lib.docker_service_cmd(action, container)
 
 
-def _sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> None:
-    provision_lib.sync_homepage_configs(locip, thishost, puid, pgid)
+def _sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> bool:
+    return provision_lib.sync_homepage_configs(locip, thishost, puid, pgid)
 
 
 def _provision_immich_homepage_key(
@@ -366,10 +366,12 @@ def _run_standalone_immich_import(source_arg: str, *, caller_cwd: Path) -> int:
 
 def _run_doctor() -> int:
     """Run read-only health, security, and permission checks without altering state."""
+    puid: int | None
+    pgid: int | None
     try:
         puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
     except KeyError:
-        puid, pgid = os.getuid(), os.getgid()
+        puid, pgid = None, None
     results = doctor_lib.run_doctor(REPO_ROOT, uid=puid, gid=pgid)
     print(doctor_lib.format_doctor_report(results))
     return 1 if doctor_lib.has_failures(results) else 0
@@ -391,7 +393,13 @@ def _run_sync_homepage() -> int:
     try:
         puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
     except KeyError:
-        puid, pgid = os.getuid(), os.getgid()
+        print(
+            "The user does not exist; execute below commands to create and try again:\n"
+            "  > sudo adduser --no-create-home --shell /bin/false --group --system mediabox\n"
+            "  > sudo usermod -aG docker mediabox",
+            file=sys.stderr,
+        )
+        return 1
 
     try:
         if homepage_lib.ensure_homepage_env(Path("homepage")):
@@ -400,13 +408,20 @@ def _run_sync_homepage() -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    _sync_homepage_configs(locip, thishost, puid, pgid)
-    _docker_service_cmd("restart", "homepage")
+    if not _sync_homepage_configs(locip, thishost, puid, pgid):
+        return 1
+    if not _docker_service_cmd("restart", "homepage"):
+        return 1
     return 0
 
 
 def _run_discover_keys() -> int:
     """Backfill blank Homepage, Kometa, and Recyclarr API keys without stopping the stack."""
+    env_path = Path(".env")
+    if not env_path.is_file() or env_path.is_symlink():
+        print("No .env found; run './mediabox.sh' first to initialize Mediabox.", file=sys.stderr)
+        return 1
+
     try:
         puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
     except KeyError:

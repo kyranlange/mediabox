@@ -51,7 +51,7 @@ def docker_quiet(args: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def docker_service_cmd(action: str, container: str) -> None:
+def docker_service_cmd(action: str, container: str) -> bool:
     """Run a quiet docker lifecycle action on a container, warning on failure."""
     proc = docker_quiet([action, container])
     if proc.returncode != 0:
@@ -59,11 +59,14 @@ def docker_service_cmd(action: str, container: str) -> None:
             f"Warning: 'docker {action} {container}' exited with status {proc.returncode}.",
             file=sys.stderr,
         )
+        return False
+    return True
 
 
-def sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> None:
+def sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> bool:
     """Sync prep/*.yaml into homepage/*.yaml using 3-way merge with .new fallback."""
     needs_review: list[tuple[Path, Path]] = []
+    had_errors = False
     for filename in homepage_lib.HOMEPAGE_TEMPLATE_FILES:
         template_path = Path("prep") / filename
         target_path = Path("homepage") / filename
@@ -78,12 +81,14 @@ def sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> No
                 f"Container-owned files under homepage/ may be owned by {puid}:{pgid}.",
                 file=sys.stderr,
             )
+            had_errors = True
             continue
         except (OSError, RuntimeError) as exc:
             print(
                 f"Warning: could not sync {target_path} ({exc}).",
                 file=sys.stderr,
             )
+            had_errors = True
             continue
 
         if status == "merged":
@@ -99,6 +104,7 @@ def sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> No
         for live_path, new_path in needs_review:
             print(f"  diff -u {live_path} {new_path}")
         print("Then restart Homepage: docker compose restart homepage\n")
+    return not had_errors
 
 
 def discover_and_sync_api_keys(
@@ -107,7 +113,7 @@ def discover_and_sync_api_keys(
     puid: int,
     pgid: int,
     wait_timeout: float,
-    docker_service_cmd_fn: Callable[[str, str], None] = docker_service_cmd,
+    docker_service_cmd_fn: Callable[[str, str], object] = docker_service_cmd,
 ) -> KeyDiscoverySyncResult:
     """Mint Speedtest tokens and backfill missing Homepage and Kometa API keys without echoing values."""
     # Query only services that still have an empty homepage/.env var or blank
@@ -946,7 +952,7 @@ def configure_post_launch(
     immich_ready_wait_timeout: float = 120.0,
     ntfy_ready_wait_timeout: float = 20.0,
     syncthing_ready_wait_timeout: float = 30.0,
-    docker_service_cmd_fn: Callable[[str, str], None] = docker_service_cmd,
+    docker_service_cmd_fn: Callable[[str, str], object] = docker_service_cmd,
     plex_url: str = "",
     plex_is_https: bool = False,
     photo_dir: str = "",

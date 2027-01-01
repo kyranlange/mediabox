@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,46 @@ from lib import provision as provision_lib
 
 class TestProvisionHelpers(unittest.TestCase):
     """Tests for shared post-launch provisioning and guidance helpers."""
+
+    def test_docker_service_cmd_returns_bool_status(self) -> None:
+        with mock.patch(
+            "lib.provision.docker_quiet",
+            return_value=subprocess.CompletedProcess(["docker"], 0, stdout="", stderr=""),
+        ):
+            self.assertIs(provision_lib.docker_service_cmd("restart", "homepage"), True)
+
+        with (
+            mock.patch(
+                "lib.provision.docker_quiet",
+                return_value=subprocess.CompletedProcess(["docker"], 1, stdout="", stderr=""),
+            ),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertIs(provision_lib.docker_service_cmd("restart", "homepage"), False)
+
+    def test_sync_homepage_configs_returns_bool_status(self) -> None:
+        with mock.patch(
+            "lib.provision.homepage_lib.sync_homepage_file",
+            return_value="unchanged",
+        ):
+            self.assertIs(
+                provision_lib.sync_homepage_configs("192.0.2.10", "mediabox", 1000, 1000),
+                True,
+            )
+
+        for exc in (PermissionError("denied"), OSError("io"), RuntimeError("merge")):
+            with (
+                self.subTest(exc=type(exc).__name__),
+                mock.patch(
+                    "lib.provision.homepage_lib.sync_homepage_file",
+                    side_effect=exc,
+                ),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                self.assertIs(
+                    provision_lib.sync_homepage_configs("192.0.2.10", "mediabox", 1000, 1000),
+                    False,
+                )
 
     def test_discover_and_sync_api_keys_updates_configs_without_leaking_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

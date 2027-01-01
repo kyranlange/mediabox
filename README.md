@@ -105,7 +105,7 @@ Once setup completes, `mediabox.py` starts the stack. See [architecture.md](arch
 | `./mediabox.sh` | Interactive first-time setup or non-destructive upgrade | Yes (on upgrade) |
 | `./mediabox.sh --doctor` | Read-only audit of secret modes, mount writability, Gluetun health + forwarded port, WUD overlay safety, disk space, and stale legacy items | No |
 | `./mediabox.sh --sync-homepage` | 3-way merge `prep/*.yaml` into `homepage/` and restart only `homepage` | No |
-| `./mediabox.sh --discover-keys` | Backfill blank `homepage/.env`, Kometa, and Recyclarr keys from running services (recreating `homepage` only if `homepage/.env` changed) | No |
+| `./mediabox.sh --discover-keys` | Backfill blank `homepage/.env`, Kometa, and Recyclarr keys from running services (excluding Immich), mint/rotate blank Speedtest tokens, recreate `homepage` if `homepage/.env` changed, and restart `kometa` if Kometa tokens changed | No |
 | `./mediabox.sh --import-immich [PATH]` | Import an existing photo folder into Immich via ephemeral `immich-cli` | No |
 
 ## Day One Setup
@@ -121,7 +121,7 @@ Keep all dashboards on a trusted LAN unless proxied via [Tailscale](#remote-acce
 
 ### Homepage
 
-`mediabox.py` creates `homepage/.env` (`chmod 600`) and auto-fills API keys for Radarr, Sonarr, Lidarr, Bazarr, Prowlarr, Seerr, SABnzbd, Tautulli, Plex, Syncthing, Immich, and both Speedtest Trackers without overwriting existing values. Run `./mediabox.sh --discover-keys` anytime to backfill blanks without restarting the stack.
+`mediabox.py` creates `homepage/.env` (`chmod 600`) and auto-fills API keys for Radarr, Sonarr, Lidarr, Bazarr, Prowlarr, Seerr, SABnzbd, Tautulli, Plex, Syncthing, Immich, and both Speedtest Trackers without overwriting existing values. Run `./mediabox.sh --discover-keys` anytime to backfill blanks for those services except Immich without stopping the rest of the stack (it mints/rotates blank Speedtest tokens, recreates `homepage` if `homepage/.env` changes, and restarts `kometa` if Kometa tokens change).
 
 Optional manual keys in `homepage/.env` (apply with `docker compose up -d --force-recreate homepage`):
 
@@ -315,7 +315,7 @@ Install [Tailscale](https://tailscale.com/download) natively on the Mediabox hos
 Condition-based upgrade notes:
 
 - **Homepage `.new` files**: `mediabox.py` 3-way merges `prep/*.yaml` into `homepage/*.yaml`. If it writes `homepage/<file>.new` (for customised files, conflicts, or a first upgrade without `homepage/.base/`), compare with `diff -u homepage/<file> homepage/<file>.new`, merge, and run `docker compose restart homepage`.
-- **Retired services, permissions & leftover files**: `./mediabox.sh` automatically stops and removes retired containers (`netdata`, `ombi`, legacy `delugevpn`/`sabnzbdvpn`). If `./mediabox.sh` or `./mediabox.sh --doctor` reports ownership issues (for example on `audiobookshelf/`), legacy `${DLDIR}/completed/` folders, or obsolete `.ovpn` files, follow the printed cleanup commands.
+- **Retired services, permissions & leftover files**: `./mediabox.sh` automatically stops and removes retired containers (`netdata`, `ombi`, legacy `delugevpn`/`sabnzbdvpn`). If `./mediabox.sh` or `./mediabox.sh --doctor` reports ownership issues (for example on `audiobookshelf/`), legacy `${DLDIR}/completed/` folders, or obsolete `.ovpn` files, follow the printed remediation guidance and cleanup commands.
 - **Git-tracked Kometa config**: If `git ls-files plex-meta-manager/config.yml` outputs a path, back up `plex-meta-manager/config.yml` before `git pull` and restore it as an untracked file afterwards.
 - **Manual `docker compose` upgrades**: Outside `./mediabox.sh`, always recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together, and pull WUD-excluded services (`backrest`, `immich-server` + `immich-machine-learning`, `syncthing`) explicitly.
 
