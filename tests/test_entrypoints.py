@@ -14,6 +14,8 @@ from unittest import mock
 
 import change_vpn
 import mediabox
+from lib import discovery
+from lib import notify as notify_lib
 
 
 class TestMediaboxHelpers(unittest.TestCase):
@@ -385,7 +387,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                     ),
                     mock.patch("mediabox.subprocess.run", side_effect=fake_run),
                     mock.patch(
-                        "mediabox.speedtest_lib.create_read_results_token",
+                        "lib.speedtest.create_read_results_token",
                         side_effect=[
                             "speedtest_direct_secret",
                             "speedtest_vpn_secret",
@@ -864,7 +866,7 @@ class TestMediaboxHelpers(unittest.TestCase):
                     mock.patch("mediabox._docker_service_cmd"),
                     mock.patch("mediabox.subprocess.run", side_effect=fake_run),
                     mock.patch(
-                        "mediabox.speedtest_lib.create_read_results_token",
+                        "lib.speedtest.create_read_results_token",
                         side_effect=["st_tok_1", "st_tok_2"],
                     ),
                     mock.patch(
@@ -3038,15 +3040,15 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("http://192.168.1.50:32400", False),
             ),
             mock.patch(
-                "mediabox.syncthing_lib.wait_for_gui_config",
+                "lib.syncthing.wait_for_gui_config",
                 return_value={"enabled": True, "user": "", "password": ""},
             ),
-            mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
-            mock.patch("mediabox.syncthing_lib.find_folder_by_path", return_value=None),
+            mock.patch("lib.syncthing.ensure_folder", return_value=False),
+            mock.patch("lib.syncthing.find_folder_by_path", return_value=None),
             mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
             mock.patch("builtins.input", return_value="kyran"),
             mock.patch("mediabox.getpass.getpass", side_effect=lambda _p="": next(passwords)),
-            mock.patch("mediabox.syncthing_lib.set_gui_credentials") as set_creds,
+            mock.patch("lib.syncthing.set_gui_credentials") as set_creds,
             mock.patch("sys.stdout", out),
             mock.patch("sys.stderr", err),
         ):
@@ -3082,16 +3084,16 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("http://192.168.1.50:32400", False),
             ),
             mock.patch(
-                "mediabox.syncthing_lib.wait_for_gui_config",
+                "lib.syncthing.wait_for_gui_config",
                 return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
             ),
-            mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
-            mock.patch("mediabox.syncthing_lib.find_folder_by_path", return_value=None),
+            mock.patch("lib.syncthing.ensure_folder", return_value=False),
+            mock.patch("lib.syncthing.find_folder_by_path", return_value=None),
             mock.patch(
                 "mediabox.sys_lib.prompt_yes_no",
                 side_effect=AssertionError("should not prompt when auth already set"),
             ),
-            mock.patch("mediabox.syncthing_lib.set_gui_credentials") as set_creds2,
+            mock.patch("lib.syncthing.set_gui_credentials") as set_creds2,
             mock.patch("sys.stdout", io.StringIO()),
             mock.patch("sys.stderr", io.StringIO()),
         ):
@@ -3152,11 +3154,11 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("http://192.168.1.50:32400", False),
             ),
             mock.patch(
-                "mediabox.syncthing_lib.wait_for_gui_config",
+                "lib.syncthing.wait_for_gui_config",
                 return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
             ) as wait_gui,
-            mock.patch("mediabox.syncthing_lib.ensure_folder", return_value=False),
-            mock.patch("mediabox.syncthing_lib.find_folder_by_path", return_value=None),
+            mock.patch("lib.syncthing.ensure_folder", return_value=False),
+            mock.patch("lib.syncthing.find_folder_by_path", return_value=None),
             mock.patch("sys.stdout", io.StringIO()),
             mock.patch("sys.stderr", io.StringIO()),
         ):
@@ -3185,8 +3187,8 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("http://192.168.1.50:32400", False),
             ),
             mock.patch(
-                "mediabox.discovery.discover_service_api_keys",
-                return_value=mediabox.discovery.DiscoveryResult(keys={}, warnings=[]),
+                "lib.discovery.discover_service_api_keys",
+                return_value=discovery.DiscoveryResult(keys={}, warnings=[]),
             ),
             mock.patch("sys.stdout", io.StringIO()),
             mock.patch("sys.stderr", err_missing),
@@ -3328,15 +3330,15 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
                 return_value=("http://192.168.1.50:32400", False),
             ),
             mock.patch(
-                "mediabox.syncthing_lib.wait_for_gui_config",
+                "lib.syncthing.wait_for_gui_config",
                 return_value={"enabled": True, "user": "", "password": ""},
             ),
             mock.patch(
-                "mediabox.syncthing_lib.ensure_folder",
+                "lib.syncthing.ensure_folder",
                 side_effect=fake_ensure_folder,
             ),
             mock.patch(
-                "mediabox.syncthing_lib.get_system_status",
+                "lib.syncthing.get_system_status",
                 return_value={
                     "myID": "CS7GN2D-AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG"
                 },
@@ -3344,7 +3346,7 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
             mock.patch("builtins.input", return_value="kyran"),
             mock.patch("mediabox.getpass.getpass", side_effect=lambda _p="": next(passwords)),
-            mock.patch("mediabox.syncthing_lib.set_gui_credentials", side_effect=fake_set_creds),
+            mock.patch("lib.syncthing.set_gui_credentials", side_effect=fake_set_creds),
             mock.patch("sys.stdout", out),
             mock.patch("sys.stderr", io.StringIO()),
         ):
@@ -3428,16 +3430,16 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             mock.patch("mediabox.immich_lib.wait_for_immich_ready", side_effect=fake_immich_ready),
             mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=False),
             mock.patch(
-                "mediabox.syncthing_lib.wait_for_gui_config",
+                "lib.syncthing.wait_for_gui_config",
                 return_value={"enabled": True, "user": "kyran", "password": "$2a$10$hash"},
             ),
             mock.patch(
-                "mediabox.syncthing_lib.ensure_stignore",
+                "lib.syncthing.ensure_stignore",
                 side_effect=RuntimeError("Refusing symlink .stignore"),
             ),
-            mock.patch("mediabox.syncthing_lib.ensure_folder", side_effect=fake_ensure_folder),
+            mock.patch("lib.syncthing.ensure_folder", side_effect=fake_ensure_folder),
             mock.patch(
-                "mediabox.syncthing_lib.find_folder_by_path",
+                "lib.syncthing.find_folder_by_path",
                 return_value={"id": "rand1-23456", "path": "/data/immich-library"},
             ),
             mock.patch("sys.stdout", out),
@@ -4797,11 +4799,9 @@ class TestPhase3AlertingAndUptime(unittest.TestCase):
                     mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch.object(notify_lib, "wait_for_ntfy_ready", return_value=True),
                     mock.patch.object(
-                        mediabox.notify_lib, "wait_for_ntfy_ready", return_value=True
-                    ),
-                    mock.patch.object(
-                        mediabox.notify_lib,
+                        notify_lib,
                         "provision_ntfy_auth",
                         return_value=("mediabox", "tk_provisioned999"),
                     ) as provision,
@@ -5236,9 +5236,7 @@ class TestPhase3ReviewFixes(unittest.TestCase):
                     mock.patch.object(mediabox, "BESZEL_KEY_WAIT_TIMEOUT", 1.0),
                     mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 1.0),
                     mock.patch.object(mediabox.vpn_lib, "wait_for_file", side_effect=fake_wait),
-                    mock.patch.object(
-                        mediabox.notify_lib, "wait_for_ntfy_ready", return_value=False
-                    ),
+                    mock.patch.object(notify_lib, "wait_for_ntfy_ready", return_value=False),
                     mock.patch.object(
                         mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]
                     ),
@@ -5335,20 +5333,20 @@ class TestPhase3GuidedAlertingAndBackrest(unittest.TestCase):
                     mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 5.0),
                     mock.patch.object(
-                        mediabox.notify_lib, "wait_for_ntfy_ready", return_value=True
+                        notify_lib, "wait_for_ntfy_ready", return_value=True
                     ) as wait_ready,
                     mock.patch.object(
-                        mediabox.notify_lib,
+                        notify_lib,
                         "provision_ntfy_auth",
                         return_value=("mediabox", "tk_pub999"),
                     ),
                     mock.patch.object(
-                        mediabox.notify_lib,
+                        notify_lib,
                         "ensure_servarr_ntfy_notification",
                         return_value=True,
                     ) as wire_servarr,
                     mock.patch.object(
-                        mediabox.notify_lib, "send_ntfy_alert", return_value=True
+                        notify_lib, "send_ntfy_alert", return_value=True
                     ) as send_test,
                     mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=True),
                     mock.patch.object(
@@ -5477,16 +5475,14 @@ class TestPhase4ProwlarrSideBySide(unittest.TestCase):
                     mock.patch.object(mediabox, "IMMICH_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch.object(mediabox, "SYNCTHING_READY_WAIT_TIMEOUT", 0.0),
                     mock.patch.object(mediabox, "NTFY_READY_WAIT_TIMEOUT", 5.0),
+                    mock.patch.object(notify_lib, "wait_for_ntfy_ready", return_value=True),
                     mock.patch.object(
-                        mediabox.notify_lib, "wait_for_ntfy_ready", return_value=True
-                    ),
-                    mock.patch.object(
-                        mediabox.notify_lib,
+                        notify_lib,
                         "provision_ntfy_auth",
                         return_value=("mediabox", "tk_pub999"),
                     ),
                     mock.patch.object(
-                        mediabox.notify_lib,
+                        notify_lib,
                         "ensure_servarr_ntfy_notification",
                         return_value=True,
                     ) as wire_servarr,
@@ -6018,7 +6014,7 @@ class TestPhase5Subcommands(unittest.TestCase):
                         return_value=(os.getuid(), os.getgid()),
                     ),
                     mock.patch(
-                        "mediabox.speedtest_lib.create_read_results_token",
+                        "lib.speedtest.create_read_results_token",
                         side_effect=RuntimeError("skip"),
                     ),
                     mock.patch(
