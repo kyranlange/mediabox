@@ -5850,5 +5850,59 @@ class TestPhase4Recyclarr(unittest.TestCase):
             self.assertNotIn("sonarr-secret", stdout)
 
 
+class TestPhase5Doctor(unittest.TestCase):
+    def test_parse_args_accepts_doctor_and_main_runs_read_only_without_stopping_stack(self):
+        parsed = mediabox._parse_args(["--doctor"])
+        self.assertTrue(parsed.doctor)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            env_file = root / ".env"
+            env_file.write_text("IP_ADDRESS=192.168.1.50\n", encoding="utf-8")
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch("mediabox.subprocess.run") as run_mock,
+                    mock.patch.object(
+                        mediabox.doctor_lib,
+                        "run_doctor",
+                        return_value=[mediabox.doctor_lib.CheckResult("Secrets", "PASS", "ok")],
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc_ok = mediabox.main(["--doctor"])
+                self.assertEqual(rc_ok, 0)
+                run_mock.assert_not_called()
+                self.assertEqual(env_file.read_text(encoding="utf-8"), "IP_ADDRESS=192.168.1.50\n")
+
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch.object(
+                        mediabox.doctor_lib,
+                        "run_doctor",
+                        return_value=[
+                            mediabox.doctor_lib.CheckResult("Secrets", "FAIL", "mode 644", "chmod")
+                        ],
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc_fail = mediabox.main(["--doctor"])
+                self.assertEqual(rc_fail, 1)
+
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc_conflict = mediabox.main(["--doctor", "--import-immich", str(root)])
+                self.assertEqual(rc_conflict, 1)
+            finally:
+                os.chdir(orig)
+
+
 if __name__ == "__main__":
     unittest.main()

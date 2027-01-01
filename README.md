@@ -319,8 +319,9 @@ Install [Tailscale](https://tailscale.com/download) natively on the Mediabox hos
 ## Upgrading
 
 1.  Pull the latest repository changes with `git pull` (`mediabox.py` does not self-update Git).
-2.  Run `./mediabox.sh` (or `./mediabox.py`) as the same non-root user.
-3.  Confirm or update your existing media paths, PIA credentials, and VPN region when prompted. `mediabox.py` backs up `.env` to `historical/env_files/` (`chmod 600`), preserves `APP_KEY` and any extra `.env` keys (such as FlareSolverr's `LOG_LEVEL`), and keeps existing generated secrets intact.
+2.  Run `./mediabox.sh --doctor` anytime for a read-only audit of secret permissions, `mediabox` mount writability, Gluetun health and forwarded port, WUD overlay safety, disk space, and stale legacy files without stopping containers.
+3.  Run `./mediabox.sh` (or `./mediabox.py`) as the same non-root user.
+4.  Confirm or update your existing media paths, PIA credentials, and VPN region when prompted. `mediabox.py` backs up `.env` to `historical/env_files/` (`chmod 600`), preserves `APP_KEY` and any extra `.env` keys (such as FlareSolverr's `LOG_LEVEL`), and keeps existing generated secrets intact.
 
 Notes for upgrades:
 

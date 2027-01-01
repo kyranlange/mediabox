@@ -92,8 +92,8 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 
 - **Adversarial review:** Worth one (refactoring `mediabox.py` and adding new CLI flags).
 
-- [ ] **P5-1: Add `./mediabox.sh --doctor` (read-only health, security & permission audit)** (`mediabox.py`, `lib/`)
-  - Check `0600` permissions on `.env` and `*/.env`, `mediabox` write access on mounts, Gluetun tunnel health + forwarded port, WUD overlay safety, disk space, and stale legacy files without stopping containers.
+- [x] **P5-1: Add `./mediabox.sh --doctor` (read-only health, security & permission audit)** (`mediabox.py`, `lib/doctor.py`, `README.md`)
+  - Checks `0600`/`0640`/`2770` secret permissions and symlinks, `mediabox` mount writability (including nested `audiobookshelf/` files), Gluetun tunnel health + forwarded port, WUD exclusions and `COMPOSE_FILE` order, deduplicated disk space, and stale legacy items without stopping containers.
 - [ ] **P5-2: Modularise `mediabox.py` and add non-disruptive subcommands** (`mediabox.py`, `lib/`, `.dagger/modules/ci/src/ci/__init__.py`)
   - Split `mediabox.py` (2,272 lines) into focused `lib/` modules so the entrypoint is a thin orchestrator, extend CI coverage beyond `lib/` to include CLI entrypoints, and support targeted actions (`--sync-homepage`, `--discover-keys`) without stopping the entire stack.
 - [ ] **P5-3: Expand API key auto-discovery** (`lib/discovery.py`)

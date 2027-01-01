@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from lib import discovery, migrate
+from lib import doctor as doctor_lib
 from lib import env as env_lib
 from lib import homepage as homepage_lib
 from lib import immich as immich_lib
@@ -1556,6 +1557,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         description="Mediabox initial setup, upgrade runner, and Immich photo import helper."
     )
     parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help=(
+            "Run a read-only audit of secret permissions, mount writability, Gluetun "
+            "health, WUD overlay safety, disk space, and stale legacy items without "
+            "stopping containers."
+        ),
+    )
+    parser.add_argument(
         "--import-immich",
         nargs="?",
         const="",
@@ -1619,6 +1629,17 @@ def _run_standalone_immich_import(source_arg: str, *, caller_cwd: Path) -> int:
         source_path=source_arg,
         caller_cwd=caller_cwd,
     )
+
+
+def _run_doctor() -> int:
+    """Run read-only health, security, and permission checks without altering state."""
+    try:
+        puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
+    except KeyError:
+        puid, pgid = os.getuid(), os.getgid()
+    results = doctor_lib.run_doctor(REPO_ROOT, uid=puid, gid=pgid)
+    print(doctor_lib.format_doctor_report(results))
+    return 1 if doctor_lib.has_failures(results) else 0
 
 
 def _warn_container_permissions(
@@ -2494,6 +2515,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     args = _parse_args([] if argv is None else argv)
+    if args.doctor and args.import_immich is not None:
+        print("Cannot combine --doctor with --import-immich.", file=sys.stderr)
+        return 1
+    if args.doctor:
+        return _run_doctor()
     if args.import_immich is not None:
         return _run_standalone_immich_import(args.import_immich, caller_cwd=caller_cwd)
 
