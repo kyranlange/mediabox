@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import selectors
 import stat
@@ -28,7 +29,9 @@ _CONTAINER_CAT_SH = (
     'test -f "$1" && exec cat -- "$1"'
 )
 
-ConfigFormat = Literal["servarr_xml", "sabnzbd_ini", "tautulli_ini", "plex_xml", "syncthing_xml"]
+ConfigFormat = Literal[
+    "servarr_xml", "sabnzbd_ini", "tautulli_ini", "plex_xml", "syncthing_xml", "seerr_json"
+]
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[bytes]]
 
 
@@ -85,6 +88,15 @@ SERVICE_KEY_SOURCES: tuple[ServiceKeySource, ...] = (
         container_path="/config/config.xml",
         format="servarr_xml",
         homepage_var="HOMEPAGE_VAR_PROWLARR_API_KEY",
+        kometa_section=None,
+    ),
+    ServiceKeySource(
+        service="seerr",
+        host_relpath=Path("seerr/config/settings.json"),
+        container="seerr",
+        container_path="/app/config/settings.json",
+        format="seerr_json",
+        homepage_var="HOMEPAGE_VAR_SEERR_API_KEY",
         kometa_section=None,
     ),
     ServiceKeySource(
@@ -201,6 +213,24 @@ def parse_syncthing_api_key(text: str) -> str | None:
     return value if _is_valid_api_key(value) else None
 
 
+def parse_seerr_api_key(text: str) -> str | None:
+    """Extract main.apiKey from Seerr settings.json."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    main = data.get("main")
+    if not isinstance(main, dict):
+        return None
+    raw = main.get("apiKey")
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    return value if _is_valid_api_key(value) else None
+
+
 def _parse_service_config(source: ServiceKeySource, text: str) -> str | None:
     if source.format == "servarr_xml":
         return parse_servarr_api_key(text)
@@ -210,6 +240,8 @@ def _parse_service_config(source: ServiceKeySource, text: str) -> str | None:
         return parse_ini_section_value(text, "General", "api_key")
     if source.format == "syncthing_xml":
         return parse_syncthing_api_key(text)
+    if source.format == "seerr_json":
+        return parse_seerr_api_key(text)
     return parse_plex_token(text)
 
 

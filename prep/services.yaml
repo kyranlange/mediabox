@@ -86,17 +86,6 @@
             type: lidarr
             url: http://locip:8686
             key: "{{HOMEPAGE_VAR_LIDARR_API_KEY}}"
-    - Ombi:
-        icon: "ombi.png"
-        href: "http://locip:3579"
-        ping: "http://locip:3579"
-        description: Media Requests
-        server: my-docker
-        container: ombi
-        widget:
-            type: ombi
-            url: http://locip:3579
-            key: "{{HOMEPAGE_VAR_OMBI_API_KEY}}"
     - Radarr:
         icon: "radarr.png"
         href: "http://locip:7878"
@@ -108,6 +97,17 @@
             type: radarr
             url: http://locip:7878
             key: "{{HOMEPAGE_VAR_RADARR_API_KEY}}"
+    - Seerr:
+        icon: "seerr.png"
+        href: "http://locip:5055"
+        ping: "http://locip:5055"
+        description: Media Requests
+        server: my-docker
+        container: seerr
+        widget:
+            type: seerr
+            url: http://locip:5055
+            key: "{{HOMEPAGE_VAR_SEERR_API_KEY}}"
     - Sonarr:
         icon: "sonarr.png"
         href: "http://locip:8989"

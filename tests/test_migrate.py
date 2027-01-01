@@ -63,6 +63,9 @@ class TestRetireLegacyContainers(unittest.TestCase):
         self.assertIn("delugevpn", errors[0])
         self.assertNotIn(["docker", "rm", "delugevpn"], calls)
 
+    def test_legacy_containers_includes_ombi(self):
+        self.assertIn("ombi", migrate.LEGACY_CONTAINERS)
+
 
 class TestArchiveLegacyDir(unittest.TestCase):
     def test_moves_directory_and_avoids_nesting_when_dest_exists(self):

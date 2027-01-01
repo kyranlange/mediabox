@@ -101,6 +101,21 @@ class TestKeyParsers(unittest.TestCase):
         )
         self.assertIsNone(discovery.parse_syncthing_api_key("<broken"))
 
+    def test_parse_seerr_api_key(self):
+        valid = '{"clientId":"abc","main":{"apiKey":"seerr_key_123","locale":"en"}}'
+        self.assertEqual(discovery.parse_seerr_api_key(valid), "seerr_key_123")
+        for invalid in (
+            '{"main":{}}',
+            '{"main":{"apiKey":""}}',
+            '{"main":{"apiKey":"bad space"}}',
+            '{"main":{"apiKey":123}}',
+            '{"main":"not-dict"}',
+            "[]",
+            "{broken",
+        ):
+            with self.subTest(payload=invalid):
+                self.assertIsNone(discovery.parse_seerr_api_key(invalid))
+
 
 class TestDiscoverServiceApiKeys(unittest.TestCase):
     def setUp(self):
@@ -482,6 +497,24 @@ class TestDiscoverServiceApiKeys(unittest.TestCase):
             self.root, puid=112, pgid=113, needed_services={"prowlarr"}, wait_timeout=0.0
         )
         self.assertEqual(res.keys, {"prowlarr": "prowlarr_key_8"})
+        self.assertEqual(res.warnings, [])
+
+    def test_discovers_seerr_api_key_from_settings_json(self):
+        self._write_file("seerr/config/settings.json", '{"main": {"apiKey": "seerr_key_9"}}')
+
+        sources_by_name = {src.service: src for src in discovery.SERVICE_KEY_SOURCES}
+        self.assertIn("seerr", sources_by_name)
+        seerr_src = sources_by_name["seerr"]
+        self.assertEqual(seerr_src.homepage_var, "HOMEPAGE_VAR_SEERR_API_KEY")
+        self.assertEqual(seerr_src.host_relpath, Path("seerr/config/settings.json"))
+        self.assertEqual(seerr_src.container, "seerr")
+        self.assertEqual(seerr_src.container_path, "/app/config/settings.json")
+        self.assertEqual(seerr_src.format, "seerr_json")
+
+        res = discovery.discover_service_api_keys(
+            self.root, puid=112, pgid=113, needed_services={"seerr"}, wait_timeout=0.0
+        )
+        self.assertEqual(res.keys, {"seerr": "seerr_key_9"})
         self.assertEqual(res.warnings, [])
 
 

@@ -74,11 +74,11 @@ SERVICE_DIRS: tuple[str, ...] = (
     "ntfy/cache",
     "ntfy/data",
     "sabnzbdvpn/config",
-    "ombi",
     "plex/Library/Application Support/Plex Media Server/Logs",
     "portainer",
     "prowlarr",
     "radarr",
+    "seerr/config",
     "sonarr",
     "speedtest",
     "speedtest-vpn",
@@ -676,6 +676,7 @@ def _prepare_immich_permissions(
     backrest_data = Path("backrest/data")
     beszel_data = Path("beszel/data")
     ntfy_data = Path("ntfy/data")
+    seerr_config = Path("seerr/config")
     uptime_kuma_dir = Path("uptime-kuma")
     photo_backups = Path(photo_dir, "backups")
     with contextlib.suppress(OSError):
@@ -697,6 +698,7 @@ def _prepare_immich_permissions(
         Path("immich/model-cache"),
         Path("ntfy/cache"),
         ntfy_data,
+        seerr_config,
         Path("syncthing"),
         st_config,
         uptime_kuma_dir,
@@ -724,6 +726,7 @@ def _prepare_immich_permissions(
         Path("beszel/socket"),
         Path("ntfy/cache"),
         ntfy_data,
+        seerr_config,
         uptime_kuma_dir,
     ):
         with contextlib.suppress(OSError):
@@ -1635,6 +1638,7 @@ def _warn_container_permissions(
         (Path("ntfy/cache"), "ntfy", False, False),
         (Path("ntfy/data"), "ntfy", False, False),
         (Path("plex-meta-manager"), "kometa", False, False),
+        (Path("seerr/config"), "seerr", False, False),
         (Path(book_dir, "Audio Books"), "audiobookshelf", False, False),
         (Path(photo_dir), "immich-server", False, False),
         (Path(photo_dir, "backups"), "immich-server / backrest", False, False),

@@ -130,6 +130,25 @@ class TestEnsureHomepageEnv(unittest.TestCase):
         self.assertIn('key: "{{HOMEPAGE_VAR_PROWLARR_API_KEY}}"', prowlarr_block)
         self.assertIn("HOMEPAGE_VAR_PROWLARR_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
 
+    def test_seerr_service_card_replaces_ombi_with_seerr_widget_and_api_key(self):
+        services_yaml = Path(__file__).resolve().parent.parent / "prep" / "services.yaml"
+        text = services_yaml.read_text(encoding="utf-8")
+        self.assertNotIn("    - Ombi:", text)
+        self.assertNotIn("HOMEPAGE_VAR_OMBI_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
+
+        match = re.search(r"(?ms)^    - Seerr:\n(.*?)(?=^    - |\Z)", text)
+        self.assertIsNotNone(match, "Seerr service card missing from prep/services.yaml")
+        assert match is not None
+        seerr_block = match.group(1)
+        self.assertIn('icon: "seerr.png"', seerr_block)
+        self.assertIn('href: "http://locip:5055"', seerr_block)
+        self.assertIn('ping: "http://locip:5055"', seerr_block)
+        self.assertIn("container: seerr", seerr_block)
+        self.assertIn("type: seerr", seerr_block)
+        self.assertIn("url: http://locip:5055", seerr_block)
+        self.assertIn('key: "{{HOMEPAGE_VAR_SEERR_API_KEY}}"', seerr_block)
+        self.assertIn("HOMEPAGE_VAR_SEERR_API_KEY", homepage.HOMEPAGE_VAR_KEYS)
+
     def test_prep_docker_yaml_uses_internal_dockerproxy_service_name(self):
         docker_yaml = Path(__file__).resolve().parent.parent / "prep" / "docker.yaml"
         text = docker_yaml.read_text(encoding="utf-8")

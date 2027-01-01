@@ -23,12 +23,12 @@ Components include:
 *   [Lidarr Music collection manager](https://lidarr.audio/)
 *   [MeTube Web GUI for youtube-dl](https://github.com/alexta69/metube)
 *   [ntfy push notifications](https://ntfy.sh/)
-*   [Ombi media assistant](http://www.ombi.io/)
 *   [Plex media server](https://www.plex.tv/)
 *   [Portainer Docker Container manager](https://portainer.io/)
 *   [Prowlarr indexer manager](https://prowlarr.com/)
 *   [Radarr movie library manager](https://radarr.video/)
 *   [SABnzbd Usenet download tool (routed via Gluetun VPN)](https://github.com/sabnzbd/sabnzbd)
+*   [Seerr media request manager](https://seerr.dev/)
 *   [Sonarr TV library manager](https://sonarr.tv/)
 *   [Speedtest Tracker](https://github.com/alexjustesen/speedtest-tracker) (direct and Gluetun VPN history)
 *   [Syncthing](https://syncthing.net/) (continuous file synchronization)
@@ -121,7 +121,7 @@ Once it is up and running, some configuration is required
 
 ### Homepage
 
-Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, Prowlarr, SABnzbd, Tautulli, Plex, and Syncthing without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
+Homepage keeps widget API keys and passwords in `homepage/.env`, a private file (`chmod 600`) that Git ignores. `mediabox.py` creates this file and automatically fills available keys for Radarr, Sonarr, Lidarr, Prowlarr, Seerr, SABnzbd, Tautulli, Plex, and Syncthing without replacing existing values. After starting the Speedtest Tracker containers, `mediabox.py` creates a separate **Read Results** API token for each tracker, saves both tokens in `homepage/.env`, and recreates Homepage. Existing tokens are preserved.
 
 If setup warns that it could not create a Speedtest token, create one with **Read Results** access at each tracker, then add it to `homepage/.env`:
 
@@ -319,6 +319,7 @@ Notes for upgrades:
   - `mediabox.py` now pre-creates `${DLDIR}/complete`, `${DLDIR}/complete/books`, and `${DLDIR}/incomplete` to match `docker-compose.yml` (and warns if Docker previously created them as `root:root`). Any existing `${DLDIR}/completed` directory is left untouched; see [architecture.md](architecture.md#downloads--unified-media-layout-hardlinks) for optional unified `/data` hardlink setup (`MEDIAROOT`).
   - Bridge services (including `gluetun`) now share the dedicated `mediabox` Compose network; if applying `docker-compose.yml` manually instead of via `./mediabox.sh`, recreate `gluetun`, `deluge`, `sabnzbd`, and `speedtest-vpn` together (`docker compose up -d --force-recreate gluetun deluge sabnzbd speedtest-vpn`).
   - `netdata` has been replaced by **Beszel** (`:8091`) and **Dozzle** (`:8888`); `mediabox.py` automatically stops and removes the retired `netdata` container on upgrade.
+  - `ombi` has been replaced by **Seerr** (`:5055`); `mediabox.py` automatically stops and removes the retired `ombi` container on upgrade (leaving `./ombi` untouched on disk).
   - `audiobookshelf` now runs as the non-root `mediabox` user (`PUID:PGID`); if upgrading from an older checkout where `audiobookshelf` ran as `root`, fix ownership on `audiobookshelf/` (`sudo chown -R <PUID>:<PGID> audiobookshelf`, reported automatically by `mediabox.py`) as well as any legacy root-owned subfolders AudioBookShelf created under `${PODCASTDIR}` (and `${BOOKDIR}/Audio Books` if it writes metadata/covers there).
   - `dockerproxy` is now isolated on an internal Docker network (no LAN port `2375`); `mediabox.py` merges `host: dockerproxy` into `homepage/docker.yaml` automatically, or writes `homepage/docker.yaml.new` if `homepage/docker.yaml` was customised or lacks a `homepage/.base/docker.yaml` baseline (Homepage Docker widgets stay disconnected until `.new` is applied and `homepage` is restarted).
   - If `plex-meta-manager/config.yml` was tracked in Git on your checkout, back it up before `git pull` and restore it as an untracked file afterwards.

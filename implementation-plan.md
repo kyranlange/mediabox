@@ -79,8 +79,8 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 
 - [x] **P4-1: Replace Jackett with Prowlarr** (`docker-compose.yml`, `mediabox.py`, `lib/discovery.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
   - Added **Prowlarr** (`lscr.io/linuxserver/prowlarr:latest`, **GPL-3.0**) side-by-side alongside `jackett` (`:9696` vs `:9117`) with `config.xml` `<ApiKey>` auto-discovery, Homepage widget (`prep/icons/prowlarr.png` bundled), `/api/v1/notification` `ntfy` wiring, FlareSolverr proxy docs, and secret-free Jackett indexer checklist; retire `jackett` via `LEGACY_CONTAINERS` in a follow-up commit once indexers are migrated.
-- [ ] **P4-2: Replace Ombi with Seerr** (`docker-compose.yml`, `mediabox.py`, `lib/migrate.py`, `prep/services.yaml`, `README.md`)
-  - Add **Seerr** (`seerr-team/seerr`, **MIT**) supporting Plex, Jellyfin, and Emby with Homepage widget; provide safe migration path before retiring `ombi`.
+- [x] **P4-2: Replace Ombi with Seerr** (`docker-compose.yml`, `mediabox.py`, `lib/migrate.py`, `lib/discovery.py`, `prep/services.yaml`, `README.md`)
+  - Retired `ombi` via `LEGACY_CONTAINERS` and added **Seerr** (`ghcr.io/seerr-team/seerr:latest`, **MIT**, `:5055`, non-root `init: true`, `seerr/config` tightened to `2770`) with `settings.json` API key auto-discovery and Homepage widget (`HOMEPAGE_VAR_SEERR_API_KEY`).
 - [ ] **P4-3: Add Bazarr (subtitles)** (`docker-compose.yml`, `mediabox.py`, `lib/discovery.py`, `prep/services.yaml`, `README.md`)
   - Add **Bazarr** (`lscr.io/linuxserver/bazarr:latest`, **GPL-3.0**) mounted to `${MOVIEDIR}` and `${TVDIR}` with Homepage widget and API key auto-discovery.
 - [ ] **P4-4: Add Cleanuparr (queue hygiene)** (`docker-compose.yml`, `mediabox.py`, `prep/services.yaml`, `README.md`)

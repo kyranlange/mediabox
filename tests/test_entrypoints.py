@@ -4419,7 +4419,6 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
             "jackett",
             "lazylibrarian",
             "lidarr",
-            "ombi",
             "radarr",
             "sonarr",
             "speedtest",
@@ -4446,6 +4445,7 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
             "minio.png",
             "nzbget.png",
             "nzbhydra.png",
+            "ombi.png",
             "overseerr.png",
             "requestrr.png",
             "sickchill.png",
@@ -4464,7 +4464,6 @@ class TestPhase2ComposeHygiene(unittest.TestCase):
             "jackett.png",
             "jellyfin.png",
             "lidarr.png",
-            "ombi.png",
             "plex.png",
             "portainer.png",
             "prowlarr.png",
@@ -5576,6 +5575,59 @@ class TestPhase4ProwlarrSideBySide(unittest.TestCase):
 
             self.assertEqual(rc2, 0)
             self.assertNotIn("Jackett -> Prowlarr", out_no_idx.getvalue())
+
+
+class TestPhase4SeerrReplacesOmbi(unittest.TestCase):
+    def test_compose_gitignore_and_service_dirs_replace_ombi_with_seerr(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertNotIn("\n    ombi:\n", compose_text)
+        self.assertIn("\n    seerr:\n", compose_text)
+
+        sabnzbd_idx = compose_text.index("\n    sabnzbd:\n")
+        seerr_idx = compose_text.index("\n    seerr:\n")
+        sonarr_idx = compose_text.index("\n    sonarr:\n")
+        self.assertLess(sabnzbd_idx, seerr_idx)
+        self.assertLess(seerr_idx, sonarr_idx)
+
+        block = compose_text[seerr_idx:sonarr_idx]
+        for expected in (
+            "image: ghcr.io/seerr-team/seerr:latest",
+            "container_name: seerr",
+            "init: true",
+            "logging: *default-logging",
+            "- mediabox",
+            'user: "${PUID}:${PGID}"',
+            "no-new-privileges:true",
+            "'${IP_ADDRESS}:5055:5055'",
+            "TZ=${TZ}",
+            "'./seerr/config:/app/config'",
+            "'/etc/localtime:/etc/localtime:ro'",
+            "http://127.0.0.1:5055/api/v1/settings/public",
+        ):
+            self.assertIn(expected, block)
+
+        self.assertIn("seerr/config", mediabox.SERVICE_DIRS)
+        self.assertNotIn("ombi", mediabox.SERVICE_DIRS)
+        gitignore_lines = (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("ombi", gitignore_lines)
+        self.assertIn("seerr", gitignore_lines)
+
+    def test_prepare_permissions_tightens_seerr_config_to_2770(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            seerr_cfg = root / "seerr" / "config"
+            seerr_cfg.mkdir(parents=True)
+            os.chmod(seerr_cfg, 0o755)
+            photo_dir = root / "photos"
+            photo_dir.mkdir()
+            os.chdir(root)
+            try:
+                mediabox._prepare_immich_permissions(os.getuid(), os.getgid(), str(photo_dir))
+                self.assertEqual(stat.S_IMODE(seerr_cfg.stat().st_mode) & 0o007, 0)
+            finally:
+                os.chdir(orig)
 
 
 if __name__ == "__main__":

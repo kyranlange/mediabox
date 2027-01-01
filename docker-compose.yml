@@ -700,26 +700,6 @@ services:
             start_period: 15s
 
     # ----------------------------------------
-    # OMBI
-    # ----------------------------------------
-    ombi:
-        image: lscr.io/linuxserver/ombi:latest
-        container_name: ombi
-        restart: unless-stopped
-        logging: *default-logging
-        networks:
-            - mediabox
-        ports:
-            - '${IP_ADDRESS}:3579:3579'
-        environment:
-            - PUID=${PUID}
-            - PGID=${PGID}
-            - TZ=${TZ}
-        volumes:
-            - './ombi:/config'
-            - '/etc/localtime:/etc/localtime:ro'
-
-    # ----------------------------------------
     # PLEX
     # ----------------------------------------
     plex:
@@ -834,6 +814,36 @@ services:
             # Reuses the existing sabnzbdvpn host directory for zero-migration upgrades.
             - './sabnzbdvpn/config:/config'
             - '/etc/localtime:/etc/localtime:ro'
+
+    # ----------------------------------------
+    # SEERR
+    # ----------------------------------------
+    seerr:
+        image: ghcr.io/seerr-team/seerr:latest
+        container_name: seerr
+        init: true
+        restart: unless-stopped
+        logging: *default-logging
+        networks:
+            - mediabox
+        user: "${PUID}:${PGID}"
+        security_opt:
+            - no-new-privileges:true
+        ports:
+            - '${IP_ADDRESS}:5055:5055'
+        environment:
+            - LOG_LEVEL=info
+            - PORT=5055
+            - TZ=${TZ}
+        volumes:
+            - './seerr/config:/app/config'
+            - '/etc/localtime:/etc/localtime:ro'
+        healthcheck:
+            test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:5055/api/v1/settings/public || exit 1"]
+            interval: 15s
+            timeout: 3s
+            retries: 3
+            start_period: 20s
 
     # ----------------------------------------
     # SONARR
