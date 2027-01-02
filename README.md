@@ -180,11 +180,26 @@ See [architecture.md](architecture.md#docker-socket-proxy--non-root-hardening) f
 
 See [architecture.md](architecture.md#docker-socket-proxy--non-root-hardening) for mount and permission details.
 
+### Bazarr (English Subtitles)
+
+`mediabox.py` auto-configures Bazarr (`http://<IP_ADDRESS>:6767`) post-launch when its API key is discovered:
+
+- **Connections & initial sync**: links `sonarr:8989` and `radarr:7878` (preserving existing or user-disabled connections) and triggers `update_series`/`update_movies` for newly wired apps.
+- **Default English profile**: creates an `English` profile (if none exist) accepting standard English (HI allowed) plus forced English for foreign-dialogue scenes in English-audio media, assigned as the default for new Series and Movies.
+- **Providers**: enables no-account defaults (`embeddedsubtitles`, `podnapisi`, `yifysubtitles`, `tvsubtitles`) when `enabled_providers` is empty. Account-based providers (for example **OpenSubtitles.com** or **Subdl**) can be added anytime under **Settings → Providers**.
+
 ### Prowlarr (Migrating from Jackett)
 
-- **Side-by-side operation**: Prowlarr (`http://<IP_ADDRESS>:9696`) runs alongside Jackett (`http://<IP_ADDRESS>:9117`). Jackett credentials cannot be auto-imported; use the indexer list printed by `./mediabox.sh` to add indexers natively in Prowlarr.
-- **FlareSolverr proxy**: Under **Settings → Indexers → Indexer Proxies**, add `http://flaresolverr:8191` with tag `flaresolverr`, then tag Cloudflare-protected indexers.
-- **Sync `*arr` apps**: Under **Settings → Apps**, add `http://sonarr:8989`, `http://radarr:7878`, and `http://lidarr:8686`. Remove the old Jackett Torznab feeds in `*arr` once verified.
+- **Auto-wired proxies & `*arr` apps**: `mediabox.py` idempotently registers FlareSolverr (`http://flaresolverr:8191/`, tag `flaresolverr`), Gluetun's authenticated VPN HTTP proxy (`gluetun:8118`, tag `vpn`, credentials from `gluetun/.env`), and `Sonarr`/`Radarr`/`Lidarr` under **Settings → Apps** (`fullSync`, pushing added indexers directly into each `*arr` app). Tag Cloudflare-protected indexers `flaresolverr` and public/ISP-blocked indexers `vpn` (keep VPN-sensitive private trackers untagged; Prowlarr applies one indexer proxy per indexer, and FlareSolverr fetches pages from its own container).
+- **Optional `.env` indexer list**: add comma-separated Prowlarr `definitionName` slugs (lowercase letters, digits, `.`, `_`, or `-`; spaces around commas are ignored) to your gitignored `.env` (preserved across upgrades) to seed missing no-auth indexers idempotently on `./mediabox.sh`, plus an optional `PROWLARR_INDEXER_TAG` (`vpn` or `flaresolverr`) applied to newly added entries:
+
+  ```env
+  PROWLARR_INDEXERS=indexerone,indexertwo,indexerthree
+  PROWLARR_INDEXER_TAG=vpn
+  ```
+
+  Find a definition's exact `definitionName` slug in Prowlarr's `/api/v1/indexer/schema` (or match its name in **Indexers → Add Indexer**). Indexers that require accounts, cookies, or custom settings should still be added in Prowlarr's Web UI.
+- **Side-by-side operation**: Prowlarr (`http://<IP_ADDRESS>:9696`) runs alongside Jackett (`http://<IP_ADDRESS>:9117`). Jackett credentials cannot be auto-imported; use the indexer list printed by `./mediabox.sh` to add indexers natively in Prowlarr, then remove legacy Jackett Torznab feeds in `*arr` once verified.
 
 ### Recyclarr (Space-Efficient Quality Profiles)
 

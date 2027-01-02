@@ -5526,6 +5526,8 @@ class TestPhase4ProwlarrSideBySide(unittest.TestCase):
                         "ensure_servarr_ntfy_notification",
                         return_value=True,
                     ) as wire_servarr,
+                    mock.patch("lib.provision.provision_bazarr_defaults"),
+                    mock.patch("lib.provision.provision_prowlarr_integrations"),
                     mock.patch("mediabox.sys_lib.prompt_yes_no", return_value=False),
                     mock.patch.object(
                         mediabox.homepage_lib, "find_empty_homepage_vars", return_value=[]

@@ -60,20 +60,16 @@ Running project backlog, decisions, and phased implementation roadmap for Mediab
 - **Goal:** Automate Bazarr English subtitles and Prowlarr's FlareSolverr + Gluetun VPN indexer proxies using already-discovered API keys.
 - **Adversarial review:** Always required (Prowlarr VPN proxy reads `HTTPPROXY_PASSWORD` from `gluetun/.env`, plus new API provisioning modules touching `lib/provision.py` and `*arr`/Prowlarr keys).
 
-- [ ] **P4-1: Idempotently provision Bazarr Sonarr/Radarr links and English language profile** (`lib/bazarr.py`, `lib/provision.py`, `mediabox.py`, `README.md`, `architecture.md`, `tests/`)
-  - Reuse API keys already discovered by `lib/discovery.py` (`bazarr`, `sonarr`, `radarr`).
-  - Via Bazarr's REST API (`X-API-KEY`, `/api/system/settings`), idempotently enable Sonarr (`sonarr:8989`) and Radarr (`radarr:7878`) connections (skipping if already configured), enable English (`en`), create an `English` language profile if none exist, and assign it as the default for new Series and Movies.
-  - Document recommended subtitle providers (OpenSubtitles.com, Subdl, plus free/no-account options like Gestdown/Podnapisi) and sensible score/embedded-track settings in `README.md`.
-  - *Open choice to confirm:* Standard English only vs. including Hearing-Impaired (HI) / Forced English subtitle rules in the default profile.
-- [ ] **P4-2: Idempotently register FlareSolverr indexer proxy in Prowlarr** (`lib/prowlarr.py` or `lib/notify.py`, `lib/provision.py`, `mediabox.py`, `README.md`, `tests/`)
-  - Reuse Prowlarr's auto-discovered API key (`prowlarr/config.xml`).
-  - Via Prowlarr's v1 API, idempotently ensure tag `flaresolverr` exists (`/api/v1/tag`), fetch `/api/v1/indexerproxy/schema`, and register `FlareSolverr` pointing at `http://flaresolverr:8191` (skipping if any `FlareSolverr` indexer proxy already exists).
-  - Update `README.md` to note that the FlareSolverr proxy is pre-wired and operators only need to apply the `flaresolverr` tag to Cloudflare-protected indexers.
-- [ ] **P4-3: Idempotently register Gluetun VPN HTTP proxy in Prowlarr** (`lib/prowlarr.py`, `lib/provision.py`, `mediabox.py`, `README.md`, `tests/`)
-  - Read `HTTPPROXY_USER` and `HTTPPROXY_PASSWORD` from `gluetun/.env` (never logging or echoing credentials) and reuse Prowlarr's auto-discovered API key.
-  - Via Prowlarr's v1 API (`/api/v1/tag` + `/api/v1/indexerproxy/schema` + `/api/v1/indexerproxy`), idempotently ensure tag `vpn` exists and register an `Http` indexer proxy pointing at `gluetun:8118` (skipping if an `Http` proxy targeting `gluetun:8118` already exists).
-  - Document applying the `vpn` tag to public/ISP-blocked indexers (and keeping VPN-sensitive private trackers untagged), plus the single-proxy caveat when combining with FlareSolverr.
-  - *Open choice to confirm:* Tag-scoped `Http` indexer proxy (`vpn` tag, recommended so private trackers & local `*arr` sync stay direct) vs. Prowlarr global HTTP proxy setting.
+- [x] **P4-1: Idempotently provision Bazarr Sonarr/Radarr links and English language profile** (`lib/bazarr.py`, `lib/provision.py`, `README.md`, `architecture.md`, `tests/`)
+  - Reuses API keys discovered by `lib/discovery.py` (`bazarr`, `sonarr`, `radarr`, with `homepage/.env` fallback).
+  - Idempotently enables `sonarr:8989` and `radarr:7878` (skipping existing or user-disabled connections), enables English (`en`), creates an `English` profile accepting standard/HI English plus forced English for foreign-dialogue scenes when none exist, enables free no-account providers (`embeddedsubtitles`, `podnapisi`, `yifysubtitles`, `tvsubtitles`) when empty, and triggers `update_series`/`update_movies` for newly linked apps.
+- [x] **P4-2: Idempotently register FlareSolverr indexer proxy in Prowlarr** (`lib/prowlarr.py`, `lib/provision.py`, `README.md`, `architecture.md`, `tests/`)
+  - Ensures tag `flaresolverr` exists (`/api/v1/tag`) and registers `FlareSolverr` at `http://flaresolverr:8191/` via `/api/v1/indexerproxy` (skipping if any `FlareSolverr` proxy already exists).
+- [x] **P4-3: Idempotently register Gluetun VPN HTTP proxy in Prowlarr** (`lib/prowlarr.py`, `lib/provision.py`, `README.md`, `architecture.md`, `tests/`)
+  - Reads `HTTPPROXY_USER`/`HTTPPROXY_PASSWORD` from regular non-symlink `gluetun/.env` (redacted on errors), ensures tag `vpn`, and registers a tag-scoped `Http` proxy targeting `gluetun:8118` (skipping if already present).
+- [x] **P4-4: Wire `*arr` fullSync apps and opt-in `PROWLARR_INDEXERS` in Prowlarr** (`lib/prowlarr.py`, `lib/provision.py`, `README.md`, `architecture.md`, `tests/`)
+  - Idempotently connects `Sonarr`, `Radarr`, and `Lidarr` (`fullSync` via `/api/v1/applications`) so Prowlarr pushes indexers directly into `*arr`.
+  - Reads optional gitignored `PROWLARR_INDEXERS` (plus optional `PROWLARR_INDEXER_TAG`) from `.env` to seed user-selected definition names via `/api/v1/indexer/schema` without hardcoding specific sites in Git.
 
 ### Phase 5: Cleanuparr Queue & Download Hygiene Setup
 

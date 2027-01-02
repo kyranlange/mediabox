@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from lib import bazarr as bazarr_lib
 from lib import discovery, migrate
 from lib import env as env_lib
 from lib import homepage as homepage_lib
@@ -18,6 +19,7 @@ from lib import immich as immich_lib
 from lib import notify as notify_lib
 from lib import plex as plex_lib
 from lib import prompts as prompts_lib
+from lib import prowlarr as prowlarr_lib
 from lib import recyclarr as recyclarr_lib
 from lib import speedtest as speedtest_lib
 from lib import storage as storage_lib
@@ -914,6 +916,150 @@ def print_alerting_and_backrest_guidance(
             )
 
 
+def _resolve_service_api_key(
+    discovered_keys: dict[str, str], service: str, homepage_var: str
+) -> str:
+    """Return a service API key from discovery results or homepage/.env fallback."""
+    direct = discovered_keys.get(service, "").strip()
+    if direct:
+        return direct
+    hp_vals = [
+        val.strip()
+        for val in env_lib.read_env_values(Path("homepage/.env"), homepage_var)
+        if val.strip()
+    ]
+    return hp_vals[-1] if hp_vals else ""
+
+
+def provision_bazarr_defaults(locip: str, discovered_keys: dict[str, str]) -> list[str]:
+    """Idempotently configure Bazarr Sonarr/Radarr links, English profile, and defaults."""
+    bazarr_key = _resolve_service_api_key(
+        discovered_keys, "bazarr", "HOMEPAGE_VAR_BAZARR_API_KEY"
+    )
+    if not bazarr_key:
+        return []
+    sonarr_key = _resolve_service_api_key(
+        discovered_keys, "sonarr", "HOMEPAGE_VAR_SONARR_API_KEY"
+    )
+    radarr_key = _resolve_service_api_key(
+        discovered_keys, "radarr", "HOMEPAGE_VAR_RADARR_API_KEY"
+    )
+    try:
+        configured = bazarr_lib.ensure_bazarr_defaults(
+            f"http://{locip}:6767",
+            bazarr_key,
+            sonarr_api_key=sonarr_key,
+            radarr_api_key=radarr_key,
+        )
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"Warning: could not configure Bazarr defaults ({exc}).", file=sys.stderr)
+        return []
+    if configured:
+        print(f"Configured Bazarr defaults: {', '.join(configured)}.")
+    return configured
+
+
+def provision_prowlarr_integrations(
+    locip: str,
+    discovered_keys: dict[str, str],
+    *,
+    env_path: Path = Path(".env"),
+    gluetun_dir: Path = Path("gluetun"),
+) -> None:
+    """Idempotently configure Prowlarr proxies, *arr apps, and opt-in .env indexers."""
+    prowlarr_key = _resolve_service_api_key(
+        discovered_keys, "prowlarr", "HOMEPAGE_VAR_PROWLARR_API_KEY"
+    )
+    if not prowlarr_key:
+        return
+
+    base_url = f"http://{locip}:9696"
+    try:
+        if prowlarr_lib.ensure_prowlarr_flaresolverr_proxy(base_url, prowlarr_key):
+            print("Configured FlareSolverr indexer proxy in Prowlarr (tag: flaresolverr).")
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(
+            f"Warning: could not configure FlareSolverr proxy in Prowlarr ({exc}).",
+            file=sys.stderr,
+        )
+
+    try:
+        vpn_creds = prowlarr_lib.read_gluetun_http_proxy_credentials(gluetun_dir)
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"Warning: could not read Gluetun HTTP proxy credentials ({exc}).", file=sys.stderr)
+        vpn_creds = None
+    if vpn_creds is not None:
+        vpn_user, vpn_pass = vpn_creds
+        try:
+            if prowlarr_lib.ensure_prowlarr_vpn_http_proxy(
+                base_url,
+                prowlarr_key,
+                username=vpn_user,
+                password=vpn_pass,
+            ):
+                print("Configured Gluetun VPN HTTP proxy in Prowlarr (tag: vpn).")
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(
+                f"Warning: could not configure Gluetun VPN proxy in Prowlarr ({exc}).",
+                file=sys.stderr,
+            )
+
+    for service, impl, app_url, hp_var in (
+        ("sonarr", "Sonarr", "http://sonarr:8989", "HOMEPAGE_VAR_SONARR_API_KEY"),
+        ("radarr", "Radarr", "http://radarr:7878", "HOMEPAGE_VAR_RADARR_API_KEY"),
+        ("lidarr", "Lidarr", "http://lidarr:8686", "HOMEPAGE_VAR_LIDARR_API_KEY"),
+    ):
+        app_key = _resolve_service_api_key(discovered_keys, service, hp_var)
+        if not app_key:
+            continue
+        try:
+            if prowlarr_lib.ensure_prowlarr_application(
+                base_url,
+                prowlarr_key,
+                impl,
+                app_url=app_url,
+                app_api_key=app_key,
+            ):
+                print(f"Connected {impl} (fullSync) in Prowlarr.")
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(
+                f"Warning: could not connect {impl} in Prowlarr ({exc}).",
+                file=sys.stderr,
+            )
+
+    raw_indexers = env_lib.read_env_var(env_path, "PROWLARR_INDEXERS")
+    try:
+        indexer_defs = prowlarr_lib.parse_prowlarr_indexers_env(raw_indexers)
+    except ValueError as exc:
+        print(f"Warning: invalid PROWLARR_INDEXERS in {env_path} ({exc}).", file=sys.stderr)
+        return
+    if not indexer_defs:
+        return
+
+    tag_ids: tuple[int, ...] = ()
+    raw_tag = (env_lib.read_env_var(env_path, "PROWLARR_INDEXER_TAG") or "").strip()
+    if raw_tag:
+        try:
+            tag_ids = (prowlarr_lib.ensure_prowlarr_tag(base_url, prowlarr_key, raw_tag),)
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(
+                f"Warning: could not ensure Prowlarr indexer tag '{raw_tag}' ({exc}).",
+                file=sys.stderr,
+            )
+
+    try:
+        added, warnings = prowlarr_lib.ensure_prowlarr_indexers(
+            base_url, prowlarr_key, indexer_defs, tag_ids=tag_ids
+        )
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"Warning: could not seed Prowlarr indexers ({exc}).", file=sys.stderr)
+        return
+    if added:
+        print(f"Added Prowlarr indexers from PROWLARR_INDEXERS: {', '.join(added)}.")
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+
+
 def print_prowlarr_migration_guidance(locip: str, jackett_dir: Path) -> None:
     """Print a secret-free Jackett -> Prowlarr side-by-side migration checklist when needed."""
     indexers = migrate.find_jackett_indexers(jackett_dir)
@@ -1232,6 +1378,11 @@ def configure_post_launch(
     # Backfill blank *arr keys into recyclarr/config/secrets.yml and run an initial sync
     # when new secrets were written (Recyclarr never forces a library-wide re-search).
     sync_recyclarr_from_keys(discovered_keys, pgid=pgid, run_initial_sync=True)
+
+    # Idempotently configure Bazarr (Sonarr/Radarr links, English profile, free providers)
+    # and Prowlarr (FlareSolverr/VPN proxies, *arr fullSync apps, opt-in PROWLARR_INDEXERS).
+    provision_bazarr_defaults(locip, discovered_keys)
+    provision_prowlarr_integrations(locip, discovered_keys)
 
     # Run Syncthing folder provisioning after Immich readiness so fresh installs
     # have ${PHOTODIR}/library/.immich initialized before registering immich-library.

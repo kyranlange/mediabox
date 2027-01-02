@@ -248,6 +248,131 @@ class TestProvisionHelpers(unittest.TestCase):
         ):
             self.assertIn(expected, printed)
 
+    def test_provision_bazarr_defaults_uses_discovered_or_env_keys_and_warns_nonfatally(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_cwd = Path.cwd()
+            os.chdir(tmp)
+            try:
+                hp_dir = Path("homepage")
+                hp_dir.mkdir()
+                (hp_dir / ".env").write_text(
+                    "HOMEPAGE_VAR_SONARR_API_KEY=sn-env\nHOMEPAGE_VAR_RADARR_API_KEY=rd-env\n",
+                    encoding="utf-8",
+                )
+                out = io.StringIO()
+                err = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.bazarr_lib.ensure_bazarr_defaults",
+                        return_value=["Sonarr", "Radarr", "English subtitle profile"],
+                    ) as mock_ensure,
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", err),
+                ):
+                    provision_lib.provision_bazarr_defaults("192.0.2.10", {"bazarr": "bz-key"})
+                mock_ensure.assert_called_once_with(
+                    "http://192.0.2.10:6767",
+                    "bz-key",
+                    sonarr_api_key="sn-env",
+                    radarr_api_key="rd-env",
+                )
+                self.assertIn("Bazarr", out.getvalue())
+                self.assertEqual(err.getvalue(), "")
+
+                err_fail = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.bazarr_lib.ensure_bazarr_defaults",
+                        side_effect=RuntimeError("unreachable"),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err_fail),
+                ):
+                    provision_lib.provision_bazarr_defaults("192.0.2.10", {"bazarr": "bz-key"})
+                self.assertIn("Warning", err_fail.getvalue())
+            finally:
+                os.chdir(prev_cwd)
+
+    def test_provision_prowlarr_integrations_wires_proxies_apps_and_optin_indexers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_cwd = Path.cwd()
+            os.chdir(tmp)
+            try:
+                hp_dir = Path("homepage")
+                hp_dir.mkdir()
+                (hp_dir / ".env").write_text(
+                    "HOMEPAGE_VAR_PROWLARR_API_KEY=pr-env\n"
+                    "HOMEPAGE_VAR_RADARR_API_KEY=rd-env\n"
+                    "HOMEPAGE_VAR_LIDARR_API_KEY=ld-env\n",
+                    encoding="utf-8",
+                )
+                gluetun_dir = Path("gluetun")
+                gluetun_dir.mkdir()
+                (gluetun_dir / ".env").write_text(
+                    "HTTPPROXY_USER=mediabox\nHTTPPROXY_PASSWORD=top-secret-vpn-pw\n",
+                    encoding="utf-8",
+                )
+                os.chmod(gluetun_dir / ".env", 0o600)
+                env_path = Path(".env")
+                env_path.write_text(
+                    "PROWLARR_INDEXERS=sample_one, sample_two\nPROWLARR_INDEXER_TAG=vpn\n",
+                    encoding="utf-8",
+                )
+                out = io.StringIO()
+                err = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        return_value=True,
+                    ) as mock_fs,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_vpn_http_proxy",
+                        return_value=True,
+                    ) as mock_vpn,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_application",
+                        return_value=True,
+                    ) as mock_app,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_tag",
+                        return_value=5,
+                    ) as mock_tag,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers",
+                        return_value=(["sample_one"], ["sample_two not found"]),
+                    ) as mock_idx,
+                    mock.patch("sys.stdout", out),
+                    mock.patch("sys.stderr", err),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10",
+                        {"sonarr": "sn-direct"},
+                        env_path=env_path,
+                    )
+
+                mock_fs.assert_called_once_with("http://192.0.2.10:9696", "pr-env")
+                mock_vpn.assert_called_once_with(
+                    "http://192.0.2.10:9696",
+                    "pr-env",
+                    username="mediabox",
+                    password="top-secret-vpn-pw",  # gitleaks:allow
+                )
+                self.assertEqual(mock_app.call_count, 3)
+                mock_tag.assert_called_once_with("http://192.0.2.10:9696", "pr-env", "vpn")
+                mock_idx.assert_called_once_with(
+                    "http://192.0.2.10:9696",
+                    "pr-env",
+                    ("sample_one", "sample_two"),
+                    tag_ids=(5,),
+                )
+                combined = out.getvalue() + err.getvalue()
+                self.assertNotIn("top-secret-vpn-pw", combined)
+                self.assertIn("sample_two not found", err.getvalue())
+            finally:
+                os.chdir(prev_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()
