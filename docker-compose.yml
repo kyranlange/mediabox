@@ -668,6 +668,7 @@ services:
         environment:
             - PUID=${PUID}
             - PGID=${PGID}
+            - UMASK=002
             - DOCKER_MODS=linuxserver/calibre-web:calibre #*optional* & **x86-64 only**
             - TZ=${TZ}
         volumes:
