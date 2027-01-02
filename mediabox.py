@@ -503,14 +503,20 @@ def _tighten_dozzle_dir(dozzle_dir: Path, puid: int, pgid: int) -> None:
             file=sys.stderr,
         )
     try:
-        st = dozzle_dir.lstat()
-        if stat.S_ISDIR(st.st_mode):
-            mode = stat.S_IMODE(st.st_mode)
-            if mode & 0o007:
-                os.chmod(dozzle_dir, mode & ~0o007)
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        dir_fd = os.open(dozzle_dir, dir_flags)
+        try:
+            st = os.fstat(dir_fd)
+            if stat.S_ISDIR(st.st_mode):
+                mode = stat.S_IMODE(st.st_mode)
+                if mode & 0o007:
+                    os.fchmod(dir_fd, mode & ~0o007)
+        finally:
+            os.close(dir_fd)
     except OSError as exc:
         print(
-            f"Warning: could not strip world permissions on {dozzle_dir} ({exc}).",
+            f"Warning: could not strip world permissions on {dozzle_dir} ({exc}); "
+            f"run: sudo chmod 2770 '{dozzle_dir}'.",
             file=sys.stderr,
         )
 
@@ -550,6 +556,7 @@ def _run_set_dozzle_login() -> int:
         existing = dozzle_lib.find_dozzle_users_file(dozzle_dir)
         if existing is not None:
             dozzle_lib.check_dozzle_users_file_mode(existing)
+        dozzle_lib.check_dozzle_session_secret_path(dozzle_dir)
     except (PermissionError, RuntimeError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

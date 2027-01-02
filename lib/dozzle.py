@@ -110,7 +110,6 @@ def _validate_generated_users_yaml(raw: str, username: str) -> str:
     in_users = False
     user_indent: int | None = None
     in_target_user = False
-    target_key = f"{username}:"
     found_bcrypt = False
 
     for line in raw.splitlines():
@@ -205,17 +204,36 @@ def generate_dozzle_users_yaml(
 
 
 def check_dozzle_users_file_mode(path: Path) -> None:
-    """Refuse symlinks, non-regular files, and world-readable Dozzle users files."""
+    """Refuse symlinks, non-regular files, and Dozzle users files with unsafe permissions."""
     st = path.lstat()
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise RuntimeError(f"{path} exists and is not a regular file.")
     file_mode = stat.S_IMODE(st.st_mode)
-    if file_mode & 0o004:
+    if file_mode & 0o027:
         raise PermissionError(
-            f"Refusing to overwrite world-readable {path} (mode {file_mode:04o}); "
+            f"Refusing to overwrite {path} with unsafe permissions (mode {file_mode:04o}); "
             "tighten permissions with: "
             f"sudo chgrp mediabox '{path}' && sudo chmod 640 '{path}'"
         )
+
+
+def check_dozzle_session_secret_path(dozzle_dir: Path = Path("dozzle")) -> Path | None:
+    """Return dozzle/session_secret if it is a regular file, None if absent, else raise."""
+    try:
+        dir_st = dozzle_dir.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(dir_st.st_mode) or not stat.S_ISDIR(dir_st.st_mode):
+        raise RuntimeError(f"{dozzle_dir} exists and is not a real directory.")
+
+    secret_path = dozzle_dir / "session_secret"
+    try:
+        st = secret_path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"{secret_path} exists and is not a regular file.")
+    return secret_path
 
 
 def invalidate_dozzle_sessions(dozzle_dir: Path = Path("dozzle")) -> bool:
@@ -224,20 +242,9 @@ def invalidate_dozzle_sessions(dozzle_dir: Path = Path("dozzle")) -> bool:
     Returns True when a regular session_secret file was removed, False when absent,
     and refuses symlinks or non-regular files.
     """
-    try:
-        dir_st = dozzle_dir.lstat()
-    except FileNotFoundError:
+    secret_path = check_dozzle_session_secret_path(dozzle_dir)
+    if secret_path is None:
         return False
-    if stat.S_ISLNK(dir_st.st_mode) or not stat.S_ISDIR(dir_st.st_mode):
-        raise RuntimeError(f"{dozzle_dir} exists and is not a real directory.")
-
-    secret_path = dozzle_dir / "session_secret"
-    try:
-        st = secret_path.lstat()
-    except FileNotFoundError:
-        return False
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        raise RuntimeError(f"{secret_path} exists and is not a regular file.")
     secret_path.unlink()
     return True
 
@@ -250,13 +257,23 @@ def write_dozzle_users_file(
 ) -> Path:
     """Atomically write Dozzle users.yml (or existing users.yaml) as mode 0640 group-owned.
 
-    Refuses symlinks, non-regular targets, and existing world-readable files, and
+    Refuses symlinks, non-regular targets, and files with unsafe permissions, and
     aborts rather than widening permissions if group ownership cannot be applied.
     """
     _ensure_safe_dozzle_dir(dozzle_dir)
-    dir_mode = stat.S_IMODE(dozzle_dir.lstat().st_mode)
-    if dir_mode & 0o007:
-        os.chmod(dozzle_dir, dir_mode & ~0o007)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = os.open(dozzle_dir, dir_flags)
+    try:
+        dir_mode = stat.S_IMODE(os.fstat(dir_fd).st_mode)
+        if dir_mode & 0o007:
+            try:
+                os.fchmod(dir_fd, dir_mode & ~0o007)
+            except PermissionError:
+                # Non-owner operators in group mediabox may write into a 2775 dir without
+                # owning it; let _tighten_dozzle_dir emit the remediation warning.
+                pass
+    finally:
+        os.close(dir_fd)
 
     existing = find_dozzle_users_file(dozzle_dir)
     target = existing if existing is not None else dozzle_dir / USERS_FILENAME

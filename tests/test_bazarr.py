@@ -404,6 +404,24 @@ class TestBazarrProvisioning(unittest.TestCase):
             )
         sleep_unauth.assert_not_called()
 
+    def test_wait_for_bazarr_ready_clamps_per_attempt_timeout(self) -> None:
+        seen_timeouts: list[float] = []
+
+        def fake_open(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = req
+            seen_timeouts.append(timeout)
+            return _FakeResponse({"data": {}}, status=200)
+
+        with mock.patch("lib.bazarr._open_bazarr_request", side_effect=fake_open):
+            self.assertTrue(
+                bazarr_lib.wait_for_bazarr_ready("http://192.168.1.50:6767", "bz-key", timeout=0.3)
+            )
+            self.assertFalse(
+                bazarr_lib.wait_for_bazarr_ready("http://192.168.1.50:6767", "bz-key", timeout=0.0)
+            )
+        self.assertEqual(len(seen_timeouts), 1)
+        self.assertLessEqual(seen_timeouts[0], 0.3)
+
 
 if __name__ == "__main__":
     unittest.main()

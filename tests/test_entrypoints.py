@@ -6580,6 +6580,61 @@ class TestPhase1DozzleAuth(unittest.TestCase):
         self.assertIn("case-insensitive", prowlarr_section.lower())
         self.assertIn("letter or digit", prowlarr_section.lower())
 
+    def test_set_dozzle_login_checks_session_secret_before_prompt_and_tightens_via_fchmod(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = Path.cwd()
+            os.chdir(root)
+            try:
+                (root / ".env").write_text("IP_ADDRESS=192.0.2.10\n", encoding="utf-8")
+                dozzle_dir = root / "dozzle"
+                dozzle_dir.mkdir()
+                os.chmod(dozzle_dir, 0o775)
+                users_yml = dozzle_dir / "users.yml"
+                users_yml.write_text("users:\n  admin:\n    password: x\n", encoding="utf-8")
+                os.chmod(users_yml, 0o640)
+
+                # f11: symlinked session_secret is rejected before prompting or overwriting users.yml.
+                outside = root / "outside"
+                outside.write_text("keep\n", encoding="utf-8")
+                (dozzle_dir / "session_secret").symlink_to(outside)
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch("mediabox.prompts_lib.prompt_dozzle_credentials") as prompt_mock,
+                    mock.patch.object(
+                        mediabox.dozzle_lib, "provision_dozzle_users"
+                    ) as prov_mock,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()) as err_secret,
+                ):
+                    rc = mediabox.main(["--set-dozzle-login"])
+                self.assertEqual(rc, 1)
+                prompt_mock.assert_not_called()
+                prov_mock.assert_not_called()
+                self.assertIn("session_secret", err_secret.getvalue())
+
+                # f3: _tighten_dozzle_dir uses os.fchmod and prints sudo chmod 2770 hint on EPERM.
+                err_chmod = io.StringIO()
+                with (
+                    mock.patch("mediabox.migrate.ensure_dir_group_writable", return_value=True),
+                    mock.patch(
+                        "mediabox.os.fchmod",
+                        side_effect=PermissionError(1, "Operation not permitted"),
+                    ) as fchmod_mock,
+                    mock.patch("sys.stderr", err_chmod),
+                ):
+                    mediabox._tighten_dozzle_dir(dozzle_dir, os.getuid(), os.getgid())
+                fchmod_mock.assert_called_once()
+                self.assertIn("sudo chmod 2770", err_chmod.getvalue())
+            finally:
+                os.chdir(orig)
+
 
 if __name__ == "__main__":
     unittest.main()

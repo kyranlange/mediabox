@@ -656,6 +656,88 @@ class TestProwlarrIntegrations(unittest.TestCase):
             self.assertNotIn("prowlarr-secret", str(ctx_app.exception))
             self.assertNotIn("ll-secret", str(ctx_app.exception))
 
+    def test_review_fixes_transport_short_circuit_readonly_tag_lookup_and_timeout_clamping(
+        self,
+    ) -> None:
+        # f2: ensure_prowlarr_indexers must re-raise ProwlarrTransportError after the first POST.
+        post_count = 0
+
+        def fake_idx_transport(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            nonlocal post_count
+            _ = timeout
+            method = req.get_method()
+            path = urllib.parse.urlsplit(req.full_url).path
+            if method == "GET" and path == "/api/v1/indexer":
+                return _FakeResponse([])
+            if method == "GET" and path == "/api/v1/indexer/schema":
+                return _FakeResponse(
+                    [
+                        {"definitionName": name, "name": name, "fields": []}
+                        for name in ("alpha", "beta", "gamma")
+                    ]
+                )
+            if method == "POST" and path == "/api/v1/indexer":
+                post_count += 1
+                raise OSError("network down")
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        with (
+            mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_idx_transport),
+            self.assertRaises(prowlarr_lib.ProwlarrTransportError),
+        ):
+            prowlarr_lib.ensure_prowlarr_indexers(
+                "http://prowlarr:9696", "pr-key", ("alpha", "beta", "gamma")
+            )
+        self.assertEqual(post_count, 1)
+
+        # f10: get_prowlarr_tag_id is read-only, case-insensitive, rejects bool IDs and non-lists.
+        def fake_tags(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = timeout
+            self.assertEqual(req.get_method(), "GET")
+            self.assertEqual(urllib.parse.urlsplit(req.full_url).path, "/api/v1/tag")
+            return _FakeResponse(
+                [{"id": 5, "label": "VPN"}, {"id": True, "label": "booltag"}]
+            )
+
+        with mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_tags):
+            self.assertEqual(
+                prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "vpn"), 5
+            )
+            self.assertIsNone(
+                prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "missing")
+            )
+            self.assertIsNone(
+                prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "booltag")
+            )
+        with self.assertRaises(ValueError):
+            prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "bad tag")
+        with (
+            mock.patch(
+                "lib.prowlarr._open_prowlarr_request",
+                return_value=_FakeResponse({"not": "a list"}),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "vpn")
+
+        # c3: wait_for_prowlarr_ready clamps per-attempt request timeout and skips timeout=0.
+        seen_timeouts: list[float] = []
+
+        def fake_wait(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = req
+            seen_timeouts.append(timeout)
+            return _FakeResponse({"version": "1.0"}, status=200)
+
+        with mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_wait):
+            self.assertTrue(
+                prowlarr_lib.wait_for_prowlarr_ready("http://prowlarr:9696", "pr-key", timeout=0.3)
+            )
+            self.assertFalse(
+                prowlarr_lib.wait_for_prowlarr_ready("http://prowlarr:9696", "pr-key", timeout=0.0)
+            )
+        self.assertEqual(len(seen_timeouts), 1)
+        self.assertLessEqual(seen_timeouts[0], 0.3)
+
 
 if __name__ == "__main__":
     unittest.main()

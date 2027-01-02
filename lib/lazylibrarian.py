@@ -18,6 +18,7 @@ from typing import Any
 
 DEFAULT_LAZYLIBRARIAN_PORT = 5299
 MAX_CONFIG_BYTES = 1_048_576
+MAX_READY_RESPONSE_BYTES = 65_536
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
@@ -68,18 +69,28 @@ def _ensure_real_parent_dir(config_path: Path) -> None:
         raise RuntimeError(f"{config_path.parent} exists and is not a real directory.")
 
 
-def _read_regular_config(config_path: Path) -> str:
-    """Read a bounded regular config.ini file without following symlinks."""
-    _ensure_real_parent_dir(config_path)
-    if config_path.is_symlink():
-        raise RuntimeError(f"Refusing to read symlink {config_path}.")
+def _assert_regular_target_before_open(config_path: Path) -> None:
+    """Refuse symlinks and non-regular files (such as FIFOs) before os.open."""
+    st = config_path.lstat()
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError(f"Refusing to access symlink {config_path}.")
+    if not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"{config_path} is not a regular file.")
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+
+def _read_regular_config_bytes(config_path: Path) -> bytes:
+    """Read a bounded regular config.ini file as raw bytes without following symlinks or FIFOs."""
+    _ensure_real_parent_dir(config_path)
+    _assert_regular_target_before_open(config_path)
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(config_path, flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise RuntimeError(f"Refusing to read symlink {config_path}.") from exc
+        if exc.errno == errno.ENXIO:
+            raise RuntimeError(f"{config_path} is not a regular file.") from exc
         raise
 
     try:
@@ -96,43 +107,88 @@ def _read_regular_config(config_path: Path) -> str:
 
     if len(raw) > MAX_CONFIG_BYTES:
         raise RuntimeError(f"{config_path} exceeds {MAX_CONFIG_BYTES} bytes.")
+    return raw
+
+
+def _decode_config_bytes(raw: bytes, label: str = "config.ini") -> str:
+    """Decode config.ini bytes as UTF-8, stripping any UTF-8 BOM."""
     try:
-        return raw.decode("utf-8")
+        return raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise RuntimeError(f"{config_path} is not valid UTF-8.") from exc
+        raise RuntimeError(f"{label} is not valid UTF-8.") from exc
 
 
-def _write_existing_regular_config(config_path: Path, content: str) -> None:
-    """Overwrite an existing regular config.ini in place to preserve ownership and mode."""
+def _write_all_bytes(fd: int, data: bytes) -> None:
+    """Write every byte in data to fd using a loop over os.write."""
+    view = memoryview(data)
+    written = 0
+    while written < len(data):
+        chunk = os.write(fd, view[written:])
+        if chunk <= 0:
+            raise OSError(errno.EIO, "Short write while updating config.ini.")
+        written += chunk
+
+
+def _write_existing_regular_config(
+    config_path: Path,
+    content: str,
+    *,
+    original_bytes: bytes | None = None,
+) -> None:
+    """Overwrite an existing regular config.ini in place, preserving ownership and rolling back on error."""
     _ensure_real_parent_dir(config_path)
-    if config_path.is_symlink():
-        raise RuntimeError(f"Refusing to write symlink {config_path}.")
+    _assert_regular_target_before_open(config_path)
+    # Pre-encode before opening or truncating so encoding errors never wipe config.ini.
+    new_bytes = content.encode("utf-8")
 
-    flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(config_path, flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise RuntimeError(f"Refusing to write symlink {config_path}.") from exc
+        if exc.errno == errno.ENXIO:
+            raise RuntimeError(f"{config_path} is not a regular file.") from exc
         raise
 
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise RuntimeError(f"{config_path} is not a regular file.")
-        # Truncate only after verifying the opened descriptor refers to a regular file.
         os.ftruncate(fd, 0)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            fd = -1
-            handle.write(content)
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            _write_all_bytes(fd, new_bytes)
+        except OSError:
+            if original_bytes is not None:
+                # Best-effort in-place restore preserves inode ownership/mode.
+                try:
+                    os.ftruncate(fd, 0)
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    _write_all_bytes(fd, original_bytes)
+                except OSError:
+                    pass
+            raise
     finally:
-        if fd != -1:
-            os.close(fd)
+        os.close(fd)
+
+
+def _parse_section_header(stripped: str) -> str | None:
+    """Parse a top-level [Section] header (allowing trailing #/; comments), ignoring subsections."""
+    if not stripped.startswith("[") or stripped.startswith("[["):
+        return None
+    close_idx = stripped.find("]")
+    if close_idx <= 1:
+        return None
+    trailing = stripped[close_idx + 1 :].lstrip()
+    if trailing and not trailing.startswith(("#", ";")):
+        return None
+    return stripped[1:close_idx].strip().lower()
 
 
 def _inspect_config_text(text: str) -> tuple[str, bool, bool | None, str]:
     """Return (target_section, section_exists, api_enabled, api_key) from config.ini text."""
-    has_api_section = False
+    api_section_count = 0
     section_values: dict[str, dict[str, str]] = {
         "api": {},
         "general": {},
@@ -143,18 +199,18 @@ def _inspect_config_text(text: str) -> tuple[str, bool, bool | None, str]:
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", ";")):
             continue
-        if stripped.startswith("[") and stripped.endswith("]"):
-            if stripped.startswith("[["):
-                current_section = None
-                continue
-            header = stripped[1:-1].strip().lower()
+        header = _parse_section_header(stripped)
+        if header is not None:
             if header == "api":
-                has_api_section = True
+                api_section_count += 1
                 current_section = "api"
             elif header == "general":
                 current_section = "general"
             else:
                 current_section = None
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current_section = None
             continue
         if current_section is None or "=" not in stripped:
             continue
@@ -163,7 +219,10 @@ def _inspect_config_text(text: str) -> tuple[str, bool, bool | None, str]:
         if lower_key in ("api_enabled", "api_key"):
             section_values[current_section][lower_key] = raw_val
 
-    if has_api_section:
+    if api_section_count > 1:
+        raise ValueError("Duplicate [API] sections in LazyLibrarian config.ini.")
+
+    if api_section_count == 1:
         target_section = "API"
         section_exists = True
         values = section_values["api"]
@@ -197,7 +256,8 @@ def _inspect_config_text(text: str) -> tuple[str, bool, bool | None, str]:
 
 def parse_lazylibrarian_api_state(text: str) -> LazyLibrarianApiState:
     """Parse API enablement and key state from LazyLibrarian config.ini contents."""
-    _section, _exists, api_enabled, api_key = _inspect_config_text(text)
+    cleaned = text.removeprefix("\ufeff")
+    _section, _exists, api_enabled, api_key = _inspect_config_text(cleaned)
     if api_enabled is True and api_key:
         return LazyLibrarianApiState(api_key=api_key, needs_enable=False, user_disabled=False)
     if api_enabled is False and api_key:
@@ -207,7 +267,8 @@ def parse_lazylibrarian_api_state(text: str) -> LazyLibrarianApiState:
 
 def read_lazylibrarian_api_state(config_path: Path) -> LazyLibrarianApiState:
     """Read and parse API enablement state from a regular LazyLibrarian config.ini."""
-    return parse_lazylibrarian_api_state(_read_regular_config(config_path))
+    raw = _read_regular_config_bytes(config_path)
+    return parse_lazylibrarian_api_state(_decode_config_bytes(raw, str(config_path)))
 
 
 def enable_lazylibrarian_api_in_config(
@@ -217,10 +278,12 @@ def enable_lazylibrarian_api_in_config(
 ) -> tuple[str | None, bool]:
     """Enable LazyLibrarian's API in config.ini without overwriting user-disabled setups.
 
-    Returns (api_key, changed). Preserves existing comments, formatting, and
-    unrelated sections, and refuses symlinks, non-regular files, and oversized files.
+    Returns (api_key, changed). Preserves existing comments, formatting, line endings,
+    and unrelated sections, and refuses symlinks, non-regular files, duplicate [API]
+    sections, and oversized files.
     """
-    original = _read_regular_config(config_path)
+    original_bytes = _read_regular_config_bytes(config_path)
+    original = _decode_config_bytes(original_bytes, str(config_path))
     target_section, section_exists, api_enabled, existing_key = _inspect_config_text(original)
     if api_enabled is True and existing_key:
         return existing_key, False
@@ -235,17 +298,22 @@ def enable_lazylibrarian_api_in_config(
         "api_enabled": "True",
         "api_key": key,
     }
+    default_eol = "\r\n" if "\r\n" in original else "\n"
 
     if not section_exists:
         prefix = ""
         if original:
-            prefix = "\n" if original.endswith("\n") else "\n\n"
-        updated = f"{original}{prefix}[API]\napi_enabled = True\napi_key = {key}\n"
-        _write_existing_regular_config(config_path, updated)
+            prefix = default_eol if original.endswith(("\n", "\r")) else default_eol + default_eol
+        updated = (
+            f"{original}{prefix}[API]{default_eol}"
+            f"api_enabled = True{default_eol}"
+            f"api_key = {key}{default_eol}"
+        )
+        _write_existing_regular_config(config_path, updated, original_bytes=original_bytes)
         return key, True
 
-    # Edit only the target section line-by-line so comments, blank lines, and
-    # unrelated sections remain intact.
+    # Edit only the target section line-by-line so comments, blank lines, line endings,
+    # and unrelated sections remain intact.
     target_lower = target_section.lower()
     lines = original.splitlines(keepends=True)
     out: list[str] = []
@@ -255,17 +323,15 @@ def enable_lazylibrarian_api_in_config(
     def _flush_missing() -> None:
         for opt_key, opt_val in desired.items():
             if opt_key not in seen_keys:
-                out.append(f"{opt_key} = {opt_val}\n")
+                out.append(f"{opt_key} = {opt_val}{default_eol}")
 
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
+        header = _parse_section_header(stripped)
+        if header is not None or (stripped.startswith("[") and stripped.endswith("]")):
             if in_target:
                 _flush_missing()
-            if stripped.startswith("[["):
-                in_target = False
-            else:
-                in_target = stripped[1:-1].strip().lower() == target_lower
+            in_target = header == target_lower
             out.append(line)
             continue
 
@@ -274,19 +340,24 @@ def enable_lazylibrarian_api_in_config(
             lower_left = left.lower()
             if lower_left in desired:
                 seen_keys.add(lower_left)
-                newline = "\n" if line.endswith("\n") else ""
-                out.append(f"{left} = {desired[lower_left]}{newline}")
+                if line.endswith("\r\n"):
+                    eol = "\r\n"
+                elif line.endswith("\n"):
+                    eol = "\n"
+                else:
+                    eol = ""
+                out.append(f"{left} = {desired[lower_left]}{eol}")
                 continue
 
         out.append(line)
 
     if in_target:
-        if out and not out[-1].endswith("\n"):
-            out[-1] += "\n"
+        if out and not out[-1].endswith(("\n", "\r")):
+            out[-1] += default_eol
         _flush_missing()
 
     updated = "".join(out)
-    _write_existing_regular_config(config_path, updated)
+    _write_existing_regular_config(config_path, updated, original_bytes=original_bytes)
     return key, True
 
 
@@ -318,6 +389,8 @@ def wait_for_lazylibrarian_ready(
     interval: float = 1.0,
 ) -> bool:
     """Poll LazyLibrarian's getVersion API until ready, failing fast on auth or disabled errors."""
+    if timeout <= 0:
+        return False
     try:
         clean_base = _validate_http_url("LazyLibrarian URL", base_url)
     except ValueError:
@@ -328,9 +401,12 @@ def wait_for_lazylibrarian_ready(
 
     query = urllib.parse.urlencode({"apikey": clean_key, "cmd": "getVersion"})
     status_url = f"{clean_base}/api?{query}"
-    deadline = time.monotonic() + max(0.0, timeout)
-    req_timeout = min(5.0, max(1.0, timeout))
+    deadline = time.monotonic() + timeout
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        req_timeout = min(5.0, remaining)
         # clean_base scheme is restricted to http/https by _validate_http_url above.
         req = urllib.request.Request(status_url, method="GET")  # noqa: S310
         try:
@@ -339,16 +415,18 @@ def wait_for_lazylibrarian_ready(
                 if status in (401, 403):
                     return False
                 if 200 <= status < 300:
-                    raw = resp.read().decode("utf-8", errors="replace")
-                    lower_raw = raw.lower()
-                    if any(marker in lower_raw for marker in _AUTH_FAILURE_MARKERS):
-                        return False
-                    try:
-                        parsed = json.loads(raw)
-                    except ValueError:
-                        parsed = None
-                    if isinstance(parsed, dict):
-                        return True
+                    raw_bytes = resp.read(MAX_READY_RESPONSE_BYTES + 1)
+                    if len(raw_bytes) <= MAX_READY_RESPONSE_BYTES:
+                        raw = raw_bytes.decode("utf-8", errors="replace")
+                        lower_raw = raw.lower()
+                        if any(marker in lower_raw for marker in _AUTH_FAILURE_MARKERS):
+                            return False
+                        try:
+                            parsed = json.loads(raw)
+                        except ValueError:
+                            parsed = None
+                        if isinstance(parsed, dict):
+                            return True
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 return False

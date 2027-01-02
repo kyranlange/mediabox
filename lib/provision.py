@@ -998,7 +998,19 @@ def _provision_lazylibrarian_in_prowlarr(
     Prowlarr requests when Prowlarr is unreachable.
     """
     ll_conf = lazylibrarian_dir / "config.ini"
-    if not ll_conf.exists() and not ll_conf.is_symlink():
+    host_config_present = True
+    try:
+        ll_conf.lstat()
+    except FileNotFoundError:
+        host_config_present = False
+    except NotADirectoryError:
+        return True
+    except PermissionError:
+        # Directory is likely mode 0700 owned by mediabox; continue to Prowlarr check
+        # and container-read fallback rather than raising (Py 3.12) or timing out (Py 3.14).
+        host_config_present = True
+
+    if not host_config_present:
         if ready_timeout <= 0 or not lazylibrarian_dir.is_dir():
             return True
         running = discovery._list_running_containers(None)
@@ -1049,20 +1061,25 @@ def _provision_lazylibrarian_in_prowlarr(
                     fallback_state = lazylibrarian_lib.parse_lazylibrarian_api_state(raw_text)
                 except (RuntimeError, ValueError, OSError):
                     fallback_state = None
-                if fallback_state is not None and fallback_state.api_key:
+                if fallback_state is not None and (
+                    fallback_state.api_key or fallback_state.user_disabled
+                ):
                     state = fallback_state
             else:
-                exc = PermissionError(f"{exc}; container read failed: {err}")
+                safe_err = sys_lib.sanitize_terminal_text(str(err))
+                exc = PermissionError(f"{exc}; container read failed: {safe_err}")
         if state is None:
+            safe_exc = sys_lib.sanitize_terminal_text(str(exc))
             print(
-                f"Warning: could not read {ll_conf} ({exc}). As '{local_username}' or in "
+                f"Warning: could not read {ll_conf} ({safe_exc}). As '{local_username}' or in "
                 "LazyLibrarian (Config -> Interface -> Enable API), enable the API and "
                 "re-run ./mediabox.sh.",
                 file=sys.stderr,
             )
             return True
     except (RuntimeError, ValueError, OSError) as exc:
-        print(f"Warning: could not read {ll_conf} ({exc}).", file=sys.stderr)
+        safe_exc = sys_lib.sanitize_terminal_text(str(exc))
+        print(f"Warning: could not read {ll_conf} ({safe_exc}).", file=sys.stderr)
         return True
 
     if state.user_disabled:
@@ -1089,7 +1106,9 @@ def _provision_lazylibrarian_in_prowlarr(
             )
             return True
         finally:
-            docker_service_cmd_fn("start", "lazylibrarian")
+            started = docker_service_cmd_fn("start", "lazylibrarian")
+        if started is False:
+            return True
     else:
         ll_key = state.api_key
 
@@ -1262,11 +1281,18 @@ def provision_prowlarr_integrations(
     if raw_tag:
         safe_tag = sys_lib.sanitize_terminal_text(raw_tag)
         try:
-            tag_id = prowlarr_lib.ensure_prowlarr_tag(base_url, prowlarr_key, raw_tag)
+            tag_id = prowlarr_lib.get_prowlarr_tag_id(base_url, prowlarr_key, raw_tag)
         except (RuntimeError, ValueError, OSError) as exc:
             print(
-                f"Warning: could not ensure Prowlarr indexer tag '{safe_tag}' ({exc}); "
+                f"Warning: could not look up Prowlarr indexer tag '{safe_tag}' ({exc}); "
                 "skipping PROWLARR_INDEXERS to avoid untagged direct seeding.",
+                file=sys.stderr,
+            )
+            return
+        if tag_id is None:
+            print(
+                f"Warning: skipping PROWLARR_INDEXERS because Prowlarr tag '{safe_tag}' "
+                "does not exist (no backing indexer proxy).",
                 file=sys.stderr,
             )
             return
@@ -1294,6 +1320,13 @@ def provision_prowlarr_integrations(
         added, warnings = prowlarr_lib.ensure_prowlarr_indexers(
             base_url, prowlarr_key, indexer_defs, tag_ids=tag_ids
         )
+    except prowlarr_lib.ProwlarrTransportError as exc:
+        print(
+            f"Warning: could not seed Prowlarr indexers ({exc}); "
+            "stopping remaining indexer requests.",
+            file=sys.stderr,
+        )
+        return
     except (RuntimeError, ValueError, OSError) as exc:
         print(f"Warning: could not seed Prowlarr indexers ({exc}).", file=sys.stderr)
         return

@@ -338,7 +338,7 @@ class TestProvisionHelpers(unittest.TestCase):
                         return_value=True,
                     ) as mock_app,
                     mock.patch(
-                        "lib.provision.prowlarr_lib.ensure_prowlarr_tag",
+                        "lib.provision.prowlarr_lib.get_prowlarr_tag_id",
                         return_value=5,
                     ) as mock_tag,
                     mock.patch(
@@ -417,7 +417,7 @@ class TestProvisionHelpers(unittest.TestCase):
                         return_value=False,
                     ),
                     mock.patch(
-                        "lib.provision.prowlarr_lib.ensure_prowlarr_tag",
+                        "lib.provision.prowlarr_lib.get_prowlarr_tag_id",
                         side_effect=ValueError("invalid tag"),
                     ),
                     mock.patch(
@@ -454,7 +454,7 @@ class TestProvisionHelpers(unittest.TestCase):
                         return_value=False,
                     ),
                     mock.patch(
-                        "lib.provision.prowlarr_lib.ensure_prowlarr_tag",
+                        "lib.provision.prowlarr_lib.get_prowlarr_tag_id",
                         return_value=5,
                     ) as tag_last,
                     mock.patch(
@@ -760,6 +760,310 @@ class TestProvisionHelpers(unittest.TestCase):
                         docker_service_cmd_fn=docker_ok,
                     )
                 idx_short.assert_not_called()
+            finally:
+                os.chdir(prev_cwd)
+
+    def test_provision_prowlarr_integrations_review_fixes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_cwd = Path.cwd()
+            os.chdir(tmp)
+            try:
+                hp_dir = Path("homepage")
+                hp_dir.mkdir()
+                (hp_dir / ".env").write_text(
+                    "HOMEPAGE_VAR_PROWLARR_API_KEY=pr-env\n",
+                    encoding="utf-8",
+                )
+                env_path = Path(".env")
+                env_path.write_text("", encoding="utf-8")
+
+                # f1: mode 0000 lazylibrarian/ reaches has_prowlarr_application and container fallback.
+                ll_dir = Path("lazylibrarian")
+                ll_dir.mkdir()
+                (ll_dir / "config.ini").write_text(
+                    "[API]\napi_enabled = True\napi_key = fromcontainer\n",
+                    encoding="utf-8",
+                )
+                os.chmod(ll_dir, 0o000)
+                try:
+                    with (
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.wait_for_prowlarr_ready",
+                            return_value=True,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                            return_value=False,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                            return_value=None,
+                        ),
+                        mock.patch(
+                            "lib.provision.vpn_lib.wait_for_file"
+                        ) as wait_file_mock,
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.has_prowlarr_application",
+                            return_value=False,
+                        ) as has_app_mock,
+                        mock.patch(
+                            "lib.provision.discovery._read_container_config",
+                            return_value=(
+                                "[API]\napi_enabled = True\napi_key = fromcontainer\n",
+                                None,
+                            ),
+                        ) as read_container_mock,
+                        mock.patch(
+                            "lib.provision.lazylibrarian_lib.wait_for_lazylibrarian_ready",
+                            return_value=True,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.ensure_prowlarr_application",
+                            return_value=True,
+                        ) as ensure_app_mock,
+                        mock.patch("sys.stdout", io.StringIO()),
+                        mock.patch("sys.stderr", io.StringIO()),
+                    ):
+                        provision_lib.provision_prowlarr_integrations(
+                            "192.0.2.10",
+                            {},
+                            env_path=env_path,
+                            ready_timeout=5.0,
+                            puid=1000,
+                            pgid=1000,
+                        )
+                    wait_file_mock.assert_not_called()
+                    has_app_mock.assert_called_once()
+                    read_container_mock.assert_called_once()
+                    ensure_app_mock.assert_called_once_with(
+                        "http://192.0.2.10:9696",
+                        "pr-env",
+                        "LazyLibrarian",
+                        app_url="http://lazylibrarian:5299",
+                        app_api_key="fromcontainer",
+                    )
+
+                    # f8: container-read error stderr is sanitized (no raw ANSI ESC).
+                    err_esc = io.StringIO()
+                    with (
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.wait_for_prowlarr_ready",
+                            return_value=True,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                            return_value=False,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                            return_value=None,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.has_prowlarr_application",
+                            return_value=False,
+                        ),
+                        mock.patch(
+                            "lib.provision.discovery._read_container_config",
+                            return_value=(None, "boom\x1b[31mred"),
+                        ),
+                        mock.patch("sys.stdout", io.StringIO()),
+                        mock.patch("sys.stderr", err_esc),
+                    ):
+                        provision_lib.provision_prowlarr_integrations(
+                            "192.0.2.10",
+                            {},
+                            env_path=env_path,
+                            ready_timeout=5.0,
+                            puid=1000,
+                            pgid=1000,
+                        )
+                    self.assertNotIn("\x1b", err_esc.getvalue())
+
+                    # f9: user-disabled API read via container fallback stays silent.
+                    err_dis = io.StringIO()
+                    with (
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.wait_for_prowlarr_ready",
+                            return_value=True,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                            return_value=False,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                            return_value=None,
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.has_prowlarr_application",
+                            return_value=False,
+                        ),
+                        mock.patch(
+                            "lib.provision.discovery._read_container_config",
+                            return_value=(
+                                "[API]\napi_enabled = False\napi_key = userkey\n",
+                                None,
+                            ),
+                        ),
+                        mock.patch(
+                            "lib.provision.prowlarr_lib.ensure_prowlarr_application"
+                        ) as app_dis_mock,
+                        mock.patch("sys.stdout", io.StringIO()),
+                        mock.patch("sys.stderr", err_dis),
+                    ):
+                        provision_lib.provision_prowlarr_integrations(
+                            "192.0.2.10",
+                            {},
+                            env_path=env_path,
+                            ready_timeout=5.0,
+                            puid=1000,
+                            pgid=1000,
+                        )
+                    self.assertNotIn("Warning", err_dis.getvalue())
+                    app_dis_mock.assert_not_called()
+                finally:
+                    os.chmod(ll_dir, 0o700)
+
+                # f1 (NotADirectoryError): regular file at lazylibrarian path skips cleanly.
+                non_dir_ll = Path("ll_file")
+                non_dir_ll.write_text("not a dir", encoding="utf-8")
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.wait_for_prowlarr_ready",
+                        return_value=True,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                        return_value=None,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.has_prowlarr_application"
+                    ) as has_nondir_mock,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10",
+                        {},
+                        env_path=env_path,
+                        lazylibrarian_dir=non_dir_ll,
+                        ready_timeout=5.0,
+                    )
+                has_nondir_mock.assert_not_called()
+
+                # f12: failed docker start skips wait_for_lazylibrarian_ready and registration.
+                (ll_dir / "config.ini").write_text(
+                    "[API]\napi_enabled = False\napi_key =\n",
+                    encoding="utf-8",
+                )
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.wait_for_prowlarr_ready",
+                        return_value=True,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                        return_value=None,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.has_prowlarr_application",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.lazylibrarian_lib.wait_for_lazylibrarian_ready"
+                    ) as ll_wait_fail,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_application"
+                    ) as app_start_fail,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10",
+                        {},
+                        env_path=env_path,
+                        ready_timeout=5.0,
+                        docker_service_cmd_fn=lambda action, _c: action != "start",
+                    )
+                ll_wait_fail.assert_not_called()
+                app_start_fail.assert_not_called()
+
+                # f10: missing PROWLARR_INDEXER_TAG skips seeding without creating an orphan tag.
+                env_path.write_text(
+                    "PROWLARR_INDEXERS=sample_one\nPROWLARR_INDEXER_TAG=vpn\n",
+                    encoding="utf-8",
+                )
+                err_notag = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                        return_value=None,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.has_prowlarr_application",
+                        return_value=True,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.get_prowlarr_tag_id",
+                        return_value=None,
+                    ) as get_tag_mock,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_tag"
+                    ) as ensure_tag_mock,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers"
+                    ) as idx_notag,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err_notag),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10", {}, env_path=env_path
+                    )
+                get_tag_mock.assert_called_once_with("http://192.0.2.10:9696", "pr-env", "vpn")
+                ensure_tag_mock.assert_not_called()
+                idx_notag.assert_not_called()
+                self.assertIn("Warning", err_notag.getvalue())
+
+                # f2: ProwlarrTransportError from ensure_prowlarr_indexers warns cleanly.
+                env_path.write_text("PROWLARR_INDEXERS=sample_one\n", encoding="utf-8")
+                err_tx = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                        return_value=None,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.has_prowlarr_application",
+                        return_value=True,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers",
+                        side_effect=prowlarr_lib.ProwlarrTransportError("timed out"),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err_tx),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10", {}, env_path=env_path
+                    )
+                self.assertIn("Warning", err_tx.getvalue())
+                self.assertIn("timed out", err_tx.getvalue())
             finally:
                 os.chdir(prev_cwd)
 

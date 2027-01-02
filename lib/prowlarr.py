@@ -181,10 +181,16 @@ def wait_for_prowlarr_ready(
     except ValueError:
         return False
 
+    if timeout <= 0:
+        return False
+
     status_url = f"{clean_base}/api/v1/system/status"
-    deadline = time.monotonic() + max(0.0, timeout)
-    req_timeout = min(5.0, max(1.0, timeout))
+    deadline = time.monotonic() + timeout
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        req_timeout = min(5.0, remaining)
         # clean_base scheme is restricted to http/https by _validate_http_url above.
         req = urllib.request.Request(  # noqa: S310
             status_url, headers={"X-Api-Key": clean_key}, method="GET"
@@ -264,15 +270,15 @@ def read_gluetun_http_proxy_credentials(
     return user, password
 
 
-def ensure_prowlarr_tag(
+def get_prowlarr_tag_id(
     base_url: str,
     api_key: str,
     label: str,
     *,
     timeout: float = 10.0,
     secrets: Iterable[str] = (),
-) -> int:
-    """Idempotently fetch or create a lowercase Prowlarr tag and return its integer ID."""
+) -> int | None:
+    """Return the integer ID for an existing lowercase Prowlarr tag, or None if absent."""
     clean_label = _validate_tag_label(label)
     existing = _require_list(
         _prowlarr_json(
@@ -287,6 +293,24 @@ def ensure_prowlarr_tag(
             and _is_int_id(item.get("id"))
         ):
             return item["id"]
+    return None
+
+
+def ensure_prowlarr_tag(
+    base_url: str,
+    api_key: str,
+    label: str,
+    *,
+    timeout: float = 10.0,
+    secrets: Iterable[str] = (),
+) -> int:
+    """Idempotently fetch or create a lowercase Prowlarr tag and return its integer ID."""
+    clean_label = _validate_tag_label(label)
+    existing_id = get_prowlarr_tag_id(
+        base_url, api_key, clean_label, timeout=timeout, secrets=secrets
+    )
+    if existing_id is not None:
+        return existing_id
 
     created = _prowlarr_json(
         base_url,
@@ -357,12 +381,12 @@ def ensure_prowlarr_flaresolverr_proxy(
     )
     template = None
     for item in schemas:
-            if (
-                isinstance(item, dict)
-                and str(item.get("implementation", "")).lower() == "flaresolverr"
-            ):
-                template = item
-                break
+        if (
+            isinstance(item, dict)
+            and str(item.get("implementation", "")).lower() == "flaresolverr"
+        ):
+            template = item
+            break
     if template is None:
         raise RuntimeError("No FlareSolverr schema available from Prowlarr API.")
 
@@ -445,9 +469,9 @@ def ensure_prowlarr_vpn_http_proxy(
     )
     template = None
     for item in schemas:
-            if isinstance(item, dict) and str(item.get("implementation", "")).lower() == "http":
-                template = item
-                break
+        if isinstance(item, dict) and str(item.get("implementation", "")).lower() == "http":
+            template = item
+            break
     if template is None:
         raise RuntimeError("No Http indexer proxy schema available from Prowlarr API.")
 
@@ -505,7 +529,7 @@ def ensure_prowlarr_application(
     name: str = "",
     timeout: float = 10.0,
 ) -> bool:
-    """Idempotently register a Sonarr, Radarr, or Lidarr fullSync app in Prowlarr."""
+    """Idempotently register a Sonarr, Radarr, Lidarr, or LazyLibrarian fullSync app in Prowlarr."""
     canonical_impl = SUPPORTED_APPLICATIONS.get(implementation.strip().lower())
     if canonical_impl is None:
         raise ValueError(f"Unsupported Prowlarr application: {implementation!r}")
@@ -544,12 +568,12 @@ def ensure_prowlarr_application(
     )
     template = None
     for item in schemas:
-            if (
-                isinstance(item, dict)
-                and str(item.get("implementation", "")).lower() == canonical_impl.lower()
-            ):
-                template = item
-                break
+        if (
+            isinstance(item, dict)
+            and str(item.get("implementation", "")).lower() == canonical_impl.lower()
+        ):
+            template = item
+            break
     if template is None:
         raise RuntimeError(f"No {canonical_impl} schema available from Prowlarr API.")
 
@@ -683,6 +707,8 @@ def ensure_prowlarr_indexers(
                 timeout=timeout,
             )
             added.append(def_key)
+        except ProwlarrTransportError:
+            raise
         except RuntimeError as exc:
             warnings.append(f"Could not add Prowlarr indexer '{def_key}': {exc}")
 

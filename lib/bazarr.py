@@ -109,10 +109,16 @@ def wait_for_bazarr_ready(
     except ValueError:
         return False
 
+    if timeout <= 0:
+        return False
+
     status_url = f"{clean_base}/api/system/status"
-    deadline = time.monotonic() + max(0.0, timeout)
-    req_timeout = min(5.0, max(1.0, timeout))
+    deadline = time.monotonic() + timeout
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        req_timeout = min(5.0, remaining)
         # clean_base scheme is restricted to http/https by _validate_http_url above.
         req = urllib.request.Request(  # noqa: S310
             status_url, headers={"X-API-KEY": clean_key}, method="GET"

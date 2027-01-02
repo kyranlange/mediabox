@@ -282,6 +282,66 @@ class TestDozzleUsersGeneration(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 dozzle_lib.invalidate_dozzle_sessions(dozzle_dir)
 
+    def test_review_fixes_unsafe_mode_nonowner_dir_chmod_and_session_secret_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dozzle_dir = base / "dozzle"
+            dozzle_dir.mkdir()
+            os.chmod(dozzle_dir, 0o775)
+            users_yml = dozzle_dir / "users.yml"
+            users_yml.write_text(_FAKE_USERS_YAML, encoding="utf-8")
+
+            # c2: check_dozzle_users_file_mode rejects any mode & 0o027 and allows 0640/0600.
+            for bad_mode in (0o644, 0o642, 0o641, 0o660):
+                os.chmod(users_yml, bad_mode)
+                with self.subTest(bad_mode=oct(bad_mode)), self.assertRaises(PermissionError):
+                    dozzle_lib.check_dozzle_users_file_mode(users_yml)
+            for good_mode in (0o640, 0o600):
+                os.chmod(users_yml, good_mode)
+                with self.subTest(good_mode=oct(good_mode)):
+                    dozzle_lib.check_dozzle_users_file_mode(users_yml)
+
+            # f3: write_dozzle_users_file uses os.fchmod on dozzle_dir and tolerates EPERM.
+            real_chmod = os.chmod
+            dir_chmod_calls: list[object] = []
+
+            def guarded_chmod(path: object, mode: int, *args: object, **kw: object) -> None:
+                if Path(os.fspath(path)) == dozzle_dir:  # type: ignore[arg-type]
+                    dir_chmod_calls.append(path)
+                real_chmod(path, mode, *args, **kw)  # type: ignore[arg-type]
+
+            with (
+                mock.patch("lib.dozzle.os.chmod", side_effect=guarded_chmod),
+                mock.patch(
+                    "lib.dozzle.os.fchmod",
+                    side_effect=PermissionError(1, "Operation not permitted"),
+                ) as fchmod_mock,
+            ):
+                written = dozzle_lib.write_dozzle_users_file(
+                    dozzle_dir, _FAKE_USERS_YAML, gid=os.getgid()
+                )
+            self.assertEqual(written, users_yml)
+            fchmod_mock.assert_called_once()
+            self.assertEqual(dir_chmod_calls, [])
+
+            # f11: check_dozzle_session_secret_path allows absent/regular and refuses symlink/dir.
+            dozzle_lib.check_dozzle_session_secret_path(dozzle_dir)
+            secret = dozzle_dir / "session_secret"
+            secret.write_text("abc\n", encoding="utf-8")
+            dozzle_lib.check_dozzle_session_secret_path(dozzle_dir)
+            secret.unlink()
+
+            outside = base / "outside"
+            outside.write_text("keep\n", encoding="utf-8")
+            secret.symlink_to(outside)
+            with self.assertRaises(RuntimeError):
+                dozzle_lib.check_dozzle_session_secret_path(dozzle_dir)
+            secret.unlink()
+
+            secret.mkdir()
+            with self.assertRaises(RuntimeError):
+                dozzle_lib.check_dozzle_session_secret_path(dozzle_dir)
+
 
 if __name__ == "__main__":
     unittest.main()
