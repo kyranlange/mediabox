@@ -34,6 +34,8 @@ STRICT_SECRET_FILES: tuple[str, ...] = (
     "gluetun/auth/config.toml",
 )
 GROUP_SECRET_FILES: tuple[str, ...] = (
+    "dozzle/users.yml",
+    "dozzle/users.yaml",
     "plex-meta-manager/config.yml",
     "recyclarr/config/secrets.yml",
 )

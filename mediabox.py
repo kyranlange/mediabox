@@ -9,12 +9,14 @@ import getpass
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from lib import doctor as doctor_lib
+from lib import dozzle as dozzle_lib
 from lib import env as env_lib
 from lib import homepage as homepage_lib
 from lib import immich as immich_lib
@@ -56,6 +58,10 @@ def _prompt_media_directories(existing: dict[str, str] | None = None) -> dict[st
 
 def _prompt_deluge_credentials() -> tuple[str, str]:
     return prompts_lib.prompt_deluge_credentials()
+
+
+def _prompt_dozzle_credentials() -> tuple[str, str]:
+    return prompts_lib.prompt_dozzle_credentials()
 
 
 def _prompt_kometa_tokens() -> dict[str, str]:
@@ -299,6 +305,14 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--set-dozzle-login",
+        action="store_true",
+        help=(
+            "Set or rotate the Dozzle Web UI login (dozzle/users.yml) and recreate "
+            "only dozzle without stopping the stack."
+        ),
+    )
+    parser.add_argument(
         "--import-immich",
         nargs="?",
         const="",
@@ -480,6 +494,77 @@ def _run_discover_keys() -> int:
     return 0
 
 
+def _run_set_dozzle_login() -> int:
+    """Set or rotate Dozzle's bcrypt login in dozzle/users.yml and recreate only dozzle."""
+    env_path = Path(".env")
+    if not env_path.is_file() or env_path.is_symlink():
+        print("No .env found; run './mediabox.sh' first to initialize Mediabox.", file=sys.stderr)
+        return 1
+
+    try:
+        puid, pgid = sys_lib.get_user_ids(LOCAL_USERNAME)
+    except KeyError:
+        print(
+            "The user does not exist; execute below commands to create and try again:\n"
+            "  > sudo adduser --no-create-home --shell /bin/false --group --system mediabox\n"
+            "  > sudo usermod -aG docker mediabox",
+            file=sys.stderr,
+        )
+        return 1
+
+    dozzle_dir = Path("dozzle")
+    unwritable = storage_lib.find_unwritable_paths((dozzle_dir,))
+    if unwritable:
+        listed = ", ".join(str(p) for p in unwritable)
+        chown_targets = " ".join(str(p) for p in unwritable)
+        print(
+            f"Error: cannot write to required directory: {listed}.\n"
+            "Fix ownership before re-running:\n"
+            f'  sudo chown -R "$USER":"$USER" {chown_targets}',
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        existing = dozzle_lib.find_dozzle_users_file(dozzle_dir)
+    except (RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    if existing is not None:
+        print(f"Existing Dozzle login file {existing} will be replaced.")
+
+    username, password = _prompt_dozzle_credentials()
+    try:
+        written = dozzle_lib.provision_dozzle_users(
+            dozzle_dir, username, password, gid=pgid, overwrite=True
+        )
+    except (PermissionError, RuntimeError, ValueError, OSError) as exc:
+        print(f"Could not configure Dozzle login: {exc}", file=sys.stderr)
+        return 1
+
+    migrate.ensure_dir_group_writable(dozzle_dir, puid, pgid)
+    with contextlib.suppress(OSError):
+        if dozzle_dir.is_dir() and not dozzle_dir.is_symlink():
+            mode = stat.S_IMODE(dozzle_dir.stat().st_mode)
+            if mode & 0o007:
+                os.chmod(dozzle_dir, mode & ~0o007)
+
+    recreate = subprocess.run(
+        ["docker", "compose", "up", "-d", "--force-recreate", "dozzle"],
+        check=False,
+    )
+    if recreate.returncode != 0:
+        print(
+            "Error: could not recreate dozzle to apply the updated login; "
+            "run 'docker compose up -d --force-recreate dozzle'.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"Updated Dozzle login in {written} and recreated dozzle.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run Mediabox initial setup, upgrade flow, or a standalone subcommand."""
     caller_cwd = Path.cwd()
@@ -496,6 +581,7 @@ def main(argv: list[str] | None = None) -> int:
             ("--doctor", args.doctor),
             ("--sync-homepage", args.sync_homepage),
             ("--discover-keys", args.discover_keys),
+            ("--set-dozzle-login", args.set_dozzle_login),
             ("--import-immich", args.import_immich is not None),
         )
         if enabled
@@ -512,6 +598,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_sync_homepage()
     if args.discover_keys:
         return _run_discover_keys()
+    if args.set_dozzle_login:
+        return _run_set_dozzle_login()
     if args.import_immich is not None:
         return _run_standalone_immich_import(args.import_immich, caller_cwd=caller_cwd)
 
@@ -754,6 +842,7 @@ def main(argv: list[str] | None = None) -> int:
             Path("."),
             Path("historical/env_files"),
             Path("beszel"),
+            Path("dozzle"),
             Path("gluetun"),
             Path("immich"),
             Path("ntfy"),
@@ -770,6 +859,22 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    try:
+        existing_dozzle = dozzle_lib.find_dozzle_users_file(Path("dozzle"))
+    except (RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    if existing_dozzle is None:
+        print("Dozzle requires a Web UI login (hashed into dozzle/users.yml).")
+        dozzle_user, dozzle_pass = _prompt_dozzle_credentials()
+        try:
+            dozzle_lib.provision_dozzle_users(
+                Path("dozzle"), dozzle_user, dozzle_pass, gid=pgid
+            )
+        except (PermissionError, RuntimeError, ValueError, OSError) as exc:
+            print(f"Could not configure Dozzle login: {exc}", file=sys.stderr)
+            return 1
 
     try:
         if (

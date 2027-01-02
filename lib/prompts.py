@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+from lib import dozzle as dozzle_lib
 from lib import immich as immich_lib
 from lib import migrate
 from lib import storage as storage_lib
@@ -477,6 +478,32 @@ def prompt_deluge_credentials() -> tuple[str, str]:
         break
 
     return daemonun, daemonpass
+
+
+def prompt_dozzle_credentials(*, default_username: str = "admin") -> tuple[str, str]:
+    """Prompt for a Dozzle Web UI username and confirmed password (hidden input)."""
+    while True:
+        raw_user = input(f"  Dozzle username [{default_username}]: ").strip() or default_username
+        try:
+            username = dozzle_lib.validate_dozzle_username(raw_user)
+            break
+        except ValueError as exc:
+            print(f"Warning: {exc}", file=sys.stderr)
+
+    while True:
+        password = getpass.getpass("  Dozzle password (Will not be echoed): ")
+        try:
+            dozzle_lib.validate_dozzle_password(password)
+        except ValueError as exc:
+            print(f"Warning: {exc}", file=sys.stderr)
+            continue
+        confirm = getpass.getpass("  Confirm Dozzle password (Will not be echoed): ")
+        if password != confirm:
+            print("Warning: passwords did not match; please try again.", file=sys.stderr)
+            continue
+        break
+
+    return username, password
 
 
 def prompt_kometa_tokens() -> dict[str, str]:

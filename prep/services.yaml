@@ -184,7 +184,7 @@
     - Dozzle:
         icon: "dozzle.png"
         href: "http://locip:8888"
-        ping: "http://locip:8888"
+        ping: "http://locip:8888/healthcheck"
         description: Live Container Logs
         server: my-docker
         container: dozzle

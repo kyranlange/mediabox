@@ -199,6 +199,7 @@ class TestStorageHelpers(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
 
     def test_prepare_container_permissions_strips_world_bits_on_private_dirs(self) -> None:
+        self.assertIn("dozzle", storage_lib.PRIVATE_SERVICE_DIRS)
         with tempfile.TemporaryDirectory() as tmp:
             prev_cwd = Path.cwd()
             os.chdir(tmp)

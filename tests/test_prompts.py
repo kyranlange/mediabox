@@ -71,6 +71,18 @@ class TestPromptHelpers(unittest.TestCase):
             user, passwd = prompts_lib.prompt_deluge_credentials()
         self.assertEqual((user, passwd), ("gooduser", "goodpass"))
 
+    def test_prompt_dozzle_credentials_defaults_reprompts_and_confirms(self) -> None:
+        usernames = iter(["-bad", ""])
+        passwords = iter(["", "bad\npw", "one-pw", "mismatch", "good-dozzle-pw", "good-dozzle-pw"])  # gitleaks:allow
+        with (
+            mock.patch("builtins.input", side_effect=lambda _prompt="": next(usernames)),
+            mock.patch("lib.prompts.getpass.getpass", side_effect=lambda _p="": next(passwords)),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            user, passwd = prompts_lib.prompt_dozzle_credentials()
+        self.assertEqual((user, passwd), ("admin", "good-dozzle-pw"))
+
     def test_prompt_storage_label(self) -> None:
         with mock.patch("builtins.input", return_value=""):
             self.assertIsNone(prompts_lib.prompt_storage_label("Label: "))

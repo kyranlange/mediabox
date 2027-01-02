@@ -91,6 +91,42 @@ class TestDoctorChecks(unittest.TestCase):
         self.assertEqual(sym_res.status, "FAIL")
         self.assertIn("symlink", sym_res.summary.lower())
 
+    def test_check_secret_permissions_audits_dozzle_users_file_and_dir(self):
+        self.assertIn("dozzle/users.yml", doctor.GROUP_SECRET_FILES)
+        self.assertIn("dozzle/users.yaml", doctor.GROUP_SECRET_FILES)
+        self.assertIn("dozzle", doctor.PRIVATE_DIRS)
+
+        dozzle_dir = self.root / "dozzle"
+        dozzle_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(dozzle_dir, 0o770)
+        users_yml = dozzle_dir / "users.yml"
+        users_yml.write_text("users:\n  admin:\n    password: x\n", encoding="utf-8")
+        os.chmod(users_yml, 0o640)
+
+        clean = doctor.check_secret_permissions(self.root, gid=os.getgid())
+        self.assertEqual(clean.status, "PASS")
+
+        os.chmod(users_yml, 0o644)
+        wide_file = doctor.check_secret_permissions(self.root, gid=os.getgid())
+        self.assertEqual(wide_file.status, "FAIL")
+        self.assertIn("dozzle/users.yml", wide_file.summary)
+        os.chmod(users_yml, 0o640)
+
+        os.chmod(dozzle_dir, 0o755)
+        wide_dir = doctor.check_secret_permissions(self.root, gid=os.getgid())
+        self.assertEqual(wide_dir.status, "FAIL")
+        self.assertIn("dozzle", wide_dir.summary)
+        os.chmod(dozzle_dir, 0o770)
+
+        victim = self.root / "victim.yml"
+        victim.write_text("x: 1\n", encoding="utf-8")
+        os.chmod(victim, 0o600)
+        users_yml.unlink()
+        users_yml.symlink_to(victim)
+        sym_res = doctor.check_secret_permissions(self.root, gid=os.getgid())
+        self.assertEqual(sym_res.status, "FAIL")
+        self.assertIn("symlink", sym_res.summary.lower())
+
     def test_check_mount_permissions_detects_unwritable_dirs_and_nested_root_owned_files(self):
         abs_dir = self.root / "audiobookshelf"
         abs_dir.mkdir()

@@ -91,8 +91,9 @@ On first setup, `mediabox.py` asks for:
 2.  An optional Plex Claim Token from [plex.tv/claim](https://www.plex.tv/claim).
 3.  Folders for downloads, TV, miscellaneous files, movies, music, books, podcasts, and Immich's managed photo library (kept separate from existing photo archives), plus optional folders for an existing external photo library (shared by Immich and Syncthing), a unified media root for hardlinks and atomic moves, and existing Restic backup repositories. Press Tab to autocomplete, `?` to browse, or Enter for defaults/skip.
 4.  A username and password for the Deluge daemon.
-5.  Optional Kometa API tokens (press Enter to skip and configure later via Kometa Quickstart).
-6.  Whether to copy an existing photo folder into Immich after startup.
+5.  A username and password for Dozzle's Web UI (hashed via stdin into `dozzle/users.yml`; skipped once created).
+6.  Optional Kometa API tokens (press Enter to skip and configure later via Kometa Quickstart).
+7.  Whether to copy an existing photo folder into Immich after startup.
 
 Once setup completes, `mediabox.py` starts the stack. See [architecture.md](architecture.md) for `.env` variables and Compose overlay details.
 
@@ -106,6 +107,7 @@ Once setup completes, `mediabox.py` starts the stack. See [architecture.md](arch
 | `./mediabox.sh --doctor` | Read-only audit of secret modes, mount writability, Gluetun health + forwarded port, WUD overlay safety, disk space, and stale legacy items | No |
 | `./mediabox.sh --sync-homepage` | 3-way merge `prep/*.yaml` into `homepage/` and restart only `homepage` | No |
 | `./mediabox.sh --discover-keys` | Backfill blank `homepage/.env`, Kometa, and Recyclarr keys from running services (excluding Immich), mint/rotate blank Speedtest tokens, recreate `homepage` if `homepage/.env` changed, and restart `kometa` if Kometa tokens changed | No |
+| `./mediabox.sh --set-dozzle-login` | Set or rotate Dozzle's Web UI login (`dozzle/users.yml`) and recreate only `dozzle` | No |
 | `./mediabox.sh --import-immich [PATH]` | Import an existing photo folder into Immich via ephemeral `immich-cli` | No |
 
 ## Day One Setup
@@ -117,7 +119,8 @@ Keep all dashboards on a trusted LAN unless proxied via [Tailscale](#remote-acce
 - **Portainer** (`http://<IP_ADDRESS>:9000`): set an admin password on first login.
 - **Beszel** (`http://<IP_ADDRESS>:8091`): create an admin account, click **Add System**, and enter `/beszel_socket/beszel.sock` as **Host / IP**.
 - **Uptime Kuma** (`http://<IP_ADDRESS>:3001`), **Backrest** (`http://<IP_ADDRESS>:9898`), **Seerr** (`http://<IP_ADDRESS>:5055`), **Bazarr** (`http://<IP_ADDRESS>:6767`), **Cleanuparr** (`http://<IP_ADDRESS>:11011`): open on your LAN to complete initial setup/login.
-- **Dozzle** (`http://<IP_ADDRESS>:8888`, live container logs) and **Glances** (`http://<IP_ADDRESS>:61208`) work immediately with no setup.
+- **Dozzle** (`http://<IP_ADDRESS>:8888`, live container logs): sign in with the username and password set during `./mediabox.sh` (sessions stay active for 7 days; rotate anytime with `./mediabox.sh --set-dozzle-login`).
+- **Glances** (`http://<IP_ADDRESS>:61208`): works immediately with no setup.
 
 ### Homepage
 

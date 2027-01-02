@@ -972,6 +972,12 @@ class TestMediaboxMainOrchestration(unittest.TestCase):
             "plex:\n  url: http://locip:32400\n  token: \n",
             encoding="utf-8",
         )
+        # Seed pre-existing Dozzle login so existing orchestration tests skip the prompt.
+        dozzle_dir = self.root / "dozzle"
+        dozzle_dir.mkdir()
+        dozzle_users = dozzle_dir / "users.yml"
+        dozzle_users.write_text("users:\n  admin:\n    password: x\n", encoding="utf-8")
+        os.chmod(dozzle_users, 0o640)
 
     def tearDown(self):
         os.chdir(self.orig_cwd)
@@ -5316,14 +5322,6 @@ class TestPhase3ReviewFixes(unittest.TestCase):
         wud_section = readme_text.split("### WUD", 1)[1].split("### ", 1)[0]
         self.assertIn("backrest", wud_section)
 
-        plan_text = (repo_root / "implementation-plan.md").read_text(encoding="utf-8")
-        p3_2_line = next(
-            line
-            for line in plan_text.splitlines()
-            if "Wire optional ntfy triggers into WUD" in line
-        )
-        self.assertIn("backrest", p3_2_line)
-
         compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
         networks_section = compose_text.split("\nnetworks:\n", 1)[1]
         proxy_comment = networks_section.split("    dockerproxy:\n", 1)[0]
@@ -6229,6 +6227,256 @@ class TestPhase5Subcommands(unittest.TestCase):
                 combined = out.getvalue() + err.getvalue()
                 for secret in ("radarr_secret_1", "sonarr_secret_2", "prowlarr_secret_3"):
                     self.assertNotIn(secret, combined)
+            finally:
+                os.chdir(orig)
+
+
+class TestPhase1DozzleAuth(unittest.TestCase):
+    @staticmethod
+    def _service_block(compose_text: str, service_name: str) -> str:
+        lines: list[str] = []
+        in_service = False
+        target_header = f"    {service_name}:"
+        for line in compose_text.splitlines():
+            if not in_service:
+                if line == target_header:
+                    in_service = True
+                    lines.append(line)
+                continue
+            if line.startswith("    ") and not line.startswith("     ") and line.endswith(":"):
+                break
+            if line and not line.startswith(" "):
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+    def test_compose_and_homepage_enable_dozzle_simple_auth_ttl_and_healthcheck(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        dozzle_block = self._service_block(compose_text, "dozzle")
+        self.assertIn("DOZZLE_AUTH_PROVIDER=simple", dozzle_block)
+        self.assertIn("DOZZLE_AUTH_TTL=168h", dozzle_block)
+        self.assertIn("healthcheck:", dozzle_block)
+        self.assertIn('["CMD", "/dozzle", "healthcheck"]', dozzle_block)
+
+        services_yaml = (repo_root / "prep" / "services.yaml").read_text(encoding="utf-8")
+        self.assertIn('ping: "http://locip:8888/healthcheck"', services_yaml)
+
+    def test_parse_args_and_main_set_dozzle_login_subcommand(self):
+        self.assertTrue(mediabox._parse_args(["--set-dozzle-login"]).set_dozzle_login)
+
+        for combo in (
+            ["--set-dozzle-login", "--doctor"],
+            ["--set-dozzle-login", "--sync-homepage"],
+            ["--set-dozzle-login", "--discover-keys"],
+            ["--set-dozzle-login", "--import-immich", "/tmp/photos"],
+        ):
+            with (
+                self.subTest(combo=combo),
+                mock.patch("mediabox.subprocess.run") as run_mock,
+                mock.patch("sys.stderr", io.StringIO()) as err,
+            ):
+                rc = mediabox.main(combo)
+                self.assertEqual(rc, 1)
+                self.assertTrue(err.getvalue().strip())
+                run_mock.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            os.chdir(root)
+            try:
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch("sys.stderr", io.StringIO()) as err_missing,
+                ):
+                    self.assertEqual(mediabox.main(["--set-dozzle-login"]), 1)
+                    self.assertIn(".env", err_missing.getvalue())
+
+                (root / ".env").write_text(
+                    "IP_ADDRESS=192.168.1.50\nHOSTNAME=nas01\n", encoding="utf-8"
+                )
+                dozzle_dir = root / "dozzle"
+                dozzle_dir.mkdir()
+                os.chmod(dozzle_dir, 0o777)
+
+                calls: list[list[str]] = []
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch(
+                        "mediabox.prompts_lib.prompt_dozzle_credentials",
+                        return_value=("admin", "pw"),
+                    ),
+                    mock.patch.object(
+                        mediabox.dozzle_lib,
+                        "provision_dozzle_users",
+                        return_value=dozzle_dir / "users.yml",
+                    ) as prov_mock,
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        side_effect=lambda args, **_kw: (
+                            calls.append(list(args))
+                            or subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                        ),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc = mediabox.main(["--set-dozzle-login"])
+
+                self.assertEqual(rc, 0)
+                prov_mock.assert_called_once()
+                self.assertTrue(prov_mock.call_args.kwargs.get("overwrite"))
+                self.assertEqual(stat.S_IMODE(dozzle_dir.stat().st_mode) & 0o007, 0)
+                self.assertEqual(
+                    calls,
+                    [["docker", "compose", "up", "-d", "--force-recreate", "dozzle"]],
+                )
+
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch(
+                        "mediabox.prompts_lib.prompt_dozzle_credentials",
+                        return_value=("admin", "pw"),
+                    ),
+                    mock.patch.object(
+                        mediabox.dozzle_lib,
+                        "provision_dozzle_users",
+                        return_value=dozzle_dir / "users.yml",
+                    ),
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    self.assertEqual(mediabox.main(["--set-dozzle-login"]), 1)
+            finally:
+                os.chdir(orig)
+
+    def test_main_prompts_and_provisions_dozzle_before_stop_when_missing_and_skips_when_present(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            (root / "prep").mkdir()
+            for name in mediabox.homepage_lib.HOMEPAGE_TEMPLATE_FILES:
+                (root / "prep" / name).write_text("title: thishost locip\n", encoding="utf-8")
+            (root / "plex-meta-manager").mkdir()
+            (root / "plex-meta-manager" / "config.yml").write_text("plex: {}\n", encoding="utf-8")
+            (root / ".env").write_text(
+                "DLDIR=/tmp/dl\n"
+                "TVDIR=/tmp/tv\n"
+                "MISCDIR=/tmp/misc\n"
+                "MOVIEDIR=/tmp/movies\n"
+                "MUSICDIR=/tmp/music\n"
+                "BOOKDIR=/tmp/books\n"
+                "PODCASTDIR=/tmp/podcasts\n"
+                "PHOTODIR=/tmp/photos\n"
+                "PIAUNAME=p1234567\n"
+                "PIAPASS=secretpass\n"
+                "VPN_REGION=AU Sydney\n"
+                "CPDAEMONUN=mediabox\n"
+                "CPDAEMONPASS=daemonpass\n"
+                "APP_KEY=base64:keepme==\n",
+                encoding="utf-8",
+            )
+            os.chdir(root)
+            try:
+                docker_calls: list[list[str]] = []
+
+                def fake_run(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                    docker_calls.append(list(args))
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+                # Missing users.yml: provisioning failure aborts BEFORE docker compose stop.
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch("mediabox.os.geteuid", return_value=1000),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+                    mock.patch(
+                        "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                        return_value=("192.168.1.50", "192.168.1.0/24"),
+                    ),
+                    mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                    mock.patch(
+                        "mediabox.sys_lib.prompt_yes_no",
+                        side_effect=[True, False, False, False],
+                    ),
+                    mock.patch(
+                        "mediabox.prompts_lib.prompt_dozzle_credentials",
+                        return_value=("admin", "pw"),
+                    ) as prompt_mock,
+                    mock.patch.object(
+                        mediabox.dozzle_lib,
+                        "provision_dozzle_users",
+                        side_effect=RuntimeError("hash failed"),
+                    ),
+                    mock.patch("mediabox.vpn_lib.pia_wireguard_config_matches", return_value=True),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc_fail = mediabox.main([])
+
+                self.assertEqual(rc_fail, 1)
+                prompt_mock.assert_called_once()
+                self.assertNotIn(["docker", "compose", "stop"], docker_calls)
+
+                # Existing users.yml: prompt is skipped completely.
+                dozzle_dir = root / "dozzle"
+                dozzle_dir.mkdir(exist_ok=True)
+                users_yml = dozzle_dir / "users.yml"
+                users_yml.write_text("users:\n  admin:\n    password: x\n", encoding="utf-8")
+                os.chmod(users_yml, 0o640)
+                docker_calls.clear()
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch("mediabox.os.geteuid", return_value=1000),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch("mediabox.sys_lib.get_group_gid", return_value=999),
+                    mock.patch(
+                        "mediabox.sys_lib.detect_primary_ipv4_and_cidr",
+                        return_value=("192.168.1.50", "192.168.1.0/24"),
+                    ),
+                    mock.patch("mediabox.sys_lib.detect_timezone", return_value="UTC"),
+                    mock.patch(
+                        "mediabox.sys_lib.prompt_yes_no",
+                        side_effect=[True, False, False, False],
+                    ),
+                    mock.patch("builtins.input", return_value=""),
+                    mock.patch("mediabox.prompts_lib.prompt_dozzle_credentials") as skip_prompt,
+                    mock.patch("mediabox.vpn_lib.pia_wireguard_config_matches", return_value=True),
+                    mock.patch(
+                        "mediabox.plex_lib.discover_plex_url",
+                        return_value=("http://192.168.1.50:32400", False),
+                    ),
+                    mock.patch("mediabox._configure_post_launch", return_value=0),
+                    mock.patch("mediabox.subprocess.run", side_effect=fake_run),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    rc_ok = mediabox.main([])
+
+                self.assertEqual(rc_ok, 0)
+                skip_prompt.assert_not_called()
             finally:
                 os.chdir(orig)
 

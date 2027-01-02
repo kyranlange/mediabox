@@ -82,6 +82,7 @@ PRIVATE_SERVICE_DIRS: tuple[str, ...] = (
     "beszel/data",
     "beszel/socket",
     "cleanuparr",
+    "dozzle",
     "ntfy/cache",
     "ntfy/data",
     "recyclarr/config",

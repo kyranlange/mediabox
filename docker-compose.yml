@@ -259,6 +259,10 @@ services:
         environment:
             # Stream logs through read-only dockerproxy instead of mounting docker.sock.
             - DOCKER_HOST=tcp://dockerproxy:2375
+            # Require login backed by bcrypt-hashed ./dozzle/users.yml (/data/users.yml);
+            # keep sessions signed in for 7 days across browser restarts.
+            - DOZZLE_AUTH_PROVIDER=simple
+            - DOZZLE_AUTH_TTL=168h
             - DOZZLE_NO_ANALYTICS=true
             - TZ=${TZ}
         ports:
@@ -267,6 +271,12 @@ services:
         volumes:
             - './dozzle:/data'
             - '/etc/localtime:/etc/localtime:ro'
+        healthcheck:
+            test: ["CMD", "/dozzle", "healthcheck"]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 15s
 
     # ----------------------------------------
     # FLARESOLVERR

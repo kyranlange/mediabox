@@ -43,13 +43,13 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
     no published host port) over mounting `/var/run/docker.sock`. Justify any direct Docker socket
     mount, `cap_add`, `pid: host`, `network_mode: host`, or `security_opt`.
   - Never commit secrets, credentials, API keys, or generated runtime files (`.env`, `*.env`,
-    `beszel/.env`, `homepage/.env`, `immich/.env`, `ntfy/.env`, `recyclarr/.env`, `recyclarr/config/secrets.yml`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
+    `beszel/.env`, `dozzle/users.yml`, `homepage/.env`, `immich/.env`, `ntfy/.env`, `recyclarr/.env`, `recyclarr/config/secrets.yml`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`,
     `gluetun/auth/config.toml`, PIA/Deluge credentials, Homepage widget keys, Kometa tokens).
     Generated secret files (`.env`, `historical/env_files/*.env`, `beszel/.env`, `homepage/.env`,
     `immich/.env`, `ntfy/.env`, `recyclarr/.env`, `wud/.env`, `gluetun/.env`, `gluetun/deluge.env`, `gluetun/auth/config.toml`) must be
-    `chmod 600` (`wud` runs as root inside its container, so `./.env:ro` stays readable). `plex-meta-manager/config.yml` and `recyclarr/config/secrets.yml` are
+    `chmod 600` (`wud` runs as root inside its container, so `./.env:ro` stays readable). `plex-meta-manager/config.yml`, `recyclarr/config/secrets.yml`, and `dozzle/users.yml` are
     created group `mediabox` `chmod 640` (falling back to `0644` with a warning if the operator is
-    not in group `mediabox`, except `secrets.yml` which aborts instead of widening permissions).
+    not in group `mediabox`, except `secrets.yml` and `dozzle/users.yml` which abort instead of widening permissions).
   - Keep torrent and Usenet clients (`deluge`, `sabnzbd`) routed through Gluetun's custom PIA
     WireGuard tunnel (`network_mode: "service:gluetun"`, `VPN_PORT_FORWARDING=on`,
     `VPN_PORT_FORWARDING_PROVIDER=private internet access`). Keep its generated private key in
