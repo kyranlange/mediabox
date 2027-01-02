@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -94,6 +95,47 @@ def _open_bazarr_request(req: urllib.request.Request, *, timeout: float) -> Any:
     return urllib.request.build_opener(_NoRedirectHandler()).open(req, timeout=timeout)
 
 
+def wait_for_bazarr_ready(
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: float = 20.0,
+    interval: float = 1.0,
+) -> bool:
+    """Poll Bazarr's /api/system/status endpoint until ready, failing fast on 401/403."""
+    try:
+        clean_base = _validate_http_url(base_url)
+        clean_key = _validate_api_key("Bazarr API key", api_key)
+    except ValueError:
+        return False
+
+    status_url = f"{clean_base}/api/system/status"
+    deadline = time.monotonic() + max(0.0, timeout)
+    req_timeout = min(5.0, max(1.0, timeout))
+    while True:
+        # clean_base scheme is restricted to http/https by _validate_http_url above.
+        req = urllib.request.Request(  # noqa: S310
+            status_url, headers={"X-API-KEY": clean_key}, method="GET"
+        )
+        try:
+            with _open_bazarr_request(req, timeout=req_timeout) as resp:
+                status = int(getattr(resp, "status", 0))
+                if 200 <= status < 300:
+                    return True
+                if status in (401, 403):
+                    return False
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                return False
+        except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError):
+            pass
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(interval, remaining))
+
+
 def ensure_bazarr_defaults(
     base_url: str,
     api_key: str,
@@ -166,13 +208,21 @@ def ensure_bazarr_defaults(
     settings = _request("GET", "/api/system/settings")
     if not isinstance(settings, dict):
         raise RuntimeError("Bazarr /api/system/settings returned unexpected payload.")
-    general = settings.get("general") if isinstance(settings.get("general"), dict) else {}
-    sonarr_cfg = settings.get("sonarr") if isinstance(settings.get("sonarr"), dict) else {}
-    radarr_cfg = settings.get("radarr") if isinstance(settings.get("radarr"), dict) else {}
+    general = settings.get("general")
+    sonarr_cfg = settings.get("sonarr")
+    radarr_cfg = settings.get("radarr")
+    if not (
+        isinstance(general, dict)
+        and isinstance(sonarr_cfg, dict)
+        and isinstance(radarr_cfg, dict)
+    ):
+        raise RuntimeError(
+            "Bazarr /api/system/settings is missing expected general, sonarr, or radarr sections."
+        )
 
     existing_profiles = _request("GET", "/api/system/languages/profiles")
     if not isinstance(existing_profiles, list):
-        existing_profiles = []
+        raise RuntimeError("Bazarr /api/system/languages/profiles returned a non-list payload.")
 
     form_pairs: list[tuple[str, str]] = []
     configured: list[str] = []
@@ -213,13 +263,14 @@ def ensure_bazarr_defaults(
 
     if not existing_profiles:
         languages = _request("GET", "/api/system/languages?history=false")
+        if not isinstance(languages, list):
+            raise RuntimeError("Bazarr /api/system/languages returned a non-list payload.")
         enabled_codes: list[str] = []
-        if isinstance(languages, list):
-            for entry in languages:
-                if isinstance(entry, dict) and entry.get("enabled"):
-                    code = str(entry.get("code2") or "").strip()
-                    if code and code not in enabled_codes:
-                        enabled_codes.append(code)
+        for entry in languages:
+            if isinstance(entry, dict) and entry.get("enabled"):
+                code = str(entry.get("code2") or "").strip()
+                if code and code not in enabled_codes:
+                    enabled_codes.append(code)
         if "en" not in enabled_codes:
             enabled_codes.append("en")
         for code in enabled_codes:
@@ -264,7 +315,7 @@ def ensure_bazarr_defaults(
         configured.append("English subtitle profile")
 
     existing_providers = general.get("enabled_providers")
-    if clean_providers and not (isinstance(existing_providers, list) and existing_providers):
+    if clean_providers and isinstance(existing_providers, list) and not existing_providers:
         for provider in clean_providers:
             form_pairs.append(("settings-general-enabled_providers", provider))
         configured.append("default subtitle providers")

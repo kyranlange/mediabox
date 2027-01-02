@@ -37,9 +37,12 @@ def validate_dozzle_username(username: str) -> str:
 
 
 def validate_dozzle_password(password: str) -> str:
-    """Validate a Dozzle password is non-empty and free of control characters."""
+    """Validate a Dozzle password is non-empty, <=72 UTF-8 bytes, and control-char free."""
     if not password or _has_control_chars(password):
         raise ValueError("Dozzle password must be non-empty and contain no control characters.")
+    # Go's golang.org/x/crypto/bcrypt rejects inputs longer than 72 bytes.
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("Dozzle password cannot exceed 72 UTF-8 bytes (bcrypt limit).")
     return password
 
 
@@ -125,7 +128,11 @@ def _validate_generated_users_yaml(raw: str, username: str) -> str:
         if user_indent is None:
             user_indent = indent
         if indent == user_indent:
-            in_target_user = stripped == target_key
+            # Handle quoted map keys emitted by Go yaml.v3 (e.g. "true":, 'yes':, "1234":)
+            # without matching flow mappings such as "admin: {}".
+            in_target_user = (
+                stripped.endswith(":") and _unquote_yaml_scalar(stripped[:-1]) == username
+            )
             continue
         if in_target_user and indent > user_indent and stripped.startswith("password:"):
             value = _unquote_yaml_scalar(stripped[len("password:") :])
@@ -160,7 +167,17 @@ def generate_dozzle_users_yaml(
     clean_name = validate_dozzle_display_name(name, fallback=clean_user)
     clean_email = validate_dozzle_email(email)
 
-    cmd = ["docker", "run", "--rm", "-i", image, "generate", clean_user, f"--name={clean_name}"]
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--network=none",
+        image,
+        "generate",
+        clean_user,
+        f"--name={clean_name}",
+    ]
     if clean_email:
         cmd.append(f"--email={clean_email}")
 
@@ -187,6 +204,44 @@ def generate_dozzle_users_yaml(
     return _validate_generated_users_yaml(proc.stdout or "", clean_user)
 
 
+def check_dozzle_users_file_mode(path: Path) -> None:
+    """Refuse symlinks, non-regular files, and world-readable Dozzle users files."""
+    st = path.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"{path} exists and is not a regular file.")
+    file_mode = stat.S_IMODE(st.st_mode)
+    if file_mode & 0o004:
+        raise PermissionError(
+            f"Refusing to overwrite world-readable {path} (mode {file_mode:04o}); "
+            "tighten permissions with: "
+            f"sudo chgrp mediabox '{path}' && sudo chmod 640 '{path}'"
+        )
+
+
+def invalidate_dozzle_sessions(dozzle_dir: Path = Path("dozzle")) -> bool:
+    """Remove Dozzle's persisted session_secret so existing JWT cookies are revoked.
+
+    Returns True when a regular session_secret file was removed, False when absent,
+    and refuses symlinks or non-regular files.
+    """
+    try:
+        dir_st = dozzle_dir.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(dir_st.st_mode) or not stat.S_ISDIR(dir_st.st_mode):
+        raise RuntimeError(f"{dozzle_dir} exists and is not a real directory.")
+
+    secret_path = dozzle_dir / "session_secret"
+    try:
+        st = secret_path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"{secret_path} exists and is not a regular file.")
+    secret_path.unlink()
+    return True
+
+
 def write_dozzle_users_file(
     dozzle_dir: Path,
     content: str,
@@ -199,17 +254,15 @@ def write_dozzle_users_file(
     aborts rather than widening permissions if group ownership cannot be applied.
     """
     _ensure_safe_dozzle_dir(dozzle_dir)
+    dir_mode = stat.S_IMODE(dozzle_dir.lstat().st_mode)
+    if dir_mode & 0o007:
+        os.chmod(dozzle_dir, dir_mode & ~0o007)
+
     existing = find_dozzle_users_file(dozzle_dir)
     target = existing if existing is not None else dozzle_dir / USERS_FILENAME
 
     if existing is not None:
-        file_mode = stat.S_IMODE(existing.lstat().st_mode)
-        if file_mode & 0o004:
-            raise PermissionError(
-                f"Refusing to overwrite world-readable {target} (mode {file_mode:04o}); "
-                "tighten permissions with: "
-                f"sudo chgrp mediabox '{target}' && sudo chmod 640 '{target}'"
-            )
+        check_dozzle_users_file_mode(existing)
 
     payload = content if content.endswith("\n") else content + "\n"
     # mkstemp creates the temp file as 0600 so hashes are never briefly world-readable;

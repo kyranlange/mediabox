@@ -255,6 +255,155 @@ class TestBazarrProvisioning(unittest.TestCase):
         for secret in ("bazarr-secret", "sonarr-secret", "radarr-secret"):
             self.assertNotIn(secret, message)
 
+    def test_ensure_bazarr_defaults_rejects_malformed_sections_and_non_list_payloads(
+        self,
+    ) -> None:
+        # Missing/non-dict general, sonarr, or radarr sections must raise without POSTing.
+        for bad_settings in (
+            {"sonarr": {}, "radarr": {}},
+            {"general": [], "sonarr": {}, "radarr": {}},
+            {"general": {}, "sonarr": "bad", "radarr": {}},
+            {"general": {}, "sonarr": {}, "radarr": None},
+        ):
+            with self.subTest(bad_settings=bad_settings):
+                posts: list[str] = []
+
+                def fake_open_bad_section(
+                    req: urllib.request.Request,
+                    *,
+                    timeout: float,
+                    _payload: dict[str, Any] = bad_settings,
+                    _posts: list[str] = posts,
+                ) -> _FakeResponse:
+                    _ = timeout
+                    if req.get_method() == "POST":
+                        _posts.append(req.full_url)
+                        return _FakeResponse(None, status=204)
+                    path = urllib.parse.urlsplit(req.full_url).path
+                    if path == "/api/system/settings":
+                        return _FakeResponse(_payload)
+                    return _FakeResponse([])
+
+                with (
+                    mock.patch("lib.bazarr._open_bazarr_request", side_effect=fake_open_bad_section),
+                    self.assertRaises(RuntimeError),
+                ):
+                    bazarr_lib.ensure_bazarr_defaults(
+                        "http://192.168.1.50:6767",
+                        "bazarr-key",
+                        sonarr_api_key="sn-key",
+                        radarr_api_key="rd-key",
+                    )
+                self.assertEqual(posts, [])
+
+        # Non-list /api/system/languages/profiles or /api/system/languages must raise.
+        for bad_path in ("/api/system/languages/profiles", "/api/system/languages"):
+            with self.subTest(bad_path=bad_path):
+                posts = []
+
+                def fake_open_non_list(
+                    req: urllib.request.Request,
+                    *,
+                    timeout: float,
+                    _bad_path: str = bad_path,
+                    _posts: list[str] = posts,
+                ) -> _FakeResponse:
+                    _ = timeout
+                    if req.get_method() == "POST":
+                        _posts.append(req.full_url)
+                        return _FakeResponse(None, status=204)
+                    path = urllib.parse.urlsplit(req.full_url).path
+                    if path == "/api/system/settings":
+                        return _FakeResponse(
+                            {
+                                "general": {
+                                    "use_sonarr": True,
+                                    "use_radarr": True,
+                                    "enabled_providers": ["custom"],
+                                },
+                                "sonarr": {"apikey": "sn"},
+                                "radarr": {"apikey": "rd"},
+                            }
+                        )
+                    if path == _bad_path:
+                        return _FakeResponse({"data": [{"profileId": 2}]})
+                    return _FakeResponse([])
+
+                with (
+                    mock.patch("lib.bazarr._open_bazarr_request", side_effect=fake_open_non_list),
+                    self.assertRaises(RuntimeError),
+                ):
+                    bazarr_lib.ensure_bazarr_defaults("http://192.168.1.50:6767", "bazarr-key")
+                self.assertEqual(posts, [])
+
+        # Non-list enabled_providers must NOT be overwritten with default providers.
+        posted_forms: list[dict[str, list[str]]] = []
+
+        def fake_open_str_providers(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = timeout
+            path = urllib.parse.urlsplit(req.full_url).path
+            if req.get_method() == "POST":
+                posted_forms.append(urllib.parse.parse_qs((req.data or b"").decode("utf-8")))
+                return _FakeResponse(None, status=204)
+            if path == "/api/system/settings":
+                return _FakeResponse(
+                    {
+                        "general": {
+                            "use_sonarr": True,
+                            "use_radarr": True,
+                            "enabled_providers": "custom_str",
+                        },
+                        "sonarr": {"apikey": "sn"},
+                        "radarr": {"apikey": "rd"},
+                    }
+                )
+            if path == "/api/system/languages/profiles":
+                return _FakeResponse([{"profileId": 1, "name": "Existing"}])
+            raise AssertionError(f"Unexpected path: {path}")
+
+        with mock.patch("lib.bazarr._open_bazarr_request", side_effect=fake_open_str_providers):
+            configured = bazarr_lib.ensure_bazarr_defaults("http://192.168.1.50:6767", "bazarr-key")
+        self.assertEqual(configured, [])
+        self.assertEqual(posted_forms, [])
+
+    def test_wait_for_bazarr_ready_polls_and_fails_fast_on_auth_error(self) -> None:
+        calls = 0
+
+        def fake_flaky(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            nonlocal calls
+            _ = (req, timeout)
+            calls += 1
+            if calls == 1:
+                raise OSError("connection refused")
+            return _FakeResponse({"data": {}}, status=200)
+
+        with (
+            mock.patch("lib.bazarr._open_bazarr_request", side_effect=fake_flaky),
+            mock.patch("lib.bazarr.time.sleep") as sleep_mock,
+        ):
+            self.assertTrue(
+                bazarr_lib.wait_for_bazarr_ready(
+                    "http://192.168.1.50:6767", "bazarr-key", timeout=5.0, interval=0.1
+                )
+            )
+        self.assertEqual(calls, 2)
+        sleep_mock.assert_called_once()
+
+        def fake_unauth(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = (req, timeout)
+            return _FakeResponse(None, status=401)
+
+        with (
+            mock.patch("lib.bazarr._open_bazarr_request", side_effect=fake_unauth),
+            mock.patch("lib.bazarr.time.sleep") as sleep_unauth,
+        ):
+            self.assertFalse(
+                bazarr_lib.wait_for_bazarr_ready(
+                    "http://192.168.1.50:6767", "bazarr-key", timeout=5.0, interval=0.1
+                )
+            )
+        sleep_unauth.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -107,7 +107,7 @@ Once setup completes, `mediabox.py` starts the stack. See [architecture.md](arch
 | `./mediabox.sh --doctor` | Read-only audit of secret modes, mount writability, Gluetun health + forwarded port, WUD overlay safety, disk space, and stale legacy items | No |
 | `./mediabox.sh --sync-homepage` | 3-way merge `prep/*.yaml` into `homepage/` and restart only `homepage` | No |
 | `./mediabox.sh --discover-keys` | Backfill blank `homepage/.env`, Kometa, and Recyclarr keys from running services (excluding Immich), mint/rotate blank Speedtest tokens, recreate `homepage` if `homepage/.env` changed, and restart `kometa` if Kometa tokens changed | No |
-| `./mediabox.sh --set-dozzle-login` | Set or rotate Dozzle's Web UI login (`dozzle/users.yml`) and recreate only `dozzle` | No |
+| `./mediabox.sh --set-dozzle-login` | Set or rotate Dozzle's Web UI login (`dozzle/users.yml`), invalidate existing sessions (`dozzle/session_secret`), and recreate only `dozzle` | No |
 | `./mediabox.sh --import-immich [PATH]` | Import an existing photo folder into Immich via ephemeral `immich-cli` | No |
 
 ## Day One Setup
@@ -119,7 +119,7 @@ Keep all dashboards on a trusted LAN unless proxied via [Tailscale](#remote-acce
 - **Portainer** (`http://<IP_ADDRESS>:9000`): set an admin password on first login.
 - **Beszel** (`http://<IP_ADDRESS>:8091`): create an admin account, click **Add System**, and enter `/beszel_socket/beszel.sock` as **Host / IP**.
 - **Uptime Kuma** (`http://<IP_ADDRESS>:3001`), **Backrest** (`http://<IP_ADDRESS>:9898`), **Seerr** (`http://<IP_ADDRESS>:5055`), **Bazarr** (`http://<IP_ADDRESS>:6767`), **Cleanuparr** (`http://<IP_ADDRESS>:11011`): open on your LAN to complete initial setup/login.
-- **Dozzle** (`http://<IP_ADDRESS>:8888`, live container logs): sign in with the username and password set during `./mediabox.sh` (sessions stay active for 7 days; rotate anytime with `./mediabox.sh --set-dozzle-login`).
+- **Dozzle** (`http://<IP_ADDRESS>:8888`, live container logs): sign in with the username and password set during `./mediabox.sh` (sessions stay active for 7 days; rotate anytime with `./mediabox.sh --set-dozzle-login`, which also invalidates existing sessions).
 - **Glances** (`http://<IP_ADDRESS>:61208`): works immediately with no setup.
 
 ### Homepage
@@ -191,7 +191,7 @@ See [architecture.md](architecture.md#docker-socket-proxy--non-root-hardening) f
 ### Prowlarr (Migrating from Jackett)
 
 - **Auto-wired proxies & `*arr` apps**: `mediabox.py` idempotently registers FlareSolverr (`http://flaresolverr:8191/`, tag `flaresolverr`), Gluetun's authenticated VPN HTTP proxy (`gluetun:8118`, tag `vpn`, credentials from `gluetun/.env`), and `Sonarr`/`Radarr`/`Lidarr` under **Settings → Apps** (`fullSync`, pushing added indexers directly into each `*arr` app). Tag Cloudflare-protected indexers `flaresolverr` and public/ISP-blocked indexers `vpn` (keep VPN-sensitive private trackers untagged; Prowlarr applies one indexer proxy per indexer, and FlareSolverr fetches pages from its own container).
-- **Optional `.env` indexer list**: add comma-separated Prowlarr `definitionName` slugs (lowercase letters, digits, `.`, `_`, or `-`; spaces around commas are ignored) to your gitignored `.env` (preserved across upgrades) to seed missing no-auth indexers idempotently on `./mediabox.sh`, plus an optional `PROWLARR_INDEXER_TAG` (`vpn` or `flaresolverr`) applied to newly added entries:
+- **Optional `.env` indexer list**: add comma-separated Prowlarr `definitionName` slugs (case-insensitive and normalized to lowercase, 1–64 chars starting with a letter or digit, allowed: `a-z`, `0-9`, `.`, `_`, or `-`; spaces around commas and empty segments are ignored, duplicates dropped) to your gitignored `.env` (preserved across upgrades) to seed missing no-auth indexers idempotently on `./mediabox.sh`, plus an optional `PROWLARR_INDEXER_TAG` (`vpn` or `flaresolverr`) applied to newly added entries:
 
   ```env
   PROWLARR_INDEXERS=indexerone,indexertwo,indexerthree

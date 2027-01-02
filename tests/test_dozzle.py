@@ -46,7 +46,11 @@ class TestDozzleValidation(unittest.TestCase):
             dozzle_lib.validate_dozzle_password("s3cr3t! pass@123"),  # gitleaks:allow
             "s3cr3t! pass@123",
         )
-        for bad in ("", "pw\n", "pw\r", "pw\x00", "pw\x1b"):
+        self.assertEqual(
+            dozzle_lib.validate_dozzle_password("a" * 72),  # gitleaks:allow
+            "a" * 72,
+        )
+        for bad in ("", "pw\n", "pw\r", "pw\x00", "pw\x1b", "a" * 73, "é" * 37):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 dozzle_lib.validate_dozzle_password(bad)
 
@@ -66,10 +70,41 @@ class TestDozzleUsersGeneration(unittest.TestCase):
         cmd = run_mock.call_args.args[0]
         self.assertEqual(
             cmd,
-            ["docker", "run", "--rm", "-i", "amir20/dozzle:latest", "generate", "admin", "--name=admin"],
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-i",
+                "--network=none",
+                "amir20/dozzle:latest",
+                "generate",
+                "admin",
+                "--name=admin",
+            ],
         )
         self.assertEqual(run_mock.call_args.kwargs["input"], f"{secret_pw}\n")
         self.assertNotIn(secret_pw, " ".join(cmd))
+
+        # Quoted YAML map keys emitted by Go yaml.v3 for numeric/boolean usernames must be accepted.
+        for user_key, yaml_key in (("1234", '"1234"'), ("true", '"true"'), ("yes", "'yes'")):
+            quoted_yaml = f"users:\n  {yaml_key}:\n    password: {_FAKE_BCRYPT}\n"
+            with mock.patch(
+                "lib.dozzle.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=quoted_yaml, stderr=""),
+            ):
+                self.assertEqual(
+                    dozzle_lib.generate_dozzle_users_yaml(user_key, secret_pw), quoted_yaml
+                )
+
+        # Flow mapping must not match as a user block header.
+        with mock.patch(
+            "lib.dozzle.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                [], 0, stdout=f"users:\n  admin: {{}}\n    password: {_FAKE_BCRYPT}\n", stderr=""
+            ),
+        ):
+            with self.assertRaises(RuntimeError):
+                dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
 
         with mock.patch(
             "lib.dozzle.subprocess.run",
@@ -152,6 +187,7 @@ class TestDozzleUsersGeneration(unittest.TestCase):
             self.assertEqual(target, dozzle_dir / "users.yml")
             self.assertEqual(target.read_text(encoding="utf-8"), _FAKE_USERS_YAML)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+            self.assertEqual(stat.S_IMODE(dozzle_dir.stat().st_mode) & 0o007, 0)
 
             # chown failure must abort rather than widening permissions to 0644.
             dozzle_dir_fail = base / "dozzle-chown-fail"
@@ -219,6 +255,32 @@ class TestDozzleUsersGeneration(unittest.TestCase):
             run_mock.assert_called_once()
             self.assertEqual(existing.read_text(encoding="utf-8"), _FAKE_USERS_YAML)
             self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o640)
+
+    def test_invalidate_dozzle_sessions_removes_regular_file_and_refuses_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dozzle_dir = base / "dozzle"
+            self.assertFalse(dozzle_lib.invalidate_dozzle_sessions(dozzle_dir))
+
+            dozzle_dir.mkdir()
+            self.assertFalse(dozzle_lib.invalidate_dozzle_sessions(dozzle_dir))
+
+            secret_file = dozzle_dir / "session_secret"
+            secret_file.write_text("old-session-secret\n", encoding="utf-8")
+            self.assertTrue(dozzle_lib.invalidate_dozzle_sessions(dozzle_dir))
+            self.assertFalse(secret_file.exists())
+
+            outside = base / "outside"
+            outside.write_text("keep\n", encoding="utf-8")
+            secret_file.symlink_to(outside)
+            with self.assertRaises(RuntimeError):
+                dozzle_lib.invalidate_dozzle_sessions(dozzle_dir)
+            self.assertTrue(outside.exists())
+            secret_file.unlink()
+
+            secret_file.mkdir()
+            with self.assertRaises(RuntimeError):
+                dozzle_lib.invalidate_dozzle_sessions(dozzle_dir)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from unittest import mock
 
 from lib import discovery
 from lib import homepage as homepage_lib
+from lib import prowlarr as prowlarr_lib
 from lib import provision as provision_lib
 
 
@@ -340,6 +341,10 @@ class TestProvisionHelpers(unittest.TestCase):
                         return_value=5,
                     ) as mock_tag,
                     mock.patch(
+                        "lib.provision.prowlarr_lib.has_prowlarr_proxy_for_tag",
+                        return_value=True,
+                    ) as mock_proxy_check,
+                    mock.patch(
                         "lib.provision.prowlarr_lib.ensure_prowlarr_indexers",
                         return_value=(["sample_one"], ["sample_two not found"]),
                     ) as mock_idx,
@@ -361,6 +366,7 @@ class TestProvisionHelpers(unittest.TestCase):
                 )
                 self.assertEqual(mock_app.call_count, 3)
                 mock_tag.assert_called_once_with("http://192.0.2.10:9696", "pr-env", "vpn")
+                mock_proxy_check.assert_called_once_with("http://192.0.2.10:9696", "pr-env", 5)
                 mock_idx.assert_called_once_with(
                     "http://192.0.2.10:9696",
                     "pr-env",
@@ -370,6 +376,127 @@ class TestProvisionHelpers(unittest.TestCase):
                 combined = out.getvalue() + err.getvalue()
                 self.assertNotIn("top-secret-vpn-pw", combined)
                 self.assertIn("sample_two not found", err.getvalue())
+            finally:
+                os.chdir(prev_cwd)
+
+    def test_provision_prowlarr_integrations_fails_closed_sanitizes_tag_uses_last_env_and_short_circuits(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_cwd = Path.cwd()
+            os.chdir(tmp)
+            try:
+                hp_dir = Path("homepage")
+                hp_dir.mkdir()
+                (hp_dir / ".env").write_text(
+                    "HOMEPAGE_VAR_PROWLARR_API_KEY=pr-env\n"
+                    "HOMEPAGE_VAR_SONARR_API_KEY=sn-env\n",
+                    encoding="utf-8",
+                )
+                env_path = Path(".env")
+
+                # 1. Invalid tag with ANSI escape fails closed and sanitizes stderr.
+                env_path.write_text(
+                    "PROWLARR_INDEXERS=sample_one\n"
+                    "PROWLARR_INDEXER_TAG=vpn\x1b[31m!\n",
+                    encoding="utf-8",
+                )
+                err_esc = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                        return_value=None,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_application",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_tag",
+                        side_effect=ValueError("invalid tag"),
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers"
+                    ) as idx_esc,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err_esc),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10", {}, env_path=env_path
+                    )
+                idx_esc.assert_not_called()
+                self.assertNotIn("\x1b", err_esc.getvalue())
+
+                # 2. Missing backing proxy for PROWLARR_INDEXER_TAG fails closed (no seeding).
+                env_path.write_text(
+                    "PROWLARR_INDEXERS=sample_one\n"
+                    "PROWLARR_INDEXER_TAG=\n"
+                    "PROWLARR_INDEXER_TAG=vpn\n",
+                    encoding="utf-8",
+                )
+                err_noproxy = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                        return_value=None,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_application",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_tag",
+                        return_value=5,
+                    ) as tag_last,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.has_prowlarr_proxy_for_tag",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers"
+                    ) as idx_noproxy,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err_noproxy),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10", {}, env_path=env_path
+                    )
+                tag_last.assert_called_once_with("http://192.0.2.10:9696", "pr-env", "vpn")
+                idx_noproxy.assert_not_called()
+                self.assertIn("Warning", err_noproxy.getvalue())
+
+                # 3. Transport failure on first call short-circuits remaining Prowlarr calls.
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        side_effect=prowlarr_lib.ProwlarrTransportError("timed out"),
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials"
+                    ) as vpn_creds_mock,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_application"
+                    ) as app_mock,
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers"
+                    ) as idx_short,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10", {}, env_path=env_path
+                    )
+                vpn_creds_mock.assert_not_called()
+                app_mock.assert_not_called()
+                idx_short.assert_not_called()
             finally:
                 os.chdir(prev_cwd)
 

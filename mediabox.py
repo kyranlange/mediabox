@@ -494,6 +494,27 @@ def _run_discover_keys() -> int:
     return 0
 
 
+def _tighten_dozzle_dir(dozzle_dir: Path, puid: int, pgid: int) -> None:
+    """Apply group-writable non-world-accessible permissions on dozzle/ and warn on failure."""
+    if not migrate.ensure_dir_group_writable(dozzle_dir, puid, pgid):
+        print(
+            f"Warning: could not apply group-writable permissions to {dozzle_dir} "
+            f"(group {pgid}); run: sudo chgrp mediabox '{dozzle_dir}' && sudo chmod 2770 '{dozzle_dir}'.",
+            file=sys.stderr,
+        )
+    try:
+        st = dozzle_dir.lstat()
+        if stat.S_ISDIR(st.st_mode):
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o007:
+                os.chmod(dozzle_dir, mode & ~0o007)
+    except OSError as exc:
+        print(
+            f"Warning: could not strip world permissions on {dozzle_dir} ({exc}).",
+            file=sys.stderr,
+        )
+
+
 def _run_set_dozzle_login() -> int:
     """Set or rotate Dozzle's bcrypt login in dozzle/users.yml and recreate only dozzle."""
     env_path = Path(".env")
@@ -527,13 +548,16 @@ def _run_set_dozzle_login() -> int:
 
     try:
         existing = dozzle_lib.find_dozzle_users_file(dozzle_dir)
-    except (RuntimeError, OSError) as exc:
+        if existing is not None:
+            dozzle_lib.check_dozzle_users_file_mode(existing)
+    except (PermissionError, RuntimeError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     if existing is not None:
         print(f"Existing Dozzle login file {existing} will be replaced.")
 
     username, password = _prompt_dozzle_credentials()
+    print("Generating Dozzle credentials (first run may pull amir20/dozzle:latest)...")
     try:
         written = dozzle_lib.provision_dozzle_users(
             dozzle_dir, username, password, gid=pgid, overwrite=True
@@ -542,12 +566,12 @@ def _run_set_dozzle_login() -> int:
         print(f"Could not configure Dozzle login: {exc}", file=sys.stderr)
         return 1
 
-    migrate.ensure_dir_group_writable(dozzle_dir, puid, pgid)
-    with contextlib.suppress(OSError):
-        if dozzle_dir.is_dir() and not dozzle_dir.is_symlink():
-            mode = stat.S_IMODE(dozzle_dir.stat().st_mode)
-            if mode & 0o007:
-                os.chmod(dozzle_dir, mode & ~0o007)
+    _tighten_dozzle_dir(dozzle_dir, puid, pgid)
+    try:
+        dozzle_lib.invalidate_dozzle_sessions(dozzle_dir)
+    except (RuntimeError, OSError) as exc:
+        print(f"Could not invalidate existing Dozzle sessions: {exc}", file=sys.stderr)
+        return 1
 
     recreate = subprocess.run(
         ["docker", "compose", "up", "-d", "--force-recreate", "dozzle"],
@@ -561,7 +585,9 @@ def _run_set_dozzle_login() -> int:
         )
         return 1
 
-    print(f"Updated Dozzle login in {written} and recreated dozzle.")
+    print(
+        f"Updated Dozzle login in {written}, invalidated existing sessions, and recreated dozzle."
+    )
     return 0
 
 
@@ -868,6 +894,7 @@ def main(argv: list[str] | None = None) -> int:
     if existing_dozzle is None:
         print("Dozzle requires a Web UI login (hashed into dozzle/users.yml).")
         dozzle_user, dozzle_pass = _prompt_dozzle_credentials()
+        print("Generating Dozzle credentials (first run may pull amir20/dozzle:latest)...")
         try:
             dozzle_lib.provision_dozzle_users(
                 Path("dozzle"), dozzle_user, dozzle_pass, gid=pgid
@@ -875,6 +902,7 @@ def main(argv: list[str] | None = None) -> int:
         except (PermissionError, RuntimeError, ValueError, OSError) as exc:
             print(f"Could not configure Dozzle login: {exc}", file=sys.stderr)
             return 1
+        _tighten_dozzle_dir(Path("dozzle"), puid, pgid)
 
     try:
         if (

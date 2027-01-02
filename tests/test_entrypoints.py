@@ -6482,6 +6482,104 @@ class TestPhase1DozzleAuth(unittest.TestCase):
             finally:
                 os.chdir(orig)
 
+    def test_set_dozzle_login_refuses_world_readable_before_prompt_and_invalidates_sessions(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            orig = Path.cwd()
+            (root / ".env").write_text(
+                "IP_ADDRESS=192.168.1.50\nHOSTNAME=nas01\n", encoding="utf-8"
+            )
+            dozzle_dir = root / "dozzle"
+            dozzle_dir.mkdir()
+            users_yml = dozzle_dir / "users.yml"
+            users_yml.write_text("users:\n  admin:\n    password: x\n", encoding="utf-8")
+            os.chmod(users_yml, 0o644)
+            os.chdir(root)
+            try:
+                # World-readable users.yml must abort before prompting or running docker.
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch("mediabox.prompts_lib.prompt_dozzle_credentials") as prompt_mock,
+                    mock.patch.object(
+                        mediabox.dozzle_lib, "provision_dozzle_users"
+                    ) as prov_mock,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", io.StringIO()) as err_wide,
+                ):
+                    rc_wide = mediabox.main(["--set-dozzle-login"])
+                self.assertEqual(rc_wide, 1)
+                prompt_mock.assert_not_called()
+                prov_mock.assert_not_called()
+                self.assertIn("0644", err_wide.getvalue())
+
+                # Successful rotation invalidates session_secret and warns if dir mode fix fails.
+                os.chmod(users_yml, 0o640)
+                os.chmod(dozzle_dir, 0o770)
+                session_secret = dozzle_dir / "session_secret"
+                session_secret.write_text("stale-jwt-key\n", encoding="utf-8")
+                err_warn = io.StringIO()
+                calls: list[list[str]] = []
+                with (
+                    mock.patch.object(mediabox, "REPO_ROOT", root),
+                    mock.patch(
+                        "mediabox.sys_lib.get_user_ids",
+                        return_value=(os.getuid(), os.getgid()),
+                    ),
+                    mock.patch(
+                        "mediabox.prompts_lib.prompt_dozzle_credentials",
+                        return_value=("admin", "pw"),
+                    ),
+                    mock.patch.object(
+                        mediabox.dozzle_lib,
+                        "provision_dozzle_users",
+                        return_value=users_yml,
+                    ),
+                    mock.patch.object(
+                        mediabox.dozzle_lib,
+                        "invalidate_dozzle_sessions",
+                        wraps=mediabox.dozzle_lib.invalidate_dozzle_sessions,
+                    ) as inv_mock,
+                    mock.patch(
+                        "mediabox.migrate.ensure_dir_group_writable", return_value=False
+                    ),
+                    mock.patch(
+                        "mediabox.subprocess.run",
+                        side_effect=lambda args, **_kw: (
+                            calls.append(list(args))
+                            or subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                        ),
+                    ),
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err_warn),
+                ):
+                    rc_ok = mediabox.main(["--set-dozzle-login"])
+
+                self.assertEqual(rc_ok, 0)
+                inv_mock.assert_called_once_with(Path("dozzle"))
+                self.assertFalse(session_secret.exists())
+                self.assertEqual(
+                    calls,
+                    [["docker", "compose", "up", "-d", "--force-recreate", "dozzle"]],
+                )
+                self.assertIn("Warning", err_warn.getvalue())
+            finally:
+                os.chdir(orig)
+
+        readme_text = (Path(__file__).resolve().parent.parent / "README.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("session", readme_text.split("--set-dozzle-login", 1)[1].split("\n", 1)[0].lower() + readme_text.split("**Dozzle**", 1)[1].split("\n", 1)[0].lower())
+        prowlarr_section = readme_text.split("PROWLARR_INDEXERS", 1)[0].rsplit("\n-", 1)[1] + readme_text.split("PROWLARR_INDEXERS", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("64", prowlarr_section)
+        self.assertIn("case-insensitive", prowlarr_section.lower())
+        self.assertIn("letter or digit", prowlarr_section.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

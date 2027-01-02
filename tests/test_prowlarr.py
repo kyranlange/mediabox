@@ -393,6 +393,156 @@ class TestProwlarrIntegrations(unittest.TestCase):
         self.assertEqual(payload["appProfileId"], 1)
         self.assertEqual(payload["tags"], [5])
 
+    def test_non_list_get_responses_and_bool_tag_ids_raise_errors(self) -> None:
+        # Non-list responses on list endpoints must raise RuntimeError rather than POSTing.
+        def fake_non_list(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = timeout
+            if req.get_method() == "POST":
+                raise AssertionError(f"Unexpected POST to {req.full_url}")
+            path = urllib.parse.urlsplit(req.full_url).path
+            if path == "/api/v1/indexer":
+                return _FakeResponse({"error": "unexpected"})
+            return _FakeResponse({"error": "unexpected"})
+
+        with mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_non_list):
+            with self.assertRaises(RuntimeError):
+                prowlarr_lib.ensure_prowlarr_tag("http://prowlarr:9696", "pr-key", "vpn")
+            with self.assertRaises(RuntimeError):
+                prowlarr_lib.ensure_prowlarr_flaresolverr_proxy("http://prowlarr:9696", "pr-key")
+            with self.assertRaises(RuntimeError):
+                prowlarr_lib.ensure_prowlarr_vpn_http_proxy(
+                    "http://prowlarr:9696", "pr-key", username="u", password="p"
+                )
+            with self.assertRaises(RuntimeError):
+                prowlarr_lib.ensure_prowlarr_application(
+                    "http://prowlarr:9696",
+                    "pr-key",
+                    "Sonarr",
+                    app_url="http://sonarr:8989",
+                    app_api_key="sn",
+                )
+            with self.assertRaises(RuntimeError):
+                prowlarr_lib.ensure_prowlarr_indexers("http://prowlarr:9696", "pr-key", ("alpha",))
+
+        # Non-list /api/v1/indexer/schema must raise RuntimeError instead of per-item warnings.
+        def fake_non_list_schema(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = timeout
+            path = urllib.parse.urlsplit(req.full_url).path
+            if path == "/api/v1/indexer":
+                return _FakeResponse([])
+            return _FakeResponse({"error": "bad schema"})
+
+        with (
+            mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_non_list_schema),
+            self.assertRaises(RuntimeError),
+        ):
+            prowlarr_lib.ensure_prowlarr_indexers("http://prowlarr:9696", "pr-key", ("alpha",))
+
+        # bool tag IDs must be rejected (isinstance(True, int) is True in Python).
+        def fake_bool_tag(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = (req, timeout)
+            return _FakeResponse([{"id": True, "label": "vpn"}])
+
+        with (
+            mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_bool_tag),
+            self.assertRaises(RuntimeError),
+        ):
+            prowlarr_lib.ensure_prowlarr_tag("http://prowlarr:9696", "pr-key", "vpn")
+
+        with self.assertRaises(ValueError):
+            prowlarr_lib.ensure_prowlarr_indexers(
+                "http://prowlarr:9696", "pr-key", ("alpha",), tag_ids=(True,)
+            )
+
+    def test_has_prowlarr_proxy_for_tag_checks_backing_proxy_tags(self) -> None:
+        with mock.patch(
+            "lib.prowlarr._open_prowlarr_request",
+            return_value=_FakeResponse([{"implementation": "Http", "tags": [True, 9]}]),
+        ):
+            self.assertFalse(
+                prowlarr_lib.has_prowlarr_proxy_for_tag("http://prowlarr:9696", "pr-key", 1)
+            )
+            self.assertTrue(
+                prowlarr_lib.has_prowlarr_proxy_for_tag("http://prowlarr:9696", "pr-key", 9)
+            )
+
+        with (
+            mock.patch(
+                "lib.prowlarr._open_prowlarr_request",
+                return_value=_FakeResponse({"error": "bad"}),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            prowlarr_lib.has_prowlarr_proxy_for_tag("http://prowlarr:9696", "pr-key", 9)
+
+    def test_read_gluetun_http_proxy_credentials_uses_last_line_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gluetun_dir = Path(tmp) / "gluetun"
+            gluetun_dir.mkdir()
+            env_file = gluetun_dir / ".env"
+            env_file.write_text(
+                "HTTPPROXY_USER=mediabox\n"
+                "HTTPPROXY_PASSWORD=\n"
+                "HTTPPROXY_PASSWORD=realpw\n",
+                encoding="utf-8",
+            )
+            os.chmod(env_file, 0o600)
+            self.assertEqual(
+                prowlarr_lib.read_gluetun_http_proxy_credentials(gluetun_dir),
+                ("mediabox", "realpw"),
+            )
+
+            env_file.write_text(
+                "HTTPPROXY_USER=mediabox\n"
+                "HTTPPROXY_PASSWORD=oldpw\n"
+                "HTTPPROXY_PASSWORD=\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(prowlarr_lib.read_gluetun_http_proxy_credentials(gluetun_dir))
+
+    def test_wait_for_prowlarr_ready_and_transport_error_type(self) -> None:
+        calls = 0
+
+        def fake_flaky(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            nonlocal calls
+            _ = (req, timeout)
+            calls += 1
+            if calls == 1:
+                raise TimeoutError("timed out")
+            return _FakeResponse({"version": "1.0"}, status=200)
+
+        with (
+            mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_flaky),
+            mock.patch("lib.prowlarr.time.sleep") as sleep_mock,
+        ):
+            self.assertTrue(
+                prowlarr_lib.wait_for_prowlarr_ready(
+                    "http://prowlarr:9696", "pr-key", timeout=5.0, interval=0.1
+                )
+            )
+        self.assertEqual(calls, 2)
+        sleep_mock.assert_called_once()
+
+        with (
+            mock.patch(
+                "lib.prowlarr._open_prowlarr_request",
+                return_value=_FakeResponse(None, status=401),
+            ),
+            mock.patch("lib.prowlarr.time.sleep") as sleep_unauth,
+        ):
+            self.assertFalse(
+                prowlarr_lib.wait_for_prowlarr_ready(
+                    "http://prowlarr:9696", "pr-key", timeout=5.0, interval=0.1
+                )
+            )
+        sleep_unauth.assert_not_called()
+
+        with (
+            mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=OSError("down")),
+            self.assertRaises(prowlarr_lib.ProwlarrTransportError),
+        ):
+            prowlarr_lib.ensure_prowlarr_tag("http://prowlarr:9696", "pr-key", "vpn")
+
 
 if __name__ == "__main__":
     unittest.main()

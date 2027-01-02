@@ -931,12 +931,32 @@ def _resolve_service_api_key(
     return hp_vals[-1] if hp_vals else ""
 
 
-def provision_bazarr_defaults(locip: str, discovered_keys: dict[str, str]) -> list[str]:
+def _read_last_env_var(env_path: Path, key: str) -> str | None:
+    """Return the last KEY=... value from env_path, matching Compose dotenv semantics."""
+    vals = env_lib.read_env_values(env_path, key)
+    return vals[-1] if vals else None
+
+
+def provision_bazarr_defaults(
+    locip: str,
+    discovered_keys: dict[str, str],
+    *,
+    ready_timeout: float = 0.0,
+) -> list[str]:
     """Idempotently configure Bazarr Sonarr/Radarr links, English profile, and defaults."""
     bazarr_key = _resolve_service_api_key(
         discovered_keys, "bazarr", "HOMEPAGE_VAR_BAZARR_API_KEY"
     )
     if not bazarr_key:
+        return []
+    base_url = f"http://{locip}:6767"
+    if ready_timeout > 0 and not bazarr_lib.wait_for_bazarr_ready(
+        base_url, bazarr_key, timeout=ready_timeout
+    ):
+        print(
+            f"Warning: Bazarr was not ready at {base_url}; skipping default configuration.",
+            file=sys.stderr,
+        )
         return []
     sonarr_key = _resolve_service_api_key(
         discovered_keys, "sonarr", "HOMEPAGE_VAR_SONARR_API_KEY"
@@ -946,7 +966,7 @@ def provision_bazarr_defaults(locip: str, discovered_keys: dict[str, str]) -> li
     )
     try:
         configured = bazarr_lib.ensure_bazarr_defaults(
-            f"http://{locip}:6767",
+            base_url,
             bazarr_key,
             sonarr_api_key=sonarr_key,
             radarr_api_key=radarr_key,
@@ -965,6 +985,7 @@ def provision_prowlarr_integrations(
     *,
     env_path: Path = Path(".env"),
     gluetun_dir: Path = Path("gluetun"),
+    ready_timeout: float = 0.0,
 ) -> None:
     """Idempotently configure Prowlarr proxies, *arr apps, and opt-in .env indexers."""
     prowlarr_key = _resolve_service_api_key(
@@ -974,9 +995,25 @@ def provision_prowlarr_integrations(
         return
 
     base_url = f"http://{locip}:9696"
+    if ready_timeout > 0 and not prowlarr_lib.wait_for_prowlarr_ready(
+        base_url, prowlarr_key, timeout=ready_timeout
+    ):
+        print(
+            f"Warning: Prowlarr was not ready at {base_url}; skipping automated configuration.",
+            file=sys.stderr,
+        )
+        return
+
     try:
         if prowlarr_lib.ensure_prowlarr_flaresolverr_proxy(base_url, prowlarr_key):
             print("Configured FlareSolverr indexer proxy in Prowlarr (tag: flaresolverr).")
+    except prowlarr_lib.ProwlarrTransportError as exc:
+        print(
+            f"Warning: could not configure FlareSolverr proxy in Prowlarr ({exc}); "
+            "skipping remaining Prowlarr steps.",
+            file=sys.stderr,
+        )
+        return
     except (RuntimeError, ValueError, OSError) as exc:
         print(
             f"Warning: could not configure FlareSolverr proxy in Prowlarr ({exc}).",
@@ -998,6 +1035,13 @@ def provision_prowlarr_integrations(
                 password=vpn_pass,
             ):
                 print("Configured Gluetun VPN HTTP proxy in Prowlarr (tag: vpn).")
+        except prowlarr_lib.ProwlarrTransportError as exc:
+            print(
+                f"Warning: could not configure Gluetun VPN proxy in Prowlarr ({exc}); "
+                "skipping remaining Prowlarr steps.",
+                file=sys.stderr,
+            )
+            return
         except (RuntimeError, ValueError, OSError) as exc:
             print(
                 f"Warning: could not configure Gluetun VPN proxy in Prowlarr ({exc}).",
@@ -1021,13 +1065,20 @@ def provision_prowlarr_integrations(
                 app_api_key=app_key,
             ):
                 print(f"Connected {impl} (fullSync) in Prowlarr.")
+        except prowlarr_lib.ProwlarrTransportError as exc:
+            print(
+                f"Warning: could not connect {impl} in Prowlarr ({exc}); "
+                "skipping remaining Prowlarr steps.",
+                file=sys.stderr,
+            )
+            return
         except (RuntimeError, ValueError, OSError) as exc:
             print(
                 f"Warning: could not connect {impl} in Prowlarr ({exc}).",
                 file=sys.stderr,
             )
 
-    raw_indexers = env_lib.read_env_var(env_path, "PROWLARR_INDEXERS")
+    raw_indexers = _read_last_env_var(env_path, "PROWLARR_INDEXERS")
     try:
         indexer_defs = prowlarr_lib.parse_prowlarr_indexers_env(raw_indexers)
     except ValueError as exc:
@@ -1037,15 +1088,37 @@ def provision_prowlarr_integrations(
         return
 
     tag_ids: tuple[int, ...] = ()
-    raw_tag = (env_lib.read_env_var(env_path, "PROWLARR_INDEXER_TAG") or "").strip()
+    raw_tag = (_read_last_env_var(env_path, "PROWLARR_INDEXER_TAG") or "").strip()
     if raw_tag:
+        safe_tag = sys_lib.sanitize_terminal_text(raw_tag)
         try:
-            tag_ids = (prowlarr_lib.ensure_prowlarr_tag(base_url, prowlarr_key, raw_tag),)
+            tag_id = prowlarr_lib.ensure_prowlarr_tag(base_url, prowlarr_key, raw_tag)
         except (RuntimeError, ValueError, OSError) as exc:
             print(
-                f"Warning: could not ensure Prowlarr indexer tag '{raw_tag}' ({exc}).",
+                f"Warning: could not ensure Prowlarr indexer tag '{safe_tag}' ({exc}); "
+                "skipping PROWLARR_INDEXERS to avoid untagged direct seeding.",
                 file=sys.stderr,
             )
+            return
+        # Fail closed when no indexer proxy carries the requested tag so Prowlarr
+        # cannot silently route newly seeded indexers over the direct host IP.
+        try:
+            has_proxy = prowlarr_lib.has_prowlarr_proxy_for_tag(base_url, prowlarr_key, tag_id)
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(
+                f"Warning: could not verify proxy for Prowlarr tag '{safe_tag}' ({exc}); "
+                "skipping PROWLARR_INDEXERS.",
+                file=sys.stderr,
+            )
+            return
+        if not has_proxy:
+            print(
+                f"Warning: skipping PROWLARR_INDEXERS because no Prowlarr indexer proxy "
+                f"carries tag '{safe_tag}'.",
+                file=sys.stderr,
+            )
+            return
+        tag_ids = (tag_id,)
 
     try:
         added, warnings = prowlarr_lib.ensure_prowlarr_indexers(
@@ -1381,8 +1454,12 @@ def configure_post_launch(
 
     # Idempotently configure Bazarr (Sonarr/Radarr links, English profile, free providers)
     # and Prowlarr (FlareSolverr/VPN proxies, *arr fullSync apps, opt-in PROWLARR_INDEXERS).
-    provision_bazarr_defaults(locip, discovered_keys)
-    provision_prowlarr_integrations(locip, discovered_keys)
+    provision_bazarr_defaults(
+        locip, discovered_keys, ready_timeout=api_discovery_wait_timeout
+    )
+    provision_prowlarr_integrations(
+        locip, discovered_keys, ready_timeout=api_discovery_wait_timeout
+    )
 
     # Run Syncthing folder provisioning after Immich readiness so fresh installs
     # have ${PHOTODIR}/library/.immich initialized before registering immich-library.

@@ -6,6 +6,7 @@ import http.client
 import json
 import re
 import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -105,6 +106,20 @@ def _open_prowlarr_request(req: urllib.request.Request, *, timeout: float) -> An
     return urllib.request.build_opener(_NoRedirectHandler()).open(req, timeout=timeout)
 
 
+class ProwlarrTransportError(RuntimeError):
+    """Raised when Prowlarr cannot be reached or times out over the network."""
+
+
+def _is_int_id(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _require_list(value: Any, path: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise RuntimeError(f"Prowlarr {path} returned a non-list payload.")
+    return value
+
+
 def _prowlarr_json(
     base_url: str,
     api_key: str,
@@ -137,10 +152,59 @@ def _prowlarr_json(
                 raise RuntimeError(f"{method} {path} returned HTTP {status}")
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw.strip() else None
-    except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError) as exc:
+    except urllib.error.HTTPError as exc:
         raise RuntimeError(
             f"Prowlarr {method} {path} failed: {_redact_secrets(str(exc), all_secrets)}"
         ) from exc
+    except (OSError, urllib.error.URLError, http.client.HTTPException) as exc:
+        raise ProwlarrTransportError(
+            f"Prowlarr {method} {path} failed: {_redact_secrets(str(exc), all_secrets)}"
+        ) from exc
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Prowlarr {method} {path} failed: {_redact_secrets(str(exc), all_secrets)}"
+        ) from exc
+
+
+def wait_for_prowlarr_ready(
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: float = 20.0,
+    interval: float = 1.0,
+) -> bool:
+    """Poll Prowlarr's /api/v1/system/status endpoint until ready, failing fast on 401/403."""
+    try:
+        clean_base = _validate_http_url("Prowlarr URL", base_url)
+        clean_key = _validate_secret("Prowlarr API key", api_key)
+    except ValueError:
+        return False
+
+    status_url = f"{clean_base}/api/v1/system/status"
+    deadline = time.monotonic() + max(0.0, timeout)
+    req_timeout = min(5.0, max(1.0, timeout))
+    while True:
+        # clean_base scheme is restricted to http/https by _validate_http_url above.
+        req = urllib.request.Request(  # noqa: S310
+            status_url, headers={"X-Api-Key": clean_key}, method="GET"
+        )
+        try:
+            with _open_prowlarr_request(req, timeout=req_timeout) as resp:
+                status = int(getattr(resp, "status", 0))
+                if 200 <= status < 300:
+                    return True
+                if status in (401, 403):
+                    return False
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                return False
+        except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError):
+            pass
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(interval, remaining))
 
 
 def _set_field(payload: dict[str, Any], name: str, value: Any) -> None:
@@ -187,8 +251,11 @@ def read_gluetun_http_proxy_credentials(
     if stat.S_ISLNK(file_st.st_mode) or not stat.S_ISREG(file_st.st_mode):
         raise RuntimeError(f"{env_file} exists and is not a regular file.")
 
-    user = (env_lib.read_env_var(env_file, "HTTPPROXY_USER") or "").strip()
-    password = env_lib.read_env_var(env_file, "HTTPPROXY_PASSWORD") or ""
+    # Follow Docker Compose dotenv last-line-wins semantics without discarding blanks.
+    user_vals = env_lib.read_env_values(env_file, "HTTPPROXY_USER")
+    pass_vals = env_lib.read_env_values(env_file, "HTTPPROXY_PASSWORD")
+    user = (user_vals[-1] if user_vals else "").strip()
+    password = pass_vals[-1] if pass_vals else ""
     if not user or not password:
         return None
     if _has_control_chars(user) or _has_control_chars(password):
@@ -206,17 +273,19 @@ def ensure_prowlarr_tag(
 ) -> int:
     """Idempotently fetch or create a lowercase Prowlarr tag and return its integer ID."""
     clean_label = _validate_tag_label(label)
-    existing = _prowlarr_json(
-        base_url, api_key, "GET", "/api/v1/tag", timeout=timeout, secrets=secrets
+    existing = _require_list(
+        _prowlarr_json(
+            base_url, api_key, "GET", "/api/v1/tag", timeout=timeout, secrets=secrets
+        ),
+        "/api/v1/tag",
     )
-    if isinstance(existing, list):
-        for item in existing:
-            if (
-                isinstance(item, dict)
-                and str(item.get("label", "")).strip().lower() == clean_label
-                and isinstance(item.get("id"), int)
-            ):
-                return item["id"]
+    for item in existing:
+        if (
+            isinstance(item, dict)
+            and str(item.get("label", "")).strip().lower() == clean_label
+            and _is_int_id(item.get("id"))
+        ):
+            return item["id"]
 
     created = _prowlarr_json(
         base_url,
@@ -227,9 +296,32 @@ def ensure_prowlarr_tag(
         timeout=timeout,
         secrets=secrets,
     )
-    if not isinstance(created, dict) or not isinstance(created.get("id"), int):
+    if not isinstance(created, dict) or not _is_int_id(created.get("id")):
         raise RuntimeError(f"Prowlarr did not return a valid tag ID for '{clean_label}'.")
     return created["id"]
+
+
+def has_prowlarr_proxy_for_tag(
+    base_url: str,
+    api_key: str,
+    tag_id: int,
+    *,
+    timeout: float = 10.0,
+) -> bool:
+    """Return True when at least one Prowlarr indexer proxy carries tag_id."""
+    if not _is_int_id(tag_id):
+        raise ValueError(f"Invalid Prowlarr tag ID: {tag_id!r}")
+    existing = _require_list(
+        _prowlarr_json(base_url, api_key, "GET", "/api/v1/indexerproxy", timeout=timeout),
+        "/api/v1/indexerproxy",
+    )
+    for item in existing:
+        if not isinstance(item, dict):
+            continue
+        tags = item.get("tags")
+        if isinstance(tags, list) and any(_is_int_id(t) and t == tag_id for t in tags):
+            return True
+    return False
 
 
 def ensure_prowlarr_flaresolverr_proxy(
@@ -247,20 +339,23 @@ def ensure_prowlarr_flaresolverr_proxy(
     if isinstance(request_timeout, bool) or not 1 <= request_timeout <= 180:
         raise ValueError(f"Invalid FlareSolverr requestTimeout: {request_timeout!r}")
 
-    existing = _prowlarr_json(base_url, api_key, "GET", "/api/v1/indexerproxy", timeout=timeout)
-    if isinstance(existing, list) and any(
+    existing = _require_list(
+        _prowlarr_json(base_url, api_key, "GET", "/api/v1/indexerproxy", timeout=timeout),
+        "/api/v1/indexerproxy",
+    )
+    if any(
         isinstance(item, dict) and str(item.get("implementation", "")).lower() == "flaresolverr"
         for item in existing
     ):
         return False
 
     tag_id = ensure_prowlarr_tag(base_url, api_key, tag_label, timeout=timeout)
-    schemas = _prowlarr_json(
-        base_url, api_key, "GET", "/api/v1/indexerproxy/schema", timeout=timeout
+    schemas = _require_list(
+        _prowlarr_json(base_url, api_key, "GET", "/api/v1/indexerproxy/schema", timeout=timeout),
+        "/api/v1/indexerproxy/schema",
     )
     template = None
-    if isinstance(schemas, list):
-        for item in schemas:
+    for item in schemas:
             if (
                 isinstance(item, dict)
                 and str(item.get("implementation", "")).lower() == "flaresolverr"
@@ -307,44 +402,48 @@ def ensure_prowlarr_vpn_http_proxy(
     if _has_control_chars(password):
         raise ValueError("Invalid proxy password: contains control characters.")
 
-    existing = _prowlarr_json(
-        base_url,
-        api_key,
-        "GET",
+    existing = _require_list(
+        _prowlarr_json(
+            base_url,
+            api_key,
+            "GET",
+            "/api/v1/indexerproxy",
+            timeout=timeout,
+            secrets=(password,),
+        ),
         "/api/v1/indexerproxy",
-        timeout=timeout,
-        secrets=(password,),
     )
-    if isinstance(existing, list):
-        for item in existing:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("implementation", "")).lower() != "http":
-                continue
-            fmap = _get_fields_map(item)
-            existing_host = str(fmap.get("host") or "").strip().lower()
-            existing_port = fmap.get("port")
-            try:
-                parsed_port = int(existing_port) if existing_port is not None else -1
-            except (TypeError, ValueError):
-                parsed_port = -1
-            if existing_host == clean_host.lower() and parsed_port == clean_port:
-                return False
+    for item in existing:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("implementation", "")).lower() != "http":
+            continue
+        fmap = _get_fields_map(item)
+        existing_host = str(fmap.get("host") or "").strip().lower()
+        existing_port = fmap.get("port")
+        try:
+            parsed_port = int(existing_port) if existing_port is not None else -1
+        except (TypeError, ValueError):
+            parsed_port = -1
+        if existing_host == clean_host.lower() and parsed_port == clean_port:
+            return False
 
     tag_id = ensure_prowlarr_tag(
         base_url, api_key, tag_label, timeout=timeout, secrets=(password,)
     )
-    schemas = _prowlarr_json(
-        base_url,
-        api_key,
-        "GET",
+    schemas = _require_list(
+        _prowlarr_json(
+            base_url,
+            api_key,
+            "GET",
+            "/api/v1/indexerproxy/schema",
+            timeout=timeout,
+            secrets=(password,),
+        ),
         "/api/v1/indexerproxy/schema",
-        timeout=timeout,
-        secrets=(password,),
     )
     template = None
-    if isinstance(schemas, list):
-        for item in schemas:
+    for item in schemas:
             if isinstance(item, dict) and str(item.get("implementation", "")).lower() == "http":
                 template = item
                 break
@@ -391,32 +490,37 @@ def ensure_prowlarr_application(
     clean_prowlarr_url = _validate_http_url("Prowlarr internal URL", prowlarr_url)
     clean_app_key = _validate_secret(f"{canonical_impl} API key", app_api_key)
 
-    existing = _prowlarr_json(
-        base_url,
-        api_key,
-        "GET",
+    existing = _require_list(
+        _prowlarr_json(
+            base_url,
+            api_key,
+            "GET",
+            "/api/v1/applications",
+            timeout=timeout,
+            secrets=(clean_app_key,),
+        ),
         "/api/v1/applications",
-        timeout=timeout,
-        secrets=(clean_app_key,),
     )
-    if isinstance(existing, list) and any(
+    if any(
         isinstance(item, dict)
         and str(item.get("implementation", "")).lower() == canonical_impl.lower()
         for item in existing
     ):
         return False
 
-    schemas = _prowlarr_json(
-        base_url,
-        api_key,
-        "GET",
+    schemas = _require_list(
+        _prowlarr_json(
+            base_url,
+            api_key,
+            "GET",
+            "/api/v1/applications/schema",
+            timeout=timeout,
+            secrets=(clean_app_key,),
+        ),
         "/api/v1/applications/schema",
-        timeout=timeout,
-        secrets=(clean_app_key,),
     )
     template = None
-    if isinstance(schemas, list):
-        for item in schemas:
+    for item in schemas:
             if (
                 isinstance(item, dict)
                 and str(item.get("implementation", "")).lower() == canonical_impl.lower()
@@ -494,37 +598,46 @@ def ensure_prowlarr_indexers(
     if not requested:
         return [], []
 
-    clean_tags = [tid for tid in tag_ids if not isinstance(tid, bool) and isinstance(tid, int)]
-    existing = _prowlarr_json(base_url, api_key, "GET", "/api/v1/indexer", timeout=timeout)
+    clean_tags: list[int] = []
+    for tid in tag_ids:
+        if not _is_int_id(tid):
+            raise ValueError(f"Invalid Prowlarr tag ID: {tid!r}")
+        clean_tags.append(tid)
+
+    existing = _require_list(
+        _prowlarr_json(base_url, api_key, "GET", "/api/v1/indexer", timeout=timeout),
+        "/api/v1/indexer",
+    )
     present_names: set[str] = set()
-    if isinstance(existing, list):
-        for item in existing:
-            if not isinstance(item, dict):
-                continue
-            def_name = str(item.get("definitionName") or "").strip().lower()
-            name = str(item.get("name") or "").strip().lower()
-            if def_name:
-                present_names.add(def_name)
-            if name:
-                present_names.add(name)
+    for item in existing:
+        if not isinstance(item, dict):
+            continue
+        def_name = str(item.get("definitionName") or "").strip().lower()
+        name = str(item.get("name") or "").strip().lower()
+        if def_name:
+            present_names.add(def_name)
+        if name:
+            present_names.add(name)
 
     missing = [item for item in requested if item not in present_names]
     if not missing:
         return [], []
 
-    schemas = _prowlarr_json(base_url, api_key, "GET", "/api/v1/indexer/schema", timeout=timeout)
+    schemas = _require_list(
+        _prowlarr_json(base_url, api_key, "GET", "/api/v1/indexer/schema", timeout=timeout),
+        "/api/v1/indexer/schema",
+    )
     by_def: dict[str, dict[str, Any]] = {}
     by_name: dict[str, dict[str, Any]] = {}
-    if isinstance(schemas, list):
-        for item in schemas:
-            if not isinstance(item, dict):
-                continue
-            def_name = str(item.get("definitionName") or "").strip().lower()
-            name = str(item.get("name") or "").strip().lower()
-            if def_name and def_name not in by_def:
-                by_def[def_name] = item
-            if name and name not in by_name:
-                by_name[name] = item
+    for item in schemas:
+        if not isinstance(item, dict):
+            continue
+        def_name = str(item.get("definitionName") or "").strip().lower()
+        name = str(item.get("name") or "").strip().lower()
+        if def_name and def_name not in by_def:
+            by_def[def_name] = item
+        if name and name not in by_name:
+            by_name[name] = item
 
     added: list[str] = []
     warnings: list[str] = []
