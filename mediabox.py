@@ -903,9 +903,7 @@ def main(argv: list[str] | None = None) -> int:
         dozzle_user, dozzle_pass = _prompt_dozzle_credentials()
         print("Generating Dozzle credentials (first run may pull amir20/dozzle:latest)...")
         try:
-            dozzle_lib.provision_dozzle_users(
-                Path("dozzle"), dozzle_user, dozzle_pass, gid=pgid
-            )
+            dozzle_lib.provision_dozzle_users(Path("dozzle"), dozzle_user, dozzle_pass, gid=pgid)
         except (PermissionError, RuntimeError, ValueError, OSError) as exc:
             print(f"Could not configure Dozzle login: {exc}", file=sys.stderr)
             return 1

@@ -122,10 +122,12 @@ in `README.md` (with technical internals in `architecture.md`); the stack is def
 
 ### Workflow
 
-1. **Validate every change before finishing** — never claim a script or config works without
-   checking it: compile edited Python scripts (`python3 -m py_compile`), run unit tests
-   (`python3 -m unittest discover -s tests -v`), parse all edited YAML files, and run
-   `docker compose config -q` when Docker is available.
+1. **Validate every change before finishing** — always run `dagger check` (covers Python 3.12
+   tests + coverage, Ruff lint/format, Mypy, ShellCheck, Gitleaks, YAML, and
+   `docker compose config -q`; auto-format with
+   `dagger generate -y 'dag://#RuffProject.format&ruff-project=.'`). Never skip `dagger check`
+   because a sandbox blocks container-engine access; retry outside the sandbox instead. Use the
+   manual commands in `## Setup` only when Dagger or Docker is genuinely unavailable on the host.
 2. **Tests first for testable logic.** Run `python3 -m unittest discover -s tests -v` after editing
    helper logic in `lib/`; when adding tests or non-trivial script logic, write the failing test
    first, run it, show the failure, and **stop for the user's approval before writing production

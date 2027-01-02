@@ -292,9 +292,7 @@ def get_prowlarr_tag_id(
     """Return the integer ID for an existing lowercase Prowlarr tag, or None if absent."""
     clean_label = _validate_tag_label(label)
     existing = _require_list(
-        _prowlarr_json(
-            base_url, api_key, "GET", "/api/v1/tag", timeout=timeout, secrets=secrets
-        ),
+        _prowlarr_json(base_url, api_key, "GET", "/api/v1/tag", timeout=timeout, secrets=secrets),
         "/api/v1/tag",
     )
     for item in existing:
@@ -395,10 +393,7 @@ def ensure_prowlarr_flaresolverr_proxy(
     )
     template = None
     for item in schemas:
-        if (
-            isinstance(item, dict)
-            and str(item.get("implementation", "")).lower() == "flaresolverr"
-        ):
+        if isinstance(item, dict) and str(item.get("implementation", "")).lower() == "flaresolverr":
             template = item
             break
     if template is None:
@@ -467,9 +462,7 @@ def ensure_prowlarr_vpn_http_proxy(
         if existing_host == clean_host.lower() and parsed_port == clean_port:
             return False
 
-    tag_id = ensure_prowlarr_tag(
-        base_url, api_key, tag_label, timeout=timeout, secrets=(password,)
-    )
+    tag_id = ensure_prowlarr_tag(base_url, api_key, tag_label, timeout=timeout, secrets=(password,))
     schemas = _require_list(
         _prowlarr_json(
             base_url,
@@ -722,9 +715,7 @@ def ensure_prowlarr_indexers(
             )
             added.append(def_key)
         except ProwlarrTransportError as exc:
-            raise ProwlarrTransportError(
-                str(exc), added=added, warnings=warnings
-            ) from exc
+            raise ProwlarrTransportError(str(exc), added=added, warnings=warnings) from exc
         except RuntimeError as exc:
             warnings.append(f"Could not add Prowlarr indexer '{def_key}': {exc}")
 

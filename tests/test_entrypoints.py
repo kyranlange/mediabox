@@ -6506,9 +6506,7 @@ class TestPhase1DozzleAuth(unittest.TestCase):
                         return_value=(os.getuid(), os.getgid()),
                     ),
                     mock.patch("mediabox.prompts_lib.prompt_dozzle_credentials") as prompt_mock,
-                    mock.patch.object(
-                        mediabox.dozzle_lib, "provision_dozzle_users"
-                    ) as prov_mock,
+                    mock.patch.object(mediabox.dozzle_lib, "provision_dozzle_users") as prov_mock,
                     mock.patch("sys.stdout", io.StringIO()),
                     mock.patch("sys.stderr", io.StringIO()) as err_wide,
                 ):
@@ -6545,9 +6543,7 @@ class TestPhase1DozzleAuth(unittest.TestCase):
                         "invalidate_dozzle_sessions",
                         wraps=mediabox.dozzle_lib.invalidate_dozzle_sessions,
                     ) as inv_mock,
-                    mock.patch(
-                        "mediabox.migrate.ensure_dir_group_writable", return_value=False
-                    ),
+                    mock.patch("mediabox.migrate.ensure_dir_group_writable", return_value=False),
                     mock.patch(
                         "mediabox.subprocess.run",
                         side_effect=lambda args, **_kw: (
@@ -6574,8 +6570,15 @@ class TestPhase1DozzleAuth(unittest.TestCase):
         readme_text = (Path(__file__).resolve().parent.parent / "README.md").read_text(
             encoding="utf-8"
         )
-        self.assertIn("session", readme_text.split("--set-dozzle-login", 1)[1].split("\n", 1)[0].lower() + readme_text.split("**Dozzle**", 1)[1].split("\n", 1)[0].lower())
-        prowlarr_section = readme_text.split("PROWLARR_INDEXERS", 1)[0].rsplit("\n-", 1)[1] + readme_text.split("PROWLARR_INDEXERS", 1)[1].split("\n\n", 1)[0]
+        self.assertIn(
+            "session",
+            readme_text.split("--set-dozzle-login", 1)[1].split("\n", 1)[0].lower()
+            + readme_text.split("**Dozzle**", 1)[1].split("\n", 1)[0].lower(),
+        )
+        prowlarr_section = (
+            readme_text.split("PROWLARR_INDEXERS", 1)[0].rsplit("\n-", 1)[1]
+            + readme_text.split("PROWLARR_INDEXERS", 1)[1].split("\n\n", 1)[0]
+        )
         self.assertIn("64", prowlarr_section)
         self.assertIn("case-insensitive", prowlarr_section.lower())
         self.assertIn("letter or digit", prowlarr_section.lower())
@@ -6607,9 +6610,7 @@ class TestPhase1DozzleAuth(unittest.TestCase):
                         return_value=(os.getuid(), os.getgid()),
                     ),
                     mock.patch("mediabox.prompts_lib.prompt_dozzle_credentials") as prompt_mock,
-                    mock.patch.object(
-                        mediabox.dozzle_lib, "provision_dozzle_users"
-                    ) as prov_mock,
+                    mock.patch.object(mediabox.dozzle_lib, "provision_dozzle_users") as prov_mock,
                     mock.patch("sys.stdout", io.StringIO()),
                     mock.patch("sys.stderr", io.StringIO()) as err_secret,
                 ):

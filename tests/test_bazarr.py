@@ -89,7 +89,9 @@ class TestBazarrProvisioning(unittest.TestCase):
             ["Sonarr", "Radarr", "English subtitle profile", "default subtitle providers"],
         )
         settings_posts = [
-            item for item in requests_seen if item[0] == "POST" and item[1] == "/api/system/settings"
+            item
+            for item in requests_seen
+            if item[0] == "POST" and item[1] == "/api/system/settings"
         ]
         self.assertEqual(len(settings_posts), 1)
         _method, _path, content_type, body = settings_posts[0]
@@ -237,20 +239,24 @@ class TestBazarrProvisioning(unittest.TestCase):
             bazarr_lib.ensure_bazarr_defaults("http://bazarr:6767", "bz\nkey")
         with self.assertRaises(ValueError):
             bazarr_lib.ensure_bazarr_defaults(
-                "http://bazarr:6767", "bz-key", sonarr_api_key="sn\rkey"
+                "http://bazarr:6767",
+                "bz-key",
+                sonarr_api_key="sn\rkey",  # gitleaks:allow
             )
 
-        with mock.patch(
-            "lib.bazarr._open_bazarr_request",
-            side_effect=OSError("boom bazarr-secret sonarr-secret radarr-secret"),
+        with (
+            mock.patch(
+                "lib.bazarr._open_bazarr_request",
+                side_effect=OSError("boom bazarr-secret sonarr-secret radarr-secret"),
+            ),
+            self.assertRaises(RuntimeError) as ctx,
         ):
-            with self.assertRaises(RuntimeError) as ctx:
-                bazarr_lib.ensure_bazarr_defaults(
-                    "http://bazarr:6767",
-                    "bazarr-secret",
-                    sonarr_api_key="sonarr-secret",
-                    radarr_api_key="radarr-secret",
-                )
+            bazarr_lib.ensure_bazarr_defaults(
+                "http://bazarr:6767",
+                "bazarr-secret",
+                sonarr_api_key="sonarr-secret",
+                radarr_api_key="radarr-secret",
+            )
         message = str(ctx.exception)
         for secret in ("bazarr-secret", "sonarr-secret", "radarr-secret"):
             self.assertNotIn(secret, message)
@@ -285,7 +291,9 @@ class TestBazarrProvisioning(unittest.TestCase):
                     return _FakeResponse([])
 
                 with (
-                    mock.patch("lib.bazarr._open_bazarr_request", side_effect=fake_open_bad_section),
+                    mock.patch(
+                        "lib.bazarr._open_bazarr_request", side_effect=fake_open_bad_section
+                    ),
                     self.assertRaises(RuntimeError),
                 ):
                     bazarr_lib.ensure_bazarr_defaults(
@@ -339,7 +347,9 @@ class TestBazarrProvisioning(unittest.TestCase):
         # Non-list enabled_providers must NOT be overwritten with default providers.
         posted_forms: list[dict[str, list[str]]] = []
 
-        def fake_open_str_providers(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+        def fake_open_str_providers(
+            req: urllib.request.Request, *, timeout: float
+        ) -> _FakeResponse:
             _ = timeout
             path = urllib.parse.urlsplit(req.full_url).path
             if req.get_method() == "POST":

@@ -228,9 +228,7 @@ def _inspect_config_text(text: str) -> tuple[str, bool, bool | None, str]:
             else:
                 current_section = None
             continue
-        if _is_subsection_header(stripped) or (
-            stripped.startswith("[") and stripped.endswith("]")
-        ):
+        if _is_subsection_header(stripped) or (stripped.startswith("[") and stripped.endswith("]")):
             current_section = None
             continue
         if current_section is None or "=" not in stripped:

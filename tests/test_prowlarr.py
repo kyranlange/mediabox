@@ -182,17 +182,19 @@ class TestProwlarrIntegrations(unittest.TestCase):
             )
             self.assertEqual(len(posted), 1)
 
-        with mock.patch(
-            "lib.prowlarr._open_prowlarr_request",
-            side_effect=OSError("fail proxy-secret-pw prowlarr-secret-key"),
+        with (
+            mock.patch(
+                "lib.prowlarr._open_prowlarr_request",
+                side_effect=OSError("fail proxy-secret-pw prowlarr-secret-key"),
+            ),
+            self.assertRaises(RuntimeError) as ctx,
         ):
-            with self.assertRaises(RuntimeError) as ctx:
-                prowlarr_lib.ensure_prowlarr_vpn_http_proxy(
-                    "http://prowlarr:9696",
-                    "prowlarr-secret-key",
-                    username="mediabox",
-                    password="proxy-secret-pw",  # gitleaks:allow
-                )
+            prowlarr_lib.ensure_prowlarr_vpn_http_proxy(
+                "http://prowlarr:9696",
+                "prowlarr-secret-key",
+                username="mediabox",
+                password="proxy-secret-pw",  # gitleaks:allow
+            )
         self.assertNotIn("proxy-secret-pw", str(ctx.exception))
         self.assertNotIn("prowlarr-secret-key", str(ctx.exception))
 
@@ -215,7 +217,9 @@ class TestProwlarrIntegrations(unittest.TestCase):
                     proxy_host=bad_host,
                 )
 
-    def test_read_gluetun_http_proxy_credentials_reads_regular_env_and_refuses_symlinks(self) -> None:
+    def test_read_gluetun_http_proxy_credentials_reads_regular_env_and_refuses_symlinks(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             gluetun_dir = base / "gluetun"
@@ -321,18 +325,20 @@ class TestProwlarrIntegrations(unittest.TestCase):
                 app_api_key="app-secret",
             )
 
-        with mock.patch(
-            "lib.prowlarr._open_prowlarr_request",
-            side_effect=OSError("bad prowlarr-secret sonarr-secret"),
+        with (
+            mock.patch(
+                "lib.prowlarr._open_prowlarr_request",
+                side_effect=OSError("bad prowlarr-secret sonarr-secret"),
+            ),
+            self.assertRaises(RuntimeError) as ctx,
         ):
-            with self.assertRaises(RuntimeError) as ctx:
-                prowlarr_lib.ensure_prowlarr_application(
-                    "http://prowlarr:9696",
-                    "prowlarr-secret",
-                    "Sonarr",
-                    app_url="http://sonarr:8989",
-                    app_api_key="sonarr-secret",
-                )
+            prowlarr_lib.ensure_prowlarr_application(
+                "http://prowlarr:9696",
+                "prowlarr-secret",
+                "Sonarr",
+                app_url="http://sonarr:8989",
+                app_api_key="sonarr-secret",
+            )
         self.assertNotIn("prowlarr-secret", str(ctx.exception))
         self.assertNotIn("sonarr-secret", str(ctx.exception))
 
@@ -481,9 +487,7 @@ class TestProwlarrIntegrations(unittest.TestCase):
             gluetun_dir.mkdir()
             env_file = gluetun_dir / ".env"
             env_file.write_text(
-                "HTTPPROXY_USER=mediabox\n"
-                "HTTPPROXY_PASSWORD=\n"
-                "HTTPPROXY_PASSWORD=realpw\n",
+                "HTTPPROXY_USER=mediabox\nHTTPPROXY_PASSWORD=\nHTTPPROXY_PASSWORD=realpw\n",
                 encoding="utf-8",
             )
             os.chmod(env_file, 0o600)
@@ -493,9 +497,7 @@ class TestProwlarrIntegrations(unittest.TestCase):
             )
 
             env_file.write_text(
-                "HTTPPROXY_USER=mediabox\n"
-                "HTTPPROXY_PASSWORD=oldpw\n"
-                "HTTPPROXY_PASSWORD=\n",
+                "HTTPPROXY_USER=mediabox\nHTTPPROXY_PASSWORD=oldpw\nHTTPPROXY_PASSWORD=\n",
                 encoding="utf-8",
             )
             self.assertIsNone(prowlarr_lib.read_gluetun_http_proxy_credentials(gluetun_dir))

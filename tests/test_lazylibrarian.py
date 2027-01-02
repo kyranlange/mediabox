@@ -175,13 +175,14 @@ class TestLazyLibrarian(unittest.TestCase):
 
             # 5. Missing api_enabled preserves an existing api_key.
             omitted_cfg = base / "omitted.ini"
-            omitted_cfg.write_text("[API]\napi_key = existingkey123\n", encoding="utf-8")
+            omitted_raw = "[API]\napi_key = existingkey123\n"  # gitleaks:allow
+            omitted_cfg.write_text(omitted_raw, encoding="utf-8")
             om_key, om_changed = ll_lib.enable_lazylibrarian_api_in_config(omitted_cfg)
             self.assertTrue(om_changed)
-            self.assertEqual(om_key, "existingkey123")
+            self.assertEqual(om_key, "existingkey123")  # gitleaks:allow
             om_text = omitted_cfg.read_text(encoding="utf-8")
             self.assertIn("api_enabled = True", om_text)
-            self.assertIn("api_key = existingkey123", om_text)
+            self.assertIn("api_key = existingkey123", om_text)  # gitleaks:allow
 
     def test_read_and_enable_refuse_symlinks_and_oversized_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -518,14 +519,10 @@ class TestLazyLibrarian(unittest.TestCase):
 
         with mock.patch("lib.lazylibrarian._open_lazylibrarian_request", side_effect=fake_wait):
             self.assertTrue(
-                ll_lib.wait_for_lazylibrarian_ready(
-                    "http://192.0.2.10:5299", "ll-key", timeout=0.3
-                )
+                ll_lib.wait_for_lazylibrarian_ready("http://192.0.2.10:5299", "ll-key", timeout=0.3)
             )
             self.assertFalse(
-                ll_lib.wait_for_lazylibrarian_ready(
-                    "http://192.0.2.10:5299", "ll-key", timeout=0.0
-                )
+                ll_lib.wait_for_lazylibrarian_ready("http://192.0.2.10:5299", "ll-key", timeout=0.0)
             )
             self.assertFalse(
                 ll_lib.wait_for_lazylibrarian_ready(

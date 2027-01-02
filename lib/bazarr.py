@@ -218,9 +218,7 @@ def ensure_bazarr_defaults(
     sonarr_cfg = settings.get("sonarr")
     radarr_cfg = settings.get("radarr")
     if not (
-        isinstance(general, dict)
-        and isinstance(sonarr_cfg, dict)
-        and isinstance(radarr_cfg, dict)
+        isinstance(general, dict) and isinstance(sonarr_cfg, dict) and isinstance(radarr_cfg, dict)
     ):
         raise RuntimeError(
             "Bazarr /api/system/settings is missing expected general, sonarr, or radarr sections."

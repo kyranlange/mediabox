@@ -945,9 +945,7 @@ def provision_bazarr_defaults(
     ready_timeout: float = 0.0,
 ) -> list[str]:
     """Idempotently configure Bazarr Sonarr/Radarr links, English profile, and defaults."""
-    bazarr_key = _resolve_service_api_key(
-        discovered_keys, "bazarr", "HOMEPAGE_VAR_BAZARR_API_KEY"
-    )
+    bazarr_key = _resolve_service_api_key(discovered_keys, "bazarr", "HOMEPAGE_VAR_BAZARR_API_KEY")
     if not bazarr_key:
         return []
     base_url = f"http://{locip}:6767"
@@ -959,12 +957,8 @@ def provision_bazarr_defaults(
             file=sys.stderr,
         )
         return []
-    sonarr_key = _resolve_service_api_key(
-        discovered_keys, "sonarr", "HOMEPAGE_VAR_SONARR_API_KEY"
-    )
-    radarr_key = _resolve_service_api_key(
-        discovered_keys, "radarr", "HOMEPAGE_VAR_RADARR_API_KEY"
-    )
+    sonarr_key = _resolve_service_api_key(discovered_keys, "sonarr", "HOMEPAGE_VAR_SONARR_API_KEY")
+    radarr_key = _resolve_service_api_key(discovered_keys, "radarr", "HOMEPAGE_VAR_RADARR_API_KEY")
     try:
         configured = bazarr_lib.ensure_bazarr_defaults(
             base_url,
@@ -1052,7 +1046,7 @@ def _provision_lazylibrarian_in_prowlarr(
     try:
         state = lazylibrarian_lib.read_lazylibrarian_api_state(ll_conf)
     except PermissionError as exc:
-        state = None
+        resolved: lazylibrarian_lib.LazyLibrarianApiState | None = None
         if puid is not None and pgid is not None:
             source = discovery.ServiceKeySource(
                 service="lazylibrarian",
@@ -1072,11 +1066,11 @@ def _provision_lazylibrarian_in_prowlarr(
                 if fallback_state is not None and (
                     fallback_state.api_key or fallback_state.user_disabled
                 ):
-                    state = fallback_state
+                    resolved = fallback_state
             else:
                 safe_err = sys_lib.sanitize_terminal_text(str(err))
                 exc = PermissionError(f"{exc}; container read failed: {safe_err}")
-        if state is None:
+        if resolved is None:
             safe_exc = sys_lib.sanitize_terminal_text(str(exc))
             print(
                 f"Warning: could not read {ll_conf} ({safe_exc}). As '{local_username}' or in "
@@ -1085,6 +1079,7 @@ def _provision_lazylibrarian_in_prowlarr(
                 file=sys.stderr,
             )
             return True
+        state = resolved
     except (RuntimeError, ValueError, OSError) as exc:
         safe_exc = sys_lib.sanitize_terminal_text(str(exc))
         print(f"Warning: could not read {ll_conf} ({safe_exc}).", file=sys.stderr)
@@ -1670,9 +1665,7 @@ def configure_post_launch(
 
     # Idempotently configure Bazarr (Sonarr/Radarr links, English profile, free providers)
     # and Prowlarr (FlareSolverr/VPN proxies, *arr fullSync apps, opt-in PROWLARR_INDEXERS).
-    provision_bazarr_defaults(
-        locip, discovered_keys, ready_timeout=api_discovery_wait_timeout
-    )
+    provision_bazarr_defaults(locip, discovered_keys, ready_timeout=api_discovery_wait_timeout)
     provision_prowlarr_integrations(
         locip,
         discovered_keys,

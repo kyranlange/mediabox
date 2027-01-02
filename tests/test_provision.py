@@ -12,8 +12,8 @@ from unittest import mock
 
 from lib import discovery
 from lib import homepage as homepage_lib
-from lib import prowlarr as prowlarr_lib
 from lib import provision as provision_lib
+from lib import prowlarr as prowlarr_lib
 
 
 class TestProvisionHelpers(unittest.TestCase):
@@ -390,16 +390,14 @@ class TestProvisionHelpers(unittest.TestCase):
                 hp_dir = Path("homepage")
                 hp_dir.mkdir()
                 (hp_dir / ".env").write_text(
-                    "HOMEPAGE_VAR_PROWLARR_API_KEY=pr-env\n"
-                    "HOMEPAGE_VAR_SONARR_API_KEY=sn-env\n",
+                    "HOMEPAGE_VAR_PROWLARR_API_KEY=pr-env\nHOMEPAGE_VAR_SONARR_API_KEY=sn-env\n",
                     encoding="utf-8",
                 )
                 env_path = Path(".env")
 
                 # 1. Invalid tag with ANSI escape fails closed and sanitizes stderr.
                 env_path.write_text(
-                    "PROWLARR_INDEXERS=sample_one\n"
-                    "PROWLARR_INDEXER_TAG=vpn\x1b[31m!\n",
+                    "PROWLARR_INDEXERS=sample_one\nPROWLARR_INDEXER_TAG=vpn\x1b[31m!\n",
                     encoding="utf-8",
                 )
                 err_esc = io.StringIO()
@@ -420,9 +418,7 @@ class TestProvisionHelpers(unittest.TestCase):
                         "lib.provision.prowlarr_lib.get_prowlarr_tag_id",
                         side_effect=ValueError("invalid tag"),
                     ),
-                    mock.patch(
-                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers"
-                    ) as idx_esc,
+                    mock.patch("lib.provision.prowlarr_lib.ensure_prowlarr_indexers") as idx_esc,
                     mock.patch("sys.stdout", io.StringIO()),
                     mock.patch("sys.stderr", err_esc),
                 ):
@@ -486,9 +482,7 @@ class TestProvisionHelpers(unittest.TestCase):
                     mock.patch(
                         "lib.provision.prowlarr_lib.ensure_prowlarr_application"
                     ) as app_mock,
-                    mock.patch(
-                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers"
-                    ) as idx_short,
+                    mock.patch("lib.provision.prowlarr_lib.ensure_prowlarr_indexers") as idx_short,
                     mock.patch("sys.stdout", io.StringIO()),
                     mock.patch("sys.stderr", io.StringIO()),
                 ):
@@ -746,9 +740,7 @@ class TestProvisionHelpers(unittest.TestCase):
                         "lib.provision.prowlarr_lib.has_prowlarr_application",
                         side_effect=prowlarr_lib.ProwlarrTransportError("timed out"),
                     ),
-                    mock.patch(
-                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers"
-                    ) as idx_short,
+                    mock.patch("lib.provision.prowlarr_lib.ensure_prowlarr_indexers") as idx_short,
                     mock.patch("sys.stdout", io.StringIO()),
                     mock.patch("sys.stderr", io.StringIO()),
                 ):
@@ -799,9 +791,7 @@ class TestProvisionHelpers(unittest.TestCase):
                             "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
                             return_value=None,
                         ),
-                        mock.patch(
-                            "lib.provision.vpn_lib.wait_for_file"
-                        ) as wait_file_mock,
+                        mock.patch("lib.provision.vpn_lib.wait_for_file") as wait_file_mock,
                         mock.patch(
                             "lib.provision.prowlarr_lib.has_prowlarr_application",
                             return_value=False,
@@ -1019,12 +1009,8 @@ class TestProvisionHelpers(unittest.TestCase):
                         "lib.provision.prowlarr_lib.get_prowlarr_tag_id",
                         return_value=None,
                     ) as get_tag_mock,
-                    mock.patch(
-                        "lib.provision.prowlarr_lib.ensure_prowlarr_tag"
-                    ) as ensure_tag_mock,
-                    mock.patch(
-                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers"
-                    ) as idx_notag,
+                    mock.patch("lib.provision.prowlarr_lib.ensure_prowlarr_tag") as ensure_tag_mock,
+                    mock.patch("lib.provision.prowlarr_lib.ensure_prowlarr_indexers") as idx_notag,
                     mock.patch("sys.stdout", io.StringIO()),
                     mock.patch("sys.stderr", err_notag),
                 ):

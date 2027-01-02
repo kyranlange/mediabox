@@ -37,7 +37,17 @@ class TestDozzleValidation(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(dozzle_lib.validate_dozzle_username(raw), expected)
 
-        for bad in ("", "   ", "-admin", "--help", "user name", "admin:pass", "admin\n", "a" * 65, "admin\x00"):
+        for bad in (
+            "",
+            "   ",
+            "-admin",
+            "--help",
+            "user name",
+            "admin:pass",
+            "admin\n",
+            "a" * 65,
+            "admin\x00",
+        ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 dozzle_lib.validate_dozzle_username(bad)
 
@@ -97,14 +107,19 @@ class TestDozzleUsersGeneration(unittest.TestCase):
                 )
 
         # Flow mapping must not match as a user block header.
-        with mock.patch(
-            "lib.dozzle.subprocess.run",
-            return_value=subprocess.CompletedProcess(
-                [], 0, stdout=f"users:\n  admin: {{}}\n    password: {_FAKE_BCRYPT}\n", stderr=""
+        with (
+            mock.patch(
+                "lib.dozzle.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [],
+                    0,
+                    stdout=f"users:\n  admin: {{}}\n    password: {_FAKE_BCRYPT}\n",
+                    stderr="",
+                ),
             ),
+            self.assertRaises(RuntimeError),
         ):
-            with self.assertRaises(RuntimeError):
-                dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
+            dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
 
         with mock.patch(
             "lib.dozzle.subprocess.run",
@@ -114,29 +129,39 @@ class TestDozzleUsersGeneration(unittest.TestCase):
         self.assertIn("--email=admin@example.com", run_email.call_args.args[0])
 
         # Non-zero exit must raise RuntimeError without leaking the password.
-        with mock.patch(
-            "lib.dozzle.subprocess.run",
-            return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=f"bad {secret_pw}"),
+        with (
+            mock.patch(
+                "lib.dozzle.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 1, stdout="", stderr=f"bad {secret_pw}"
+                ),
+            ),
+            self.assertRaises(RuntimeError) as err_ctx,
         ):
-            with self.assertRaises(RuntimeError) as err_ctx:
-                dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
+            dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
         self.assertNotIn(secret_pw, str(err_ctx.exception))
 
         # Output without a bcrypt hash must raise RuntimeError.
-        with mock.patch(
-            "lib.dozzle.subprocess.run",
-            return_value=subprocess.CompletedProcess([], 0, stdout="users:\n  admin:\n", stderr=""),
+        with (
+            mock.patch(
+                "lib.dozzle.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, stdout="users:\n  admin:\n", stderr=""
+                ),
+            ),
+            self.assertRaises(RuntimeError),
         ):
-            with self.assertRaises(RuntimeError):
-                dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
+            dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
 
         # Timeout must raise RuntimeError.
-        with mock.patch(
-            "lib.dozzle.subprocess.run",
-            side_effect=subprocess.TimeoutExpired(["docker"], 30.0),
+        with (
+            mock.patch(
+                "lib.dozzle.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(["docker"], 30.0),
+            ),
+            self.assertRaises(RuntimeError),
         ):
-            with self.assertRaises(RuntimeError):
-                dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
+            dozzle_lib.generate_dozzle_users_yaml("admin", secret_pw)
 
     def test_find_dozzle_users_file_detects_yml_or_yaml_and_refuses_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -191,9 +216,11 @@ class TestDozzleUsersGeneration(unittest.TestCase):
 
             # chown failure must abort rather than widening permissions to 0644.
             dozzle_dir_fail = base / "dozzle-chown-fail"
-            with mock.patch("lib.dozzle.os.chown", side_effect=PermissionError("no grp")):
-                with self.assertRaises(PermissionError):
-                    dozzle_lib.write_dozzle_users_file(dozzle_dir_fail, _FAKE_USERS_YAML, gid=gid)
+            with (
+                mock.patch("lib.dozzle.os.chown", side_effect=PermissionError("no grp")),
+                self.assertRaises(PermissionError),
+            ):
+                dozzle_lib.write_dozzle_users_file(dozzle_dir_fail, _FAKE_USERS_YAML, gid=gid)
             self.assertFalse((dozzle_dir_fail / "users.yml").exists())
             self.assertEqual(list(dozzle_dir_fail.glob(".users*")), [])
 
@@ -333,9 +360,7 @@ class TestDozzleUsersGeneration(unittest.TestCase):
                 ),
                 self.assertRaises(PermissionError),
             ):
-                dozzle_lib.write_dozzle_users_file(
-                    dozzle_dir, _FAKE_USERS_YAML, gid=os.getgid()
-                )
+                dozzle_lib.write_dozzle_users_file(dozzle_dir, _FAKE_USERS_YAML, gid=os.getgid())
             os.chmod(dozzle_dir, 0o775)
 
             # check_dozzle_session_secret_path allows absent/regular and refuses symlink/dir.

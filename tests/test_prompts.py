@@ -73,7 +73,9 @@ class TestPromptHelpers(unittest.TestCase):
 
     def test_prompt_dozzle_credentials_defaults_reprompts_and_confirms(self) -> None:
         usernames = iter(["-bad", ""])
-        passwords = iter(["", "bad\npw", "one-pw", "mismatch", "good-dozzle-pw", "good-dozzle-pw"])  # gitleaks:allow
+        passwords = iter(
+            ["", "bad\npw", "one-pw", "mismatch", "good-dozzle-pw", "good-dozzle-pw"]
+        )  # gitleaks:allow
         with (
             mock.patch("builtins.input", side_effect=lambda _prompt="": next(usernames)),
             mock.patch("lib.prompts.getpass.getpass", side_effect=lambda _p="": next(passwords)),
