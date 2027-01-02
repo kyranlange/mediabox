@@ -419,8 +419,58 @@ class TestBazarrProvisioning(unittest.TestCase):
             self.assertFalse(
                 bazarr_lib.wait_for_bazarr_ready("http://192.168.1.50:6767", "bz-key", timeout=0.0)
             )
+            self.assertFalse(
+                bazarr_lib.wait_for_bazarr_ready("http://192.168.1.50:6767", "bz-key", timeout=-1.0)
+            )
         self.assertEqual(len(seen_timeouts), 1)
         self.assertLessEqual(seen_timeouts[0], 0.3)
+
+        # Reject NaN immediately without looping or issuing HTTP requests.
+        nan_calls = 0
+
+        def guard_nan(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            nonlocal nan_calls
+            _ = (req, timeout)
+            nan_calls += 1
+            if nan_calls >= 2:
+                raise AssertionError("wait_for_bazarr_ready looped on NaN timeout")
+            raise OSError("retry")
+
+        with (
+            mock.patch("lib.bazarr._open_bazarr_request", side_effect=guard_nan),
+            mock.patch("lib.bazarr.time.sleep"),
+        ):
+            self.assertFalse(
+                bazarr_lib.wait_for_bazarr_ready(
+                    "http://192.168.1.50:6767", "bz-key", timeout=float("nan"), interval=0.0
+                )
+            )
+        self.assertEqual(nan_calls, 0)
+
+        # Clamp shrinking remaining budget across retries.
+        retry_timeouts: list[float] = []
+        clock = iter([10.0, 10.0, 10.2, 10.2, 10.2])
+
+        def fake_retry(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = req
+            retry_timeouts.append(timeout)
+            if len(retry_timeouts) == 1:
+                raise OSError("transient")
+            return _FakeResponse({"data": {}}, status=200)
+
+        with (
+            mock.patch("lib.bazarr._open_bazarr_request", side_effect=fake_retry),
+            mock.patch("lib.bazarr.time.monotonic", side_effect=lambda: next(clock)),
+            mock.patch("lib.bazarr.time.sleep"),
+        ):
+            self.assertTrue(
+                bazarr_lib.wait_for_bazarr_ready(
+                    "http://192.168.1.50:6767", "bz-key", timeout=0.3, interval=0.01
+                )
+            )
+        self.assertEqual(len(retry_timeouts), 2)
+        self.assertAlmostEqual(retry_timeouts[0], 0.3, places=5)
+        self.assertLessEqual(retry_timeouts[1], 0.1 + 1e-6)
 
 
 if __name__ == "__main__":

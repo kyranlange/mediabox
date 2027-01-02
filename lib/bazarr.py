@@ -109,7 +109,7 @@ def wait_for_bazarr_ready(
     except ValueError:
         return False
 
-    if timeout <= 0:
+    if not (timeout > 0):
         return False
 
     status_url = f"{clean_base}/api/system/status"

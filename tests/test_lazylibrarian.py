@@ -309,7 +309,7 @@ class TestLazyLibrarian(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
 
-            # f4: FIFO must fail immediately with RuntimeError instead of blocking os.open.
+            # FIFO must fail immediately with RuntimeError instead of blocking os.open.
             fifo = base / "fifo.ini"
             os.mkfifo(fifo)
 
@@ -328,17 +328,18 @@ class TestLazyLibrarian(unittest.TestCase):
                 signal.alarm(0)
                 signal.signal(signal.SIGALRM, prev_handler)
 
-            # f5: UTF-8 BOM patches in place without creating a second [API] section.
+            # UTF-8 BOM is preserved when patching in place without duplicating [API].
             bom_cfg = base / "bom.ini"
             bom_cfg.write_bytes(b"\xef\xbb\xbf[API]\napi_enabled = False\napi_key =\n")
             bom_key, bom_changed = ll_lib.enable_lazylibrarian_api_in_config(bom_cfg)
             self.assertTrue(bom_changed)
             assert bom_key is not None
+            self.assertTrue(bom_cfg.read_bytes().startswith(b"\xef\xbb\xbf"))
             bom_text = bom_cfg.read_text(encoding="utf-8-sig")
             self.assertEqual(bom_text.count("[API]"), 1)
             self.assertIn(f"api_key = {bom_key}", bom_text)
 
-            # f5: Duplicate [API] sections raise ValueError without modifying the file.
+            # Duplicate [API] sections raise ValueError without modifying the file.
             dup_cfg = base / "dup.ini"
             dup_raw = (
                 "[API]\napi_enabled = False\napi_key = realkey\n\n"
@@ -351,7 +352,37 @@ class TestLazyLibrarian(unittest.TestCase):
                 ll_lib.enable_lazylibrarian_api_in_config(dup_cfg)
             self.assertEqual(dup_cfg.read_text(encoding="utf-8"), dup_raw)
 
-            # f5: CRLF line endings are preserved on both existing [API] and appended [API].
+            # Duplicate legacy [General] sections also raise ValueError without modifying the file.
+            dup_gen = base / "dup_gen.ini"
+            dup_gen_raw = (
+                "[General]\napi_enabled = False\napi_key = userkey\n\n"
+                "[General]\napi_enabled = True\napi_key =\n"
+            )
+            dup_gen.write_text(dup_gen_raw, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                ll_lib.read_lazylibrarian_api_state(dup_gen)
+            with self.assertRaises(ValueError):
+                ll_lib.enable_lazylibrarian_api_in_config(dup_gen)
+            self.assertEqual(dup_gen.read_text(encoding="utf-8"), dup_gen_raw)
+
+            # Inline-commented subsections exit [API] so their keys stay isolated.
+            sub_cfg = base / "sub.ini"
+            sub_raw = (
+                "[API]\napi_enabled = False\napi_key =\n"
+                "[[sub]] # comment\napi_enabled = True\napi_key = subsecret\n"
+            )
+            sub_cfg.write_text(sub_raw, encoding="utf-8")
+            sub_state = ll_lib.read_lazylibrarian_api_state(sub_cfg)
+            self.assertTrue(sub_state.needs_enable)
+            self.assertIsNone(sub_state.api_key)
+            sub_key, sub_changed = ll_lib.enable_lazylibrarian_api_in_config(sub_cfg)
+            self.assertTrue(sub_changed)
+            assert sub_key is not None
+            sub_out = sub_cfg.read_text(encoding="utf-8")
+            self.assertIn(f"api_key = {sub_key}\n", sub_out)
+            self.assertIn("[[sub]] # comment\napi_enabled = True\napi_key = subsecret\n", sub_out)
+
+            # CRLF line endings are preserved on both existing [API] and appended [API].
             crlf_cfg = base / "crlf.ini"
             crlf_cfg.write_bytes(
                 b"[General]\r\nhttp_port = 5299\r\n[API]\r\napi_enabled = False\r\napi_key =\r\n"
@@ -367,9 +398,32 @@ class TestLazyLibrarian(unittest.TestCase):
             self.assertNotIn(b"\n", crlf_bare_out.replace(b"\r\n", b""))
             self.assertIn(b"[API]\r\n", crlf_bare_out)
 
-            # f5: Inline comment on [API] header is handled consistently.
+            # Standalone CR line endings are preserved without concatenating lines.
+            cr_cfg = base / "cr.ini"
+            cr_cfg.write_bytes(b"[API]\rapi_enabled = False\rapi_key =\r")
+            cr_key, _cr_changed = ll_lib.enable_lazylibrarian_api_in_config(cr_cfg)
+            assert cr_key is not None
+            cr_out = cr_cfg.read_bytes()
+            self.assertNotIn(b"\n", cr_out)
+            self.assertIn(f"api_enabled = True\rapi_key = {cr_key}\r".encode(), cr_out)
+
+            cr_bare = base / "cr_bare.ini"
+            cr_bare.write_bytes(b"[General]\rhttp_port = 5299\r")
+            cr_bare_key, _cr_bare_changed = ll_lib.enable_lazylibrarian_api_in_config(cr_bare)
+            assert cr_bare_key is not None
+            cr_bare_out = cr_bare.read_bytes()
+            self.assertNotIn(b"\n", cr_bare_out)
+            self.assertIn(
+                f"[API]\rapi_enabled = True\rapi_key = {cr_bare_key}\r".encode(),
+                cr_bare_out,
+            )
+
+            # Inline comment on [API] header is handled consistently.
             cmt_cfg = base / "cmt.ini"
-            cmt_cfg.write_text("[API] # api settings\napi_enabled = False\napi_key =\n", encoding="utf-8")
+            cmt_cfg.write_text(
+                "[API] # api settings\napi_enabled = False\napi_key =\n",
+                encoding="utf-8",
+            )
             cmt_key, cmt_changed = ll_lib.enable_lazylibrarian_api_in_config(cmt_cfg)
             self.assertTrue(cmt_changed)
             assert cmt_key is not None
@@ -377,7 +431,7 @@ class TestLazyLibrarian(unittest.TestCase):
             self.assertEqual(cmt_text.count("[API]"), 1)
             self.assertIn(f"api_key = {cmt_key}", cmt_text)
 
-            # f7: Mid-write ENOSPC restores original config.ini contents instead of truncating.
+            # Mid-write ENOSPC restores original config.ini contents instead of truncating.
             rb_cfg = base / "rollback.ini"
             rb_raw = "[API]\napi_enabled = False\napi_key =\n"
             rb_cfg.write_text(rb_raw, encoding="utf-8")
@@ -398,7 +452,21 @@ class TestLazyLibrarian(unittest.TestCase):
                 ll_lib.enable_lazylibrarian_api_in_config(rb_cfg)
             self.assertEqual(rb_cfg.read_text(encoding="utf-8"), rb_raw)
 
-        # f6: wait_for_lazylibrarian_ready bounds resp.read(size) and rejects oversized responses.
+            # Persistent ENOSPC failing rollback surfaces rollback failure and truncation warning.
+            rb_fail_cfg = base / "rollback_fail.ini"
+            rb_fail_cfg.write_text(rb_raw, encoding="utf-8")
+            with (
+                mock.patch(
+                    "lib.lazylibrarian.os.write",
+                    side_effect=OSError(errno.ENOSPC, "No space left on device"),
+                ),
+                self.assertRaises(OSError) as rb_fail_ctx,
+            ):
+                ll_lib.enable_lazylibrarian_api_in_config(rb_fail_cfg)
+            self.assertIn("rollback failed", str(rb_fail_ctx.exception).lower())
+            self.assertIn("truncated", str(rb_fail_ctx.exception).lower())
+
+        # wait_for_lazylibrarian_ready bounds resp.read(size) and rejects oversized responses.
         read_sizes: list[int] = []
 
         class _RecordingResponse(_FakeResponse):
@@ -423,7 +491,24 @@ class TestLazyLibrarian(unittest.TestCase):
         self.assertGreater(read_sizes[0], 0)
         self.assertLessEqual(read_sizes[0], ll_lib.MAX_READY_RESPONSE_BYTES + 1)
 
-        # c3: wait_for_lazylibrarian_ready clamps per-attempt timeout and skips timeout=0.
+        # Oversized 2xx responses carrying an auth-failure marker still fail fast on call 1.
+        oversized_auth = "incorrect api key " + ("x" * (ll_lib.MAX_READY_RESPONSE_BYTES + 100))
+        with (
+            mock.patch(
+                "lib.lazylibrarian._open_lazylibrarian_request",
+                return_value=_FakeResponse(oversized_auth, status=200),
+            ) as open_auth,
+            mock.patch("lib.lazylibrarian.time.sleep") as sleep_auth,
+        ):
+            self.assertFalse(
+                ll_lib.wait_for_lazylibrarian_ready(
+                    "http://192.0.2.10:5299", "ll-key", timeout=5.0, interval=0.1
+                )
+            )
+        self.assertEqual(open_auth.call_count, 1)
+        sleep_auth.assert_not_called()
+
+        # wait_for_lazylibrarian_ready clamps per-attempt timeout and rejects non-positive/NaN.
         seen_timeouts: list[float] = []
 
         def fake_wait(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
@@ -442,8 +527,58 @@ class TestLazyLibrarian(unittest.TestCase):
                     "http://192.0.2.10:5299", "ll-key", timeout=0.0
                 )
             )
+            self.assertFalse(
+                ll_lib.wait_for_lazylibrarian_ready(
+                    "http://192.0.2.10:5299", "ll-key", timeout=-1.0
+                )
+            )
         self.assertEqual(len(seen_timeouts), 1)
         self.assertLessEqual(seen_timeouts[0], 0.3)
+
+        nan_calls = 0
+
+        def guard_nan(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            nonlocal nan_calls
+            _ = (req, timeout)
+            nan_calls += 1
+            if nan_calls >= 2:
+                raise AssertionError("wait_for_lazylibrarian_ready looped on NaN timeout")
+            raise OSError("retry")
+
+        with (
+            mock.patch("lib.lazylibrarian._open_lazylibrarian_request", side_effect=guard_nan),
+            mock.patch("lib.lazylibrarian.time.sleep"),
+        ):
+            self.assertFalse(
+                ll_lib.wait_for_lazylibrarian_ready(
+                    "http://192.0.2.10:5299", "ll-key", timeout=float("nan"), interval=0.0
+                )
+            )
+        self.assertEqual(nan_calls, 0)
+
+        retry_timeouts: list[float] = []
+        clock = iter([10.0, 10.0, 10.2, 10.2, 10.2])
+
+        def fake_retry(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = req
+            retry_timeouts.append(timeout)
+            if len(retry_timeouts) == 1:
+                raise OSError("transient")
+            return _FakeResponse('{"version": "1.0"}', status=200)
+
+        with (
+            mock.patch("lib.lazylibrarian._open_lazylibrarian_request", side_effect=fake_retry),
+            mock.patch("lib.lazylibrarian.time.monotonic", side_effect=lambda: next(clock)),
+            mock.patch("lib.lazylibrarian.time.sleep"),
+        ):
+            self.assertTrue(
+                ll_lib.wait_for_lazylibrarian_ready(
+                    "http://192.0.2.10:5299", "ll-key", timeout=0.3, interval=0.01
+                )
+            )
+        self.assertEqual(len(retry_timeouts), 2)
+        self.assertAlmostEqual(retry_timeouts[0], 0.3, places=5)
+        self.assertLessEqual(retry_timeouts[1], 0.1 + 1e-6)
 
 
 if __name__ == "__main__":

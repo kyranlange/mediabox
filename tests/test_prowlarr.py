@@ -659,7 +659,7 @@ class TestProwlarrIntegrations(unittest.TestCase):
     def test_review_fixes_transport_short_circuit_readonly_tag_lookup_and_timeout_clamping(
         self,
     ) -> None:
-        # f2: ensure_prowlarr_indexers must re-raise ProwlarrTransportError after the first POST.
+        # ensure_prowlarr_indexers must re-raise ProwlarrTransportError after the first POST.
         post_count = 0
 
         def fake_idx_transport(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
@@ -690,13 +690,52 @@ class TestProwlarrIntegrations(unittest.TestCase):
             )
         self.assertEqual(post_count, 1)
 
-        # f10: get_prowlarr_tag_id is read-only, case-insensitive, rejects bool IDs and non-lists.
+        # Partial added indexers and warnings are attached when a later POST fails.
+        partial_posts = 0
+
+        def fake_partial_transport(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            nonlocal partial_posts
+            _ = timeout
+            method = req.get_method()
+            path = urllib.parse.urlsplit(req.full_url).path
+            if method == "GET" and path == "/api/v1/indexer":
+                return _FakeResponse([])
+            if method == "GET" and path == "/api/v1/indexer/schema":
+                return _FakeResponse(
+                    [
+                        {"definitionName": name, "name": name, "fields": []}
+                        for name in ("alpha", "beta", "gamma")
+                    ]
+                )
+            if method == "POST" and path == "/api/v1/indexer":
+                partial_posts += 1
+                if partial_posts == 1:
+                    return _FakeResponse({"id": 1}, status=201)
+                raise OSError("network down")
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        with (
+            mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_partial_transport),
+            self.assertRaises(prowlarr_lib.ProwlarrTransportError) as partial_ctx,
+        ):
+            prowlarr_lib.ensure_prowlarr_indexers(
+                "http://prowlarr:9696", "pr-key", ("alpha", "beta", "gamma")
+            )
+        self.assertEqual(partial_posts, 2)
+        self.assertEqual(partial_ctx.exception.added, ["alpha"])
+        self.assertEqual(partial_ctx.exception.warnings, [])
+
+        # get_prowlarr_tag_id is read-only, case-insensitive, and ignores bool IDs or null labels.
         def fake_tags(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
             _ = timeout
             self.assertEqual(req.get_method(), "GET")
             self.assertEqual(urllib.parse.urlsplit(req.full_url).path, "/api/v1/tag")
             return _FakeResponse(
-                [{"id": 5, "label": "VPN"}, {"id": True, "label": "booltag"}]
+                [
+                    {"id": 5, "label": "VPN"},
+                    {"id": True, "label": "booltag"},
+                    {"id": 9, "label": None},
+                ]
             )
 
         with mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_tags):
@@ -709,6 +748,9 @@ class TestProwlarrIntegrations(unittest.TestCase):
             self.assertIsNone(
                 prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "booltag")
             )
+            self.assertIsNone(
+                prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "none")
+            )
         with self.assertRaises(ValueError):
             prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "bad tag")
         with (
@@ -720,7 +762,7 @@ class TestProwlarrIntegrations(unittest.TestCase):
         ):
             prowlarr_lib.get_prowlarr_tag_id("http://prowlarr:9696", "pr-key", "vpn")
 
-        # c3: wait_for_prowlarr_ready clamps per-attempt request timeout and skips timeout=0.
+        # wait_for_prowlarr_ready clamps per-attempt timeout and rejects non-positive/NaN values.
         seen_timeouts: list[float] = []
 
         def fake_wait(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
@@ -735,8 +777,56 @@ class TestProwlarrIntegrations(unittest.TestCase):
             self.assertFalse(
                 prowlarr_lib.wait_for_prowlarr_ready("http://prowlarr:9696", "pr-key", timeout=0.0)
             )
+            self.assertFalse(
+                prowlarr_lib.wait_for_prowlarr_ready("http://prowlarr:9696", "pr-key", timeout=-1.0)
+            )
         self.assertEqual(len(seen_timeouts), 1)
         self.assertLessEqual(seen_timeouts[0], 0.3)
+
+        nan_calls = 0
+
+        def guard_nan(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            nonlocal nan_calls
+            _ = (req, timeout)
+            nan_calls += 1
+            if nan_calls >= 2:
+                raise AssertionError("wait_for_prowlarr_ready looped on NaN timeout")
+            raise OSError("retry")
+
+        with (
+            mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=guard_nan),
+            mock.patch("lib.prowlarr.time.sleep"),
+        ):
+            self.assertFalse(
+                prowlarr_lib.wait_for_prowlarr_ready(
+                    "http://prowlarr:9696", "pr-key", timeout=float("nan"), interval=0.0
+                )
+            )
+        self.assertEqual(nan_calls, 0)
+
+        retry_timeouts: list[float] = []
+        clock = iter([10.0, 10.0, 10.2, 10.2, 10.2])
+
+        def fake_retry(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = req
+            retry_timeouts.append(timeout)
+            if len(retry_timeouts) == 1:
+                raise OSError("transient")
+            return _FakeResponse({"version": "1.0"}, status=200)
+
+        with (
+            mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_retry),
+            mock.patch("lib.prowlarr.time.monotonic", side_effect=lambda: next(clock)),
+            mock.patch("lib.prowlarr.time.sleep"),
+        ):
+            self.assertTrue(
+                prowlarr_lib.wait_for_prowlarr_ready(
+                    "http://prowlarr:9696", "pr-key", timeout=0.3, interval=0.01
+                )
+            )
+        self.assertEqual(len(retry_timeouts), 2)
+        self.assertAlmostEqual(retry_timeouts[0], 0.3, places=5)
+        self.assertLessEqual(retry_timeouts[1], 0.1 + 1e-6)
 
 
 if __name__ == "__main__":

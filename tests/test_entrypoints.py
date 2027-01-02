@@ -6596,7 +6596,7 @@ class TestPhase1DozzleAuth(unittest.TestCase):
                 users_yml.write_text("users:\n  admin:\n    password: x\n", encoding="utf-8")
                 os.chmod(users_yml, 0o640)
 
-                # f11: symlinked session_secret is rejected before prompting or overwriting users.yml.
+                # Symlinked session_secret is rejected before prompting or overwriting users.yml.
                 outside = root / "outside"
                 outside.write_text("keep\n", encoding="utf-8")
                 (dozzle_dir / "session_secret").symlink_to(outside)
@@ -6619,7 +6619,7 @@ class TestPhase1DozzleAuth(unittest.TestCase):
                 prov_mock.assert_not_called()
                 self.assertIn("session_secret", err_secret.getvalue())
 
-                # f3: _tighten_dozzle_dir uses os.fchmod and prints sudo chmod 2770 hint on EPERM.
+                # _tighten_dozzle_dir uses os.fchmod and prints sudo chmod 2770 hint on EPERM.
                 err_chmod = io.StringIO()
                 with (
                     mock.patch("mediabox.migrate.ensure_dir_group_writable", return_value=True),

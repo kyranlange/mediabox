@@ -269,9 +269,10 @@ def write_dozzle_users_file(
             try:
                 os.fchmod(dir_fd, dir_mode & ~0o007)
             except PermissionError:
-                # Non-owner operators in group mediabox may write into a 2775 dir without
-                # owning it; let _tighten_dozzle_dir emit the remediation warning.
-                pass
+                # Fail closed on world-writable directories; tolerate non-owner EPERM only
+                # on read/exec-only world bits (e.g. 2775) so _tighten_dozzle_dir can warn.
+                if dir_mode & 0o002:
+                    raise
     finally:
         os.close(dir_fd)
 

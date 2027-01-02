@@ -134,12 +134,13 @@ def _write_existing_regular_config(
     content: str,
     *,
     original_bytes: bytes | None = None,
+    preserve_bom: bool = False,
 ) -> None:
     """Overwrite an existing regular config.ini in place, preserving ownership and rolling back on error."""
     _ensure_real_parent_dir(config_path)
     _assert_regular_target_before_open(config_path)
     # Pre-encode before opening or truncating so encoding errors never wipe config.ini.
-    new_bytes = content.encode("utf-8")
+    new_bytes = content.encode("utf-8-sig" if preserve_bom else "utf-8")
 
     flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -159,18 +160,34 @@ def _write_existing_regular_config(
         os.lseek(fd, 0, os.SEEK_SET)
         try:
             _write_all_bytes(fd, new_bytes)
-        except OSError:
+        except OSError as exc:
             if original_bytes is not None:
-                # Best-effort in-place restore preserves inode ownership/mode.
+                # Best-effort in-place restore preserves inode ownership/mode; raise a new
+                # OSError with rollback status so callers printing str(exc) see truncation risk.
                 try:
                     os.ftruncate(fd, 0)
                     os.lseek(fd, 0, os.SEEK_SET)
                     _write_all_bytes(fd, original_bytes)
-                except OSError:
-                    pass
+                except OSError as rb_exc:
+                    raise OSError(
+                        exc.errno,
+                        f"{exc.strerror or exc}; rollback failed ({rb_exc}); "
+                        f"{config_path} may be truncated.",
+                    ) from exc
             raise
     finally:
         os.close(fd)
+
+
+def _is_subsection_header(stripped: str) -> bool:
+    """Return True for a ConfigObj [[subsection]] header with optional trailing #/; comment."""
+    if not stripped.startswith("[["):
+        return False
+    close_idx = stripped.find("]]", 2)
+    if close_idx == -1:
+        return False
+    trailing = stripped[close_idx + 2 :].lstrip()
+    return not trailing or trailing.startswith(("#", ";"))
 
 
 def _parse_section_header(stripped: str) -> str | None:
@@ -189,6 +206,7 @@ def _parse_section_header(stripped: str) -> str | None:
 def _inspect_config_text(text: str) -> tuple[str, bool, bool | None, str]:
     """Return (target_section, section_exists, api_enabled, api_key) from config.ini text."""
     api_section_count = 0
+    general_section_count = 0
     section_values: dict[str, dict[str, str]] = {
         "api": {},
         "general": {},
@@ -205,11 +223,14 @@ def _inspect_config_text(text: str) -> tuple[str, bool, bool | None, str]:
                 api_section_count += 1
                 current_section = "api"
             elif header == "general":
+                general_section_count += 1
                 current_section = "general"
             else:
                 current_section = None
             continue
-        if stripped.startswith("[") and stripped.endswith("]"):
+        if _is_subsection_header(stripped) or (
+            stripped.startswith("[") and stripped.endswith("]")
+        ):
             current_section = None
             continue
         if current_section is None or "=" not in stripped:
@@ -221,6 +242,8 @@ def _inspect_config_text(text: str) -> tuple[str, bool, bool | None, str]:
 
     if api_section_count > 1:
         raise ValueError("Duplicate [API] sections in LazyLibrarian config.ini.")
+    if api_section_count == 0 and general_section_count > 1:
+        raise ValueError("Duplicate [General] sections in LazyLibrarian config.ini.")
 
     if api_section_count == 1:
         target_section = "API"
@@ -283,6 +306,7 @@ def enable_lazylibrarian_api_in_config(
     sections, and oversized files.
     """
     original_bytes = _read_regular_config_bytes(config_path)
+    has_bom = original_bytes.startswith(b"\xef\xbb\xbf")
     original = _decode_config_bytes(original_bytes, str(config_path))
     target_section, section_exists, api_enabled, existing_key = _inspect_config_text(original)
     if api_enabled is True and existing_key:
@@ -298,7 +322,12 @@ def enable_lazylibrarian_api_in_config(
         "api_enabled": "True",
         "api_key": key,
     }
-    default_eol = "\r\n" if "\r\n" in original else "\n"
+    if "\r\n" in original:
+        default_eol = "\r\n"
+    elif "\r" in original:
+        default_eol = "\r"
+    else:
+        default_eol = "\n"
 
     if not section_exists:
         prefix = ""
@@ -309,7 +338,9 @@ def enable_lazylibrarian_api_in_config(
             f"api_enabled = True{default_eol}"
             f"api_key = {key}{default_eol}"
         )
-        _write_existing_regular_config(config_path, updated, original_bytes=original_bytes)
+        _write_existing_regular_config(
+            config_path, updated, original_bytes=original_bytes, preserve_bom=has_bom
+        )
         return key, True
 
     # Edit only the target section line-by-line so comments, blank lines, line endings,
@@ -328,7 +359,11 @@ def enable_lazylibrarian_api_in_config(
     for line in lines:
         stripped = line.strip()
         header = _parse_section_header(stripped)
-        if header is not None or (stripped.startswith("[") and stripped.endswith("]")):
+        if (
+            header is not None
+            or _is_subsection_header(stripped)
+            or (stripped.startswith("[") and stripped.endswith("]"))
+        ):
             if in_target:
                 _flush_missing()
             in_target = header == target_lower
@@ -344,6 +379,8 @@ def enable_lazylibrarian_api_in_config(
                     eol = "\r\n"
                 elif line.endswith("\n"):
                     eol = "\n"
+                elif line.endswith("\r"):
+                    eol = "\r"
                 else:
                     eol = ""
                 out.append(f"{left} = {desired[lower_left]}{eol}")
@@ -357,7 +394,9 @@ def enable_lazylibrarian_api_in_config(
         _flush_missing()
 
     updated = "".join(out)
-    _write_existing_regular_config(config_path, updated, original_bytes=original_bytes)
+    _write_existing_regular_config(
+        config_path, updated, original_bytes=original_bytes, preserve_bom=has_bom
+    )
     return key, True
 
 
@@ -389,7 +428,7 @@ def wait_for_lazylibrarian_ready(
     interval: float = 1.0,
 ) -> bool:
     """Poll LazyLibrarian's getVersion API until ready, failing fast on auth or disabled errors."""
-    if timeout <= 0:
+    if not (timeout > 0):
         return False
     try:
         clean_base = _validate_http_url("LazyLibrarian URL", base_url)
@@ -416,11 +455,11 @@ def wait_for_lazylibrarian_ready(
                     return False
                 if 200 <= status < 300:
                     raw_bytes = resp.read(MAX_READY_RESPONSE_BYTES + 1)
+                    raw = raw_bytes.decode("utf-8", errors="replace")
+                    lower_raw = raw.lower()
+                    if any(marker in lower_raw for marker in _AUTH_FAILURE_MARKERS):
+                        return False
                     if len(raw_bytes) <= MAX_READY_RESPONSE_BYTES:
-                        raw = raw_bytes.decode("utf-8", errors="replace")
-                        lower_raw = raw.lower()
-                        if any(marker in lower_raw for marker in _AUTH_FAILURE_MARKERS):
-                            return False
                         try:
                             parsed = json.loads(raw)
                         except ValueError:

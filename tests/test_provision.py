@@ -777,7 +777,7 @@ class TestProvisionHelpers(unittest.TestCase):
                 env_path = Path(".env")
                 env_path.write_text("", encoding="utf-8")
 
-                # f1: mode 0000 lazylibrarian/ reaches has_prowlarr_application and container fallback.
+                # Mode 0000 lazylibrarian/ reaches has_prowlarr_application and container fallback.
                 ll_dir = Path("lazylibrarian")
                 ll_dir.mkdir()
                 (ll_dir / "config.ini").write_text(
@@ -843,7 +843,7 @@ class TestProvisionHelpers(unittest.TestCase):
                         app_api_key="fromcontainer",
                     )
 
-                    # f8: container-read error stderr is sanitized (no raw ANSI ESC).
+                    # Container-read error stderr is sanitized (no raw ANSI ESC).
                     err_esc = io.StringIO()
                     with (
                         mock.patch(
@@ -879,7 +879,7 @@ class TestProvisionHelpers(unittest.TestCase):
                         )
                     self.assertNotIn("\x1b", err_esc.getvalue())
 
-                    # f9: user-disabled API read via container fallback stays silent.
+                    # User-disabled API read via container fallback stays silent.
                     err_dis = io.StringIO()
                     with (
                         mock.patch(
@@ -924,7 +924,7 @@ class TestProvisionHelpers(unittest.TestCase):
                 finally:
                     os.chmod(ll_dir, 0o700)
 
-                # f1 (NotADirectoryError): regular file at lazylibrarian path skips cleanly.
+                # Regular file at lazylibrarian path skips cleanly.
                 non_dir_ll = Path("ll_file")
                 non_dir_ll.write_text("not a dir", encoding="utf-8")
                 with (
@@ -955,7 +955,7 @@ class TestProvisionHelpers(unittest.TestCase):
                     )
                 has_nondir_mock.assert_not_called()
 
-                # f12: failed docker start skips wait_for_lazylibrarian_ready and registration.
+                # Failed docker start skips wait_for_lazylibrarian_ready and registration.
                 (ll_dir / "config.ini").write_text(
                     "[API]\napi_enabled = False\napi_key =\n",
                     encoding="utf-8",
@@ -996,7 +996,7 @@ class TestProvisionHelpers(unittest.TestCase):
                 ll_wait_fail.assert_not_called()
                 app_start_fail.assert_not_called()
 
-                # f10: missing PROWLARR_INDEXER_TAG skips seeding without creating an orphan tag.
+                # Missing PROWLARR_INDEXER_TAG skips seeding without creating an orphan tag.
                 env_path.write_text(
                     "PROWLARR_INDEXERS=sample_one\nPROWLARR_INDEXER_TAG=vpn\n",
                     encoding="utf-8",
@@ -1036,8 +1036,36 @@ class TestProvisionHelpers(unittest.TestCase):
                 idx_notag.assert_not_called()
                 self.assertIn("Warning", err_notag.getvalue())
 
-                # f2: ProwlarrTransportError from ensure_prowlarr_indexers warns cleanly.
+                # Symlink loop at lazylibrarian path warns and continues to indexers.
+                loop_dir = Path("ll_loop")
+                loop_dir.symlink_to(loop_dir)
                 env_path.write_text("PROWLARR_INDEXERS=sample_one\n", encoding="utf-8")
+                err_loop = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_flaresolverr_proxy",
+                        return_value=False,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.read_gluetun_http_proxy_credentials",
+                        return_value=None,
+                    ),
+                    mock.patch(
+                        "lib.provision.prowlarr_lib.ensure_prowlarr_indexers",
+                        return_value=([], []),
+                    ) as idx_loop,
+                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stderr", err_loop),
+                ):
+                    provision_lib.provision_prowlarr_integrations(
+                        "192.0.2.10", {}, env_path=env_path, lazylibrarian_dir=loop_dir
+                    )
+                idx_loop.assert_called_once()
+                self.assertIn("Warning", err_loop.getvalue())
+
+                # ProwlarrTransportError from ensure_prowlarr_indexers reports partial results.
+                env_path.write_text("PROWLARR_INDEXERS=sample_one\n", encoding="utf-8")
+                out_tx = io.StringIO()
                 err_tx = io.StringIO()
                 with (
                     mock.patch(
@@ -1054,14 +1082,18 @@ class TestProvisionHelpers(unittest.TestCase):
                     ),
                     mock.patch(
                         "lib.provision.prowlarr_lib.ensure_prowlarr_indexers",
-                        side_effect=prowlarr_lib.ProwlarrTransportError("timed out"),
+                        side_effect=prowlarr_lib.ProwlarrTransportError(
+                            "timed out", added=["sample_one"], warnings=["warn_one"]
+                        ),
                     ),
-                    mock.patch("sys.stdout", io.StringIO()),
+                    mock.patch("sys.stdout", out_tx),
                     mock.patch("sys.stderr", err_tx),
                 ):
                     provision_lib.provision_prowlarr_integrations(
                         "192.0.2.10", {}, env_path=env_path
                     )
+                self.assertIn("sample_one", out_tx.getvalue())
+                self.assertIn("warn_one", err_tx.getvalue())
                 self.assertIn("Warning", err_tx.getvalue())
                 self.assertIn("timed out", err_tx.getvalue())
             finally:

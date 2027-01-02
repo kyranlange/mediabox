@@ -291,7 +291,7 @@ class TestDozzleUsersGeneration(unittest.TestCase):
             users_yml = dozzle_dir / "users.yml"
             users_yml.write_text(_FAKE_USERS_YAML, encoding="utf-8")
 
-            # c2: check_dozzle_users_file_mode rejects any mode & 0o027 and allows 0640/0600.
+            # check_dozzle_users_file_mode rejects any mode & 0o027 and allows 0640/0600.
             for bad_mode in (0o644, 0o642, 0o641, 0o660):
                 os.chmod(users_yml, bad_mode)
                 with self.subTest(bad_mode=oct(bad_mode)), self.assertRaises(PermissionError):
@@ -301,7 +301,7 @@ class TestDozzleUsersGeneration(unittest.TestCase):
                 with self.subTest(good_mode=oct(good_mode)):
                     dozzle_lib.check_dozzle_users_file_mode(users_yml)
 
-            # f3: write_dozzle_users_file uses os.fchmod on dozzle_dir and tolerates EPERM.
+            # write_dozzle_users_file uses os.fchmod on dozzle_dir and tolerates EPERM on 0775.
             real_chmod = os.chmod
             dir_chmod_calls: list[object] = []
 
@@ -324,7 +324,21 @@ class TestDozzleUsersGeneration(unittest.TestCase):
             fchmod_mock.assert_called_once()
             self.assertEqual(dir_chmod_calls, [])
 
-            # f11: check_dozzle_session_secret_path allows absent/regular and refuses symlink/dir.
+            # World-writable directories (0o002) must still fail closed on EPERM.
+            os.chmod(dozzle_dir, 0o777)
+            with (
+                mock.patch(
+                    "lib.dozzle.os.fchmod",
+                    side_effect=PermissionError(1, "Operation not permitted"),
+                ),
+                self.assertRaises(PermissionError),
+            ):
+                dozzle_lib.write_dozzle_users_file(
+                    dozzle_dir, _FAKE_USERS_YAML, gid=os.getgid()
+                )
+            os.chmod(dozzle_dir, 0o775)
+
+            # check_dozzle_session_secret_path allows absent/regular and refuses symlink/dir.
             dozzle_lib.check_dozzle_session_secret_path(dozzle_dir)
             secret = dozzle_dir / "session_secret"
             secret.write_text("abc\n", encoding="utf-8")

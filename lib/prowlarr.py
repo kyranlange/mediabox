@@ -110,6 +110,17 @@ def _open_prowlarr_request(req: urllib.request.Request, *, timeout: float) -> An
 class ProwlarrTransportError(RuntimeError):
     """Raised when Prowlarr cannot be reached or times out over the network."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        added: list[str] | None = None,
+        warnings: list[str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.added: list[str] = list(added or ())
+        self.warnings: list[str] = list(warnings or ())
+
 
 def _is_int_id(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -181,7 +192,7 @@ def wait_for_prowlarr_ready(
     except ValueError:
         return False
 
-    if timeout <= 0:
+    if not (timeout > 0):
         return False
 
     status_url = f"{clean_base}/api/v1/system/status"
@@ -287,9 +298,12 @@ def get_prowlarr_tag_id(
         "/api/v1/tag",
     )
     for item in existing:
+        if not isinstance(item, dict):
+            continue
+        raw_label = item.get("label")
         if (
-            isinstance(item, dict)
-            and str(item.get("label", "")).strip().lower() == clean_label
+            isinstance(raw_label, str)
+            and raw_label.strip().lower() == clean_label
             and _is_int_id(item.get("id"))
         ):
             return item["id"]
@@ -707,8 +721,10 @@ def ensure_prowlarr_indexers(
                 timeout=timeout,
             )
             added.append(def_key)
-        except ProwlarrTransportError:
-            raise
+        except ProwlarrTransportError as exc:
+            raise ProwlarrTransportError(
+                str(exc), added=added, warnings=warnings
+            ) from exc
         except RuntimeError as exc:
             warnings.append(f"Could not add Prowlarr indexer '{def_key}': {exc}")
 

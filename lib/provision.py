@@ -1009,6 +1009,14 @@ def _provision_lazylibrarian_in_prowlarr(
         # Directory is likely mode 0700 owned by mediabox; continue to Prowlarr check
         # and container-read fallback rather than raising (Py 3.12) or timing out (Py 3.14).
         host_config_present = True
+    except OSError as exc:
+        safe_exc = sys_lib.sanitize_terminal_text(str(exc))
+        print(
+            f"Warning: could not stat {ll_conf} ({safe_exc}); skipping LazyLibrarian "
+            "Prowlarr integration.",
+            file=sys.stderr,
+        )
+        return True
 
     if not host_config_present:
         if ready_timeout <= 0 or not lazylibrarian_dir.is_dir():
@@ -1321,6 +1329,10 @@ def provision_prowlarr_integrations(
             base_url, prowlarr_key, indexer_defs, tag_ids=tag_ids
         )
     except prowlarr_lib.ProwlarrTransportError as exc:
+        if exc.added:
+            print(f"Added Prowlarr indexers from PROWLARR_INDEXERS: {', '.join(exc.added)}.")
+        for warning in exc.warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
         print(
             f"Warning: could not seed Prowlarr indexers ({exc}); "
             "stopping remaining indexer requests.",
