@@ -4691,7 +4691,7 @@ class TestPhase3MonitoringAndLogs(unittest.TestCase):
         if ci_path.is_file():
             self.assertIn("beszel/.env", ci_path.read_text(encoding="utf-8"))
 
-    def test_post_launch_syncs_beszel_pubkey_and_recreates_agent(self):
+    def test_post_launch_derives_beszel_pubkey_and_recreates_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             orig = Path.cwd()
@@ -4706,10 +4706,10 @@ class TestPhase3MonitoringAndLogs(unittest.TestCase):
             (root / "homepage").mkdir()
             mediabox.homepage_lib.ensure_homepage_env(root / "homepage")
             mediabox.env_lib.ensure_beszel_env(root / "beszel")
-            pubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBeszelHubKey"
-            (root / "beszel" / "data" / "id_ed25519.pub").write_text(
-                f"{pubkey}\n", encoding="utf-8"
+            (root / "beszel" / "data" / "id_ed25519").write_text(
+                "synthetic-private-key", encoding="utf-8"
             )
+            pubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBeszelHubKey"
 
             compose_calls: list[list[str]] = []
 
@@ -4736,6 +4736,11 @@ class TestPhase3MonitoringAndLogs(unittest.TestCase):
                         "discover_plex_url",
                         return_value=("http://192.168.1.50:32400", False),
                     ),
+                    mock.patch.object(
+                        mediabox.provision_lib,
+                        "derive_beszel_public_key_from_container",
+                        return_value=pubkey,
+                    ) as derive_key,
                     mock.patch("mediabox.subprocess.run", side_effect=fake_run),
                     mock.patch("sys.stdout", io.StringIO()),
                     mock.patch("sys.stderr", io.StringIO()),
@@ -4747,6 +4752,7 @@ class TestPhase3MonitoringAndLogs(unittest.TestCase):
                 os.chdir(orig)
 
             self.assertEqual(rc, 0)
+            derive_key.assert_called_once_with()
             self.assertEqual(mediabox.env_lib.read_env_var(root / "beszel" / ".env", "KEY"), pubkey)
             self.assertIn(
                 ["docker", "compose", "up", "-d", "--force-recreate", "beszel-agent"],
@@ -5311,7 +5317,7 @@ class TestPhase3ReviewFixes(unittest.TestCase):
 
             self.assertEqual(rc, 0)
             stderr = err.getvalue()
-            self.assertIn("id_ed25519.pub", stderr)
+            self.assertIn("id_ed25519", stderr)
             self.assertIn("beszel-agent", stderr)
             self.assertIn("/v1/health", stderr)
             self.assertIn("ntfy", stderr)

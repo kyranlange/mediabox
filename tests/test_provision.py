@@ -5,12 +5,14 @@ from __future__ import annotations
 import io
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from lib import discovery
+from lib import env as env_lib
 from lib import homepage as homepage_lib
 from lib import provision as provision_lib
 from lib import prowlarr as prowlarr_lib
@@ -58,6 +60,90 @@ class TestProvisionHelpers(unittest.TestCase):
                     provision_lib.sync_homepage_configs("192.0.2.10", "mediabox", 1000, 1000),
                     False,
                 )
+
+    def test_derive_beszel_public_key_from_container(self) -> None:
+        private_key = b"synthetic-private-key"
+        archive_bytes = io.BytesIO()
+        with tarfile.open(fileobj=archive_bytes, mode="w") as archive:
+            member = tarfile.TarInfo("id_ed25519")
+            member.size = len(private_key)
+            member.mode = 0o600
+            archive.addfile(member, io.BytesIO(private_key))
+
+        public_key = b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHubKey"
+        docker_cp = subprocess.CompletedProcess(
+            ["docker", "cp"], 0, stdout=archive_bytes.getvalue(), stderr=b""
+        )
+        ssh_keygen = subprocess.CompletedProcess(
+            ["ssh-keygen"], 0, stdout=public_key + b"\n", stderr=b""
+        )
+        with mock.patch("lib.provision.subprocess.run", side_effect=[docker_cp, ssh_keygen]) as run:
+            result = provision_lib.derive_beszel_public_key_from_container()
+
+        self.assertEqual(result, public_key.decode("ascii"))
+        self.assertEqual(
+            run.call_args_list[0].args[0],
+            ["docker", "cp", "beszel:/beszel_data/id_ed25519", "-"],
+        )
+        self.assertEqual(
+            run.call_args_list[1].args[0],
+            ["ssh-keygen", "-y", "-f", "/dev/stdin"],
+        )
+        self.assertEqual(run.call_args_list[1].kwargs["input"], private_key)
+
+    def test_derive_beszel_public_key_rejects_invalid_archive(self) -> None:
+        result = subprocess.CompletedProcess(
+            ["docker", "cp"], 0, stdout=b"not a tar archive", stderr=b""
+        )
+        with (
+            mock.patch("lib.provision.subprocess.run", return_value=result),
+            self.assertRaisesRegex(RuntimeError, "private key archive"),
+        ):
+            provision_lib.derive_beszel_public_key_from_container()
+
+    def test_provision_beszel_agent_key_persists_public_key_and_recreates_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_cwd = Path.cwd()
+            os.chdir(tmp)
+            try:
+                beszel_dir = Path("beszel")
+                env_lib.ensure_beszel_env(beszel_dir)
+                public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHubKey"
+                completed = subprocess.CompletedProcess(
+                    ["docker", "compose"], 0, stdout="", stderr=""
+                )
+                stdout = io.StringIO()
+                with (
+                    mock.patch(
+                        "lib.provision.vpn_lib.wait_for_file", return_value=True
+                    ) as wait_for_key,
+                    mock.patch(
+                        "lib.provision.derive_beszel_public_key_from_container",
+                        return_value=public_key,
+                    ),
+                    mock.patch("lib.provision.subprocess.run", return_value=completed) as run,
+                    mock.patch("sys.stdout", stdout),
+                ):
+                    provision_lib.provision_beszel_agent_key(
+                        beszel_dir=beszel_dir,
+                        wait_timeout=3.0,
+                    )
+
+                self.assertEqual(
+                    env_lib.read_env_var(beszel_dir / ".env", "KEY"),
+                    public_key,
+                )
+                self.assertEqual(
+                    wait_for_key.call_args.args[0],
+                    beszel_dir / "data" / "id_ed25519",
+                )
+                self.assertEqual(
+                    run.call_args.args[0],
+                    ["docker", "compose", "up", "-d", "--force-recreate", "beszel-agent"],
+                )
+                self.assertIn("Auto-populated Beszel agent public key", stdout.getvalue())
+            finally:
+                os.chdir(prev_cwd)
 
     def test_discover_and_sync_api_keys_updates_configs_without_leaking_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

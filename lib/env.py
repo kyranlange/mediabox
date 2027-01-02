@@ -263,16 +263,16 @@ def ensure_beszel_env(beszel_dir: Path = Path("beszel")) -> None:
         os.chmod(env_file, 0o600)
         return
 
-    content = (
-        "# Beszel agent key (populated automatically from beszel/data/id_ed25519.pub).\nKEY=\n"
-    )
+    content = "# Beszel agent key (populated automatically from the Hub SSH key).\nKEY=\n"
     write_secret_file(env_file, content, mode=0o600)
 
 
-def sync_beszel_agent_key(beszel_dir: Path = Path("beszel")) -> bool:
-    """Populate blank KEY= in beszel/.env from beszel/data/id_ed25519.pub without overwriting.
+def sync_beszel_agent_key(
+    beszel_dir: Path = Path("beszel"), *, public_key: str | None = None
+) -> bool:
+    """Populate blank KEY= from a supplied key or id_ed25519.pub without overwriting.
 
-    Returns True when KEY was written, False when already set or pubkey is not yet generated.
+    Returns True when KEY was written, False when already set or the key is unavailable.
     """
     env_file = beszel_dir / ".env"
     if env_file.is_symlink() or (env_file.exists() and not env_file.is_file()):
@@ -282,18 +282,30 @@ def sync_beszel_agent_key(beszel_dir: Path = Path("beszel")) -> bool:
     if current_key:
         return False
 
-    pub_file = beszel_dir / "data" / "id_ed25519.pub"
-    if pub_file.is_symlink():
-        raise RuntimeError(f"{pub_file} is a symlink; refusing to read Beszel public key.")
-    if not pub_file.is_file():
-        return False
+    if public_key is not None:
+        lines = public_key.splitlines()
+        if len(lines) != 1:
+            raise ValueError("Derived Beszel public key must be a single line.")
+        pubkey = lines[0].strip()
+        if (
+            len(pubkey.split()) < 2
+            or not pubkey.startswith("ssh-ed25519 ")
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in pubkey)
+        ):
+            raise ValueError("Derived Beszel public key is not a valid Ed25519 key.")
+    else:
+        pub_file = beszel_dir / "data" / "id_ed25519.pub"
+        if pub_file.is_symlink():
+            raise RuntimeError(f"{pub_file} is a symlink; refusing to read Beszel public key.")
+        if not pub_file.is_file():
+            return False
 
-    lines = [line.strip() for line in pub_file.read_text(encoding="utf-8").splitlines() if line]
-    if len(lines) != 1 or not lines[0].startswith("ssh-"):
-        raise ValueError(f"{pub_file} does not contain a valid single-line SSH public key.")
-    pubkey = lines[0]
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in pubkey):
-        raise ValueError(f"{pub_file} contains invalid control characters.")
+        lines = [line.strip() for line in pub_file.read_text(encoding="utf-8").splitlines() if line]
+        if len(lines) != 1 or not lines[0].startswith("ssh-"):
+            raise ValueError(f"{pub_file} does not contain a valid single-line SSH public key.")
+        pubkey = lines[0]
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in pubkey):
+            raise ValueError(f"{pub_file} contains invalid control characters.")
 
     if not env_file.is_file():
         ensure_beszel_env(beszel_dir)

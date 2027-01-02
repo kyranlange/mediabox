@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import getpass
+import io
 import os
 import shlex
 import subprocess
 import sys
+import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,6 +66,116 @@ def docker_service_cmd(action: str, container: str) -> bool:
         )
         return False
     return True
+
+
+def derive_beszel_public_key_from_container() -> str:
+    """Derive the Beszel Hub public key without writing its private key to disk."""
+    try:
+        copied = subprocess.run(
+            ["docker", "cp", "beszel:/beszel_data/id_ed25519", "-"],
+            capture_output=True,
+            check=False,
+            timeout=20,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Timed out copying the Beszel Hub private-key archive.") from exc
+    if copied.returncode != 0:
+        raise RuntimeError(
+            f"Could not copy the Beszel Hub private-key archive (docker cp exited "
+            f"with status {copied.returncode})."
+        )
+
+    try:
+        with tarfile.open(fileobj=io.BytesIO(copied.stdout), mode="r:") as archive:
+            members = archive.getmembers()
+            if (
+                len(members) != 1
+                or members[0].name != "id_ed25519"
+                or not members[0].isfile()
+                or members[0].size <= 0
+                or members[0].size > 64 * 1024
+            ):
+                raise RuntimeError("Docker returned an invalid Beszel private key archive.")
+            private_key_file = archive.extractfile(members[0])
+            if private_key_file is None:
+                raise RuntimeError("Docker returned an unreadable Beszel private key archive.")
+            private_key = private_key_file.read()
+            if len(private_key) != members[0].size:
+                raise RuntimeError("Docker returned a truncated Beszel private key archive.")
+    except (tarfile.TarError, OSError) as exc:
+        raise RuntimeError("Docker returned an invalid Beszel private key archive.") from exc
+
+    try:
+        derived = subprocess.run(
+            ["ssh-keygen", "-y", "-f", "/dev/stdin"],
+            input=private_key,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("ssh-keygen is unavailable; install openssh-client.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Timed out deriving the Beszel Hub public key.") from exc
+    if derived.returncode != 0:
+        raise RuntimeError(
+            f"ssh-keygen could not derive the Beszel Hub public key "
+            f"(exited with status {derived.returncode})."
+        )
+    try:
+        public_key = derived.stdout.decode("ascii").strip()
+    except UnicodeDecodeError as exc:
+        raise RuntimeError("ssh-keygen returned a non-ASCII Beszel public key.") from exc
+    if (
+        len(public_key.splitlines()) != 1
+        or len(public_key.split()) < 2
+        or not public_key.startswith("ssh-ed25519 ")
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in public_key)
+    ):
+        raise RuntimeError("ssh-keygen returned an invalid Beszel Ed25519 public key.")
+    return public_key
+
+
+def provision_beszel_agent_key(
+    beszel_dir: Path = Path("beszel"), *, wait_timeout: float = 20.0
+) -> None:
+    """Populate Beszel agent KEY from the Hub key and recreate the agent."""
+    env_file = beszel_dir / ".env"
+    if (
+        wait_timeout <= 0
+        or not env_file.is_file()
+        or (env_lib.read_env_var(env_file, "KEY") or "").strip()
+    ):
+        return
+
+    private_key = beszel_dir / "data" / "id_ed25519"
+    if not vpn_lib.wait_for_file(private_key, timeout=wait_timeout):
+        print(
+            f"Warning: timed out waiting for {private_key}; check 'docker compose logs beszel' "
+            "and re-run ./mediabox.sh so beszel-agent receives KEY=.",
+            file=sys.stderr,
+        )
+        return
+
+    try:
+        public_key = derive_beszel_public_key_from_container()
+        if not env_lib.sync_beszel_agent_key(beszel_dir, public_key=public_key):
+            return
+        print("Auto-populated Beszel agent public key in beszel/.env.")
+        recreate_agent = subprocess.run(
+            ["docker", "compose", "up", "-d", "--force-recreate", "beszel-agent"],
+            check=False,
+        )
+        if recreate_agent.returncode != 0:
+            print(
+                "Warning: could not recreate beszel-agent to load beszel/.env; "
+                "run 'docker compose up -d --force-recreate beszel-agent'.",
+                file=sys.stderr,
+            )
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        print(
+            f"Warning: could not automatically configure Beszel agent key ({exc}).", file=sys.stderr
+        )
 
 
 def sync_homepage_configs(locip: str, thishost: str, puid: int, pgid: int) -> bool:
@@ -1471,42 +1583,7 @@ def configure_post_launch(
     finally:
         docker_service_cmd_fn("start", "jackett")
 
-    # Auto-populate blank KEY= in beszel/.env from Beszel Hub's generated SSH public key
-    # so the local beszel-agent authenticates without mounting beszel/data (private key).
-    beszel_env = Path("beszel/.env")
-    if (
-        beszel_key_wait_timeout > 0
-        and beszel_env.is_file()
-        and not (env_lib.read_env_var(beszel_env, "KEY") or "").strip()
-    ):
-        beszel_pub = Path("beszel/data/id_ed25519.pub")
-        if vpn_lib.wait_for_file(beszel_pub, timeout=beszel_key_wait_timeout):
-            try:
-                if env_lib.sync_beszel_agent_key(Path("beszel")):
-                    print("Auto-populated Beszel agent public key in beszel/.env.")
-                    recreate_agent = subprocess.run(
-                        ["docker", "compose", "up", "-d", "--force-recreate", "beszel-agent"],
-                        check=False,
-                    )
-                    if recreate_agent.returncode != 0:
-                        print(
-                            "Warning: could not recreate beszel-agent to load beszel/.env; "
-                            "run 'docker compose up -d --force-recreate beszel-agent'.",
-                            file=sys.stderr,
-                        )
-            except (PermissionError, OSError, RuntimeError, ValueError) as exc:
-                print(
-                    f"Warning: could not sync Beszel agent public key ({exc}); "
-                    "copy the hub public key into beszel/.env (KEY=...) and run "
-                    "'docker compose up -d --force-recreate beszel-agent'.",
-                    file=sys.stderr,
-                )
-        else:
-            print(
-                f"Warning: timed out waiting for {beszel_pub}; check 'docker compose logs beszel' "
-                "and re-run ./mediabox.sh so beszel-agent receives KEY=.",
-                file=sys.stderr,
-            )
+    provision_beszel_agent_key(wait_timeout=beszel_key_wait_timeout)
 
     # Provision ntfy admin account and write-only publisher token once /v1/health reports
     # healthy, then wire WUD's optional ntfy batch trigger in wud/.env without overwriting edits.

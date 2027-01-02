@@ -305,6 +305,15 @@ class TestEnvHelpers(unittest.TestCase):
         self.assertFalse(env_lib.sync_beszel_agent_key(bdir))
         self.assertEqual(env_lib.read_env_var(beszel_env, "KEY"), sample_key)
 
+    def test_sync_beszel_agent_key_accepts_derived_public_key(self):
+        bdir = self.root / "beszel_derived"
+        env_lib.ensure_beszel_env(bdir)
+        public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHubKey"
+
+        self.assertTrue(env_lib.sync_beszel_agent_key(bdir, public_key=public_key))
+        self.assertEqual(env_lib.read_env_var(bdir / ".env", "KEY"), public_key)
+        self.assertEqual(stat.S_IMODE((bdir / ".env").stat().st_mode), 0o600)
+
     def test_ensure_recyclarr_env_creates_chmod_600_api_key_and_preserves_existing(self):
         rdir = self.root / "recyclarr"
         created = env_lib.ensure_recyclarr_env(rdir)

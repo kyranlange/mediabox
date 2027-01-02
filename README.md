@@ -43,7 +43,7 @@ Components include:
 
 *   [Ubuntu Server 24.04+](https://ubuntu.com/download/server) (includes Python 3.12+, stdlib only)
 *   [Private Internet Access](https://www.privateinternetaccess.com/) account (see the [Gluetun wiki](https://github.com/qdm12/gluetun-wiki) for other providers)
-*   Git, `curl`, and OpenSSL
+*   Git, `curl`, OpenSSL, and `openssh-client` (`ssh-keygen` derives Beszel's agent key)
 *   [Docker Engine](https://docs.docker.com/engine/install/ubuntu/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/)
 
 `mediabox.py` requires the `docker compose` v2 plugin and does not install or update Docker; Gluetun requires `/dev/net/tun` (enabled by default on Ubuntu Server).
@@ -52,7 +52,7 @@ Follow Docker's official guides above to install Docker Engine and the Compose p
 
 ```bash
 sudo apt update
-sudo apt install curl git openssl python3
+sudo apt install curl git openssl openssh-client python3
 docker compose version
 ```
 
