@@ -203,7 +203,14 @@ See [architecture.md](architecture.md#docker-socket-proxy--non-root-hardening) f
 
 ### Recyclarr (Space-Efficient Quality Profiles)
 
-- **What it syncs**: Daily at `04:00`, syncs `Space-Efficient 1080p` to Radarr (`HD Bluray + WEB`) and Sonarr (`WEB-1080p`) — HDR allowed, preferring smaller HEVC/x265 releases (`preferred_ratio: 0.0`) while blocking low-quality encodes.
+- **What it syncs**: Daily at `04:00`, syncs `Space-Efficient 1080p` to Radarr and Sonarr (exact rules live in `recyclarr/config/recyclarr.yml`):
+
+  | Setting | Behaviour |
+  | --- | --- |
+  | Qualities | Merged `1080p` (`Bluray`, `WEBDL`, `WEBRip`); Sonarr adds `HDTV-1080p` fallback; no 720p |
+  | Size caps | Lowered min (`10` MB/min Radarr, `5–8` MB/min Sonarr); `max: unlimited` so large files remain fallbacks |
+  | Preferred | `x265 (HD)` (`+2500`) > Radarr `<= 6 GB` (`+1000`) / `6–10 GB` (`+500`) or Sonarr `WEB-DL` (`+800`) > TRaSH tiers (`+50`–`+300`); HDR and `LQ` allowed |
+  | Blocked | `DV (w/o HDR fallback)`, `AV1`, `LQ (Release Title)`, `3D`, `BR-DISK`, `Extras`, `Upscaled` |
 - **Passive upgrades (no full library re-search)**: Pick `Space-Efficient 1080p` for new media (and in Seerr). To apply it to existing media without forcing a library-wide search, switch profiles via Radarr **Movies → Edit Movies** or Sonarr **Series → Mass Editor** without clicking Search.
 - **Customising**: Edit `recyclarr/config/recyclarr.yml`, preview with `docker exec recyclarr recyclarr sync --preview`, and apply with `docker exec recyclarr recyclarr sync`.
 
