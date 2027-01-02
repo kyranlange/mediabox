@@ -16,6 +16,7 @@ from lib import discovery, migrate
 from lib import env as env_lib
 from lib import homepage as homepage_lib
 from lib import immich as immich_lib
+from lib import lazylibrarian as lazylibrarian_lib
 from lib import notify as notify_lib
 from lib import plex as plex_lib
 from lib import prompts as prompts_lib
@@ -979,13 +980,169 @@ def provision_bazarr_defaults(
     return configured
 
 
+def _provision_lazylibrarian_in_prowlarr(
+    locip: str,
+    base_url: str,
+    prowlarr_key: str,
+    *,
+    lazylibrarian_dir: Path,
+    ready_timeout: float,
+    puid: int | None,
+    pgid: int | None,
+    local_username: str,
+    docker_service_cmd_fn: Callable[[str, str], object],
+) -> bool:
+    """Enable LazyLibrarian's API when unconfigured and connect it in Prowlarr.
+
+    Returns False only on ProwlarrTransportError so callers can skip remaining
+    Prowlarr requests when Prowlarr is unreachable.
+    """
+    ll_conf = lazylibrarian_dir / "config.ini"
+    if not ll_conf.exists() and not ll_conf.is_symlink():
+        if ready_timeout <= 0 or not lazylibrarian_dir.is_dir():
+            return True
+        running = discovery._list_running_containers(None)
+        if running is not None and "lazylibrarian" not in running:
+            return True
+        if not vpn_lib.wait_for_file(ll_conf, timeout=ready_timeout):
+            print(
+                f"Warning: timed out waiting for {ll_conf}; skipping LazyLibrarian "
+                "Prowlarr integration.",
+                file=sys.stderr,
+            )
+            return True
+
+    try:
+        if prowlarr_lib.has_prowlarr_application(base_url, prowlarr_key, "LazyLibrarian"):
+            return True
+    except prowlarr_lib.ProwlarrTransportError as exc:
+        print(
+            f"Warning: could not query LazyLibrarian in Prowlarr ({exc}); "
+            "skipping remaining Prowlarr steps.",
+            file=sys.stderr,
+        )
+        return False
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(
+            f"Warning: could not query LazyLibrarian in Prowlarr ({exc}).",
+            file=sys.stderr,
+        )
+        return True
+
+    try:
+        state = lazylibrarian_lib.read_lazylibrarian_api_state(ll_conf)
+    except PermissionError as exc:
+        state = None
+        if puid is not None and pgid is not None:
+            source = discovery.ServiceKeySource(
+                service="lazylibrarian",
+                host_relpath=ll_conf,
+                container="lazylibrarian",
+                container_path="/config/config.ini",
+                format="tautulli_ini",
+                homepage_var="",
+                kometa_section=None,
+            )
+            raw_text, err = discovery._read_container_config(source, puid, pgid, None)
+            if raw_text is not None:
+                try:
+                    fallback_state = lazylibrarian_lib.parse_lazylibrarian_api_state(raw_text)
+                except (RuntimeError, ValueError, OSError):
+                    fallback_state = None
+                if fallback_state is not None and fallback_state.api_key:
+                    state = fallback_state
+            else:
+                exc = PermissionError(f"{exc}; container read failed: {err}")
+        if state is None:
+            print(
+                f"Warning: could not read {ll_conf} ({exc}). As '{local_username}' or in "
+                "LazyLibrarian (Config -> Interface -> Enable API), enable the API and "
+                "re-run ./mediabox.sh.",
+                file=sys.stderr,
+            )
+            return True
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"Warning: could not read {ll_conf} ({exc}).", file=sys.stderr)
+        return True
+
+    if state.user_disabled:
+        return True
+
+    ll_key: str | None
+    if state.needs_enable:
+        stopped = docker_service_cmd_fn("stop", "lazylibrarian")
+        if stopped is False:
+            print(
+                "Warning: could not stop lazylibrarian before editing config.ini; "
+                "skipping LazyLibrarian Prowlarr integration.",
+                file=sys.stderr,
+            )
+            return True
+        try:
+            ll_key, patched = lazylibrarian_lib.enable_lazylibrarian_api_in_config(ll_conf)
+            if patched:
+                print(f"Enabled LazyLibrarian API in {ll_conf}.")
+        except (PermissionError, RuntimeError, ValueError, OSError) as exc:
+            print(
+                f"Warning: could not enable LazyLibrarian API in {ll_conf} ({exc}).",
+                file=sys.stderr,
+            )
+            return True
+        finally:
+            docker_service_cmd_fn("start", "lazylibrarian")
+    else:
+        ll_key = state.api_key
+
+    if not ll_key:
+        return True
+
+    ll_host_url = f"http://{locip}:{lazylibrarian_lib.DEFAULT_LAZYLIBRARIAN_PORT}"
+    if ready_timeout > 0 and not lazylibrarian_lib.wait_for_lazylibrarian_ready(
+        ll_host_url, ll_key, timeout=ready_timeout
+    ):
+        print(
+            f"Warning: LazyLibrarian API was not ready at {ll_host_url}; "
+            "skipping LazyLibrarian Prowlarr registration.",
+            file=sys.stderr,
+        )
+        return True
+
+    try:
+        if prowlarr_lib.ensure_prowlarr_application(
+            base_url,
+            prowlarr_key,
+            "LazyLibrarian",
+            app_url="http://lazylibrarian:5299",
+            app_api_key=ll_key,
+        ):
+            print("Connected LazyLibrarian (fullSync) in Prowlarr.")
+    except prowlarr_lib.ProwlarrTransportError as exc:
+        print(
+            f"Warning: could not connect LazyLibrarian in Prowlarr ({exc}); "
+            "skipping remaining Prowlarr steps.",
+            file=sys.stderr,
+        )
+        return False
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(
+            f"Warning: could not connect LazyLibrarian in Prowlarr ({exc}).",
+            file=sys.stderr,
+        )
+    return True
+
+
 def provision_prowlarr_integrations(
     locip: str,
     discovered_keys: dict[str, str],
     *,
     env_path: Path = Path(".env"),
     gluetun_dir: Path = Path("gluetun"),
+    lazylibrarian_dir: Path = Path("lazylibrarian"),
     ready_timeout: float = 0.0,
+    puid: int | None = None,
+    pgid: int | None = None,
+    local_username: str = storage_lib.LOCAL_USERNAME,
+    docker_service_cmd_fn: Callable[[str, str], object] = docker_service_cmd,
 ) -> None:
     """Idempotently configure Prowlarr proxies, *arr apps, and opt-in .env indexers."""
     prowlarr_key = _resolve_service_api_key(
@@ -1078,6 +1235,19 @@ def provision_prowlarr_integrations(
                 file=sys.stderr,
             )
 
+    if not _provision_lazylibrarian_in_prowlarr(
+        locip,
+        base_url,
+        prowlarr_key,
+        lazylibrarian_dir=lazylibrarian_dir,
+        ready_timeout=ready_timeout,
+        puid=puid,
+        pgid=pgid,
+        local_username=local_username,
+        docker_service_cmd_fn=docker_service_cmd_fn,
+    ):
+        return
+
     raw_indexers = _read_last_env_var(env_path, "PROWLARR_INDEXERS")
     try:
         indexer_defs = prowlarr_lib.parse_prowlarr_indexers_env(raw_indexers)
@@ -1148,7 +1318,8 @@ def print_prowlarr_migration_guidance(locip: str, jackett_dir: Path) -> None:
     )
     print(
         "  Sync *arr apps:     Settings -> Apps -> "
-        "http://sonarr:8989 | http://radarr:7878 | http://lidarr:8686"
+        "http://sonarr:8989 | http://radarr:7878 | http://lidarr:8686 | "
+        "http://lazylibrarian:5299"
     )
     print(
         "  Cleanup:            Remove old Jackett Torznab feeds in *arr once Prowlarr sync "
@@ -1458,7 +1629,13 @@ def configure_post_launch(
         locip, discovered_keys, ready_timeout=api_discovery_wait_timeout
     )
     provision_prowlarr_integrations(
-        locip, discovered_keys, ready_timeout=api_discovery_wait_timeout
+        locip,
+        discovered_keys,
+        ready_timeout=api_discovery_wait_timeout,
+        puid=puid,
+        pgid=pgid,
+        local_username=local_username,
+        docker_service_cmd_fn=docker_service_cmd_fn,
     )
 
     # Run Syncthing folder provisioning after Immich readiness so fresh installs

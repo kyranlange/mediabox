@@ -1,0 +1,306 @@
+"""Unit tests for lib.lazylibrarian config.ini API setup and readiness polling."""
+
+from __future__ import annotations
+
+import http.client
+import os
+import re
+import tempfile
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from lib import lazylibrarian as ll_lib
+
+
+class _FakeResponse:
+    """Minimal HTTP response context manager for mocked LazyLibrarian API calls."""
+
+    def __init__(self, body: bytes | str, status: int = 200) -> None:
+        self.status = status
+        self._raw = body.encode("utf-8") if isinstance(body, str) else body
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+class TestLazyLibrarian(unittest.TestCase):
+    """Tests for LazyLibrarian config.ini API parsing, patching, guards, and readiness."""
+
+    def test_parse_and_read_lazylibrarian_api_state(self) -> None:
+        # Fresh [API] section with disabled flag and empty key should be enabled.
+        fresh = "[API]\napi_enabled = False\napi_key =\n"
+        state = ll_lib.parse_lazylibrarian_api_state(fresh)
+        self.assertIsNone(state.api_key)
+        self.assertTrue(state.needs_enable)
+        self.assertFalse(state.user_disabled)
+
+        # Enabled [API] with valid key is ready for use.
+        enabled = "[API]\n# comment\napi_enabled = True\napi_key = deadbeef0123456789\n"
+        state = ll_lib.parse_lazylibrarian_api_state(enabled)
+        self.assertEqual(state.api_key, "deadbeef0123456789")
+        self.assertFalse(state.needs_enable)
+        self.assertFalse(state.user_disabled)
+
+        # Disabled [API] with an existing key means the user explicitly disabled it.
+        disabled = "[API]\n; comment\napi_enabled = False\napi_key = deadbeef0123456789\n"
+        state = ll_lib.parse_lazylibrarian_api_state(disabled)
+        self.assertIsNone(state.api_key)
+        self.assertFalse(state.needs_enable)
+        self.assertTrue(state.user_disabled)
+
+        # Enabled [API] with empty key still needs key generation.
+        empty_key = "[API]\napi_enabled = True\napi_key =\n"
+        state = ll_lib.parse_lazylibrarian_api_state(empty_key)
+        self.assertIsNone(state.api_key)
+        self.assertTrue(state.needs_enable)
+        self.assertFalse(state.user_disabled)
+
+        # Missing api_enabled with an existing key should be enabled without losing key.
+        missing_flag = "[API]\napi_key = deadbeef0123456789\n"
+        state = ll_lib.parse_lazylibrarian_api_state(missing_flag)
+        self.assertIsNone(state.api_key)
+        self.assertTrue(state.needs_enable)
+        self.assertFalse(state.user_disabled)
+
+        # Legacy [General] section fallback when [API] is absent.
+        legacy = "[General]\napi_enabled = 1\napi_key = legacykey123\n"
+        state = ll_lib.parse_lazylibrarian_api_state(legacy)
+        self.assertEqual(state.api_key, "legacykey123")
+        self.assertFalse(state.needs_enable)
+        self.assertFalse(state.user_disabled)
+
+        # Quoted API keys and comments are supported; read helper reads regular files.
+        quoted = '[API]\napi_enabled = True\napi_key = "abc123"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config.ini"
+            cfg.write_text(quoted, encoding="utf-8")
+            file_state = ll_lib.read_lazylibrarian_api_state(cfg)
+            self.assertEqual(file_state.api_key, "abc123")
+            self.assertFalse(file_state.needs_enable)
+            self.assertFalse(file_state.user_disabled)
+
+        # Invalid keys with whitespace or control chars raise ValueError without leaking secret.
+        for bad_key in ("secret with space", "secret\x1b[31m"):
+            with self.subTest(bad_key=bad_key):
+                with self.assertRaises(ValueError) as ctx:
+                    ll_lib.parse_lazylibrarian_api_state(
+                        f"[API]\napi_enabled = True\napi_key = {bad_key}\n"
+                    )
+                self.assertNotIn("secret", str(ctx.exception))
+
+    def test_enable_lazylibrarian_api_in_config_patches_in_place_and_preserves_formatting(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 1. Fresh [API] section gets enabled with a 32-char lowercase hex key and is idempotent.
+            fresh_cfg = base / "fresh.ini"
+            fresh_cfg.write_text(
+                "[General]\n"
+                "# keep general comment\n"
+                "http_port = 5299\n"
+                "\n"
+                "[API]\n"
+                "; keep api comment\n"
+                "api_enabled = False\n"
+                "api_key =\n"
+                "api_ro_key =\n",
+                encoding="utf-8",
+            )
+            key, changed = ll_lib.enable_lazylibrarian_api_in_config(fresh_cfg)
+            self.assertTrue(changed)
+            assert key is not None
+            self.assertRegex(key, re.compile(r"^[0-9a-f]{32}$"))
+            patched = fresh_cfg.read_text(encoding="utf-8")
+            self.assertIn("# keep general comment", patched)
+            self.assertIn("; keep api comment", patched)
+            self.assertIn("http_port = 5299", patched)
+            self.assertIn("api_enabled = True", patched)
+            self.assertIn(f"api_key = {key}", patched)
+            self.assertIn("api_ro_key =", patched)
+
+            key2, changed2 = ll_lib.enable_lazylibrarian_api_in_config(fresh_cfg)
+            self.assertFalse(changed2)
+            self.assertEqual(key2, key)
+            self.assertEqual(fresh_cfg.read_text(encoding="utf-8"), patched)
+
+            # 2. Legacy [General] section is updated in place without adding a duplicate [API].
+            legacy_cfg = base / "legacy.ini"
+            legacy_cfg.write_text(
+                "[General]\napi_enabled = 0\napi_key =\nhttp_port = 5299\n",
+                encoding="utf-8",
+            )
+            legacy_key, legacy_changed = ll_lib.enable_lazylibrarian_api_in_config(legacy_cfg)
+            self.assertTrue(legacy_changed)
+            assert legacy_key is not None
+            self.assertRegex(legacy_key, re.compile(r"^[0-9a-f]{32}$"))
+            legacy_text = legacy_cfg.read_text(encoding="utf-8")
+            self.assertNotIn("[API]", legacy_text)
+            self.assertIn("api_enabled = True", legacy_text)
+            self.assertIn(f"api_key = {legacy_key}", legacy_text)
+
+            # 3. Config without [API] or [General] API keys appends [API] cleanly at EOF.
+            bare_cfg = base / "bare.ini"
+            bare_cfg.write_text("[General]\nhttp_port = 5299", encoding="utf-8")
+            bare_key, bare_changed = ll_lib.enable_lazylibrarian_api_in_config(bare_cfg)
+            self.assertTrue(bare_changed)
+            assert bare_key is not None
+            self.assertRegex(bare_key, re.compile(r"^[0-9a-f]{32}$"))
+            bare_text = bare_cfg.read_text(encoding="utf-8")
+            self.assertIn("\n[API]\n", bare_text)
+            self.assertIn("api_enabled = True", bare_text)
+            self.assertIn(f"api_key = {bare_key}", bare_text)
+
+            # 4. User-disabled API (explicit False + existing key) is left untouched.
+            disabled_cfg = base / "disabled.ini"
+            disabled_text = "[API]\napi_enabled = False\napi_key = keepthiskey\n"
+            disabled_cfg.write_text(disabled_text, encoding="utf-8")
+            dis_key, dis_changed = ll_lib.enable_lazylibrarian_api_in_config(disabled_cfg)
+            self.assertIsNone(dis_key)
+            self.assertFalse(dis_changed)
+            self.assertEqual(disabled_cfg.read_text(encoding="utf-8"), disabled_text)
+
+            # 5. Missing api_enabled preserves an existing api_key.
+            omitted_cfg = base / "omitted.ini"
+            omitted_cfg.write_text("[API]\napi_key = existingkey123\n", encoding="utf-8")
+            om_key, om_changed = ll_lib.enable_lazylibrarian_api_in_config(omitted_cfg)
+            self.assertTrue(om_changed)
+            self.assertEqual(om_key, "existingkey123")
+            om_text = omitted_cfg.read_text(encoding="utf-8")
+            self.assertIn("api_enabled = True", om_text)
+            self.assertIn("api_key = existingkey123", om_text)
+
+    def test_read_and_enable_refuse_symlinks_and_oversized_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            real_dir = base / "real"
+            real_dir.mkdir()
+            real_cfg = real_dir / "config.ini"
+            real_cfg.write_text("[API]\napi_enabled = False\napi_key =\n", encoding="utf-8")
+
+            link_cfg = base / "config.ini"
+            link_cfg.symlink_to(real_cfg)
+            with self.assertRaises(RuntimeError):
+                ll_lib.read_lazylibrarian_api_state(link_cfg)
+            with self.assertRaises(RuntimeError):
+                ll_lib.enable_lazylibrarian_api_in_config(link_cfg)
+
+            link_dir = base / "linkdir"
+            link_dir.symlink_to(real_dir, target_is_directory=True)
+            with self.assertRaises(RuntimeError):
+                ll_lib.read_lazylibrarian_api_state(link_dir / "config.ini")
+            with self.assertRaises(RuntimeError):
+                ll_lib.enable_lazylibrarian_api_in_config(link_dir / "config.ini")
+
+            big_cfg = base / "big.ini"
+            with big_cfg.open("wb") as handle:
+                handle.write(b"a" * (ll_lib.MAX_CONFIG_BYTES + 1))
+            os.chmod(big_cfg, 0o600)
+            with self.assertRaises(RuntimeError):
+                ll_lib.read_lazylibrarian_api_state(big_cfg)
+            with self.assertRaises(RuntimeError):
+                ll_lib.enable_lazylibrarian_api_in_config(big_cfg)
+
+    def test_wait_for_lazylibrarian_ready(self) -> None:
+        seen_urls: list[str] = []
+        calls = 0
+
+        def fake_flaky(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            nonlocal calls
+            _ = timeout
+            seen_urls.append(req.full_url)
+            calls += 1
+            if calls == 1:
+                raise OSError("starting")
+            return _FakeResponse('{"version": "abc123"}', status=200)
+
+        with (
+            mock.patch("lib.lazylibrarian._open_lazylibrarian_request", side_effect=fake_flaky),
+            mock.patch("lib.lazylibrarian.time.sleep") as sleep_mock,
+        ):
+            self.assertTrue(
+                ll_lib.wait_for_lazylibrarian_ready(
+                    "http://192.0.2.10:5299", "ll-key", timeout=5.0, interval=0.1
+                )
+            )
+        self.assertEqual(calls, 2)
+        sleep_mock.assert_called_once()
+        parsed = urllib.parse.urlsplit(seen_urls[-1])
+        self.assertEqual(parsed.path, "/api")
+        params = urllib.parse.parse_qs(parsed.query)
+        self.assertEqual(params.get("apikey"), ["ll-key"])
+        self.assertEqual(params.get("cmd"), ["getVersion"])
+
+        # HTTP 401/403 and auth/disabled plain-text 200 responses fail fast on the first call.
+        for code in (401, 403):
+            with self.subTest(http_code=code):
+                http_err = urllib.error.HTTPError(
+                    "http://192.0.2.10:5299/api",
+                    code,
+                    "err",
+                    http.client.HTTPMessage(),
+                    None,
+                )
+                with (
+                    mock.patch(
+                        "lib.lazylibrarian._open_lazylibrarian_request",
+                        side_effect=http_err,
+                    ) as open_mock,
+                    mock.patch("lib.lazylibrarian.time.sleep") as sleep_fast,
+                ):
+                    self.assertFalse(
+                        ll_lib.wait_for_lazylibrarian_ready(
+                            "http://192.0.2.10:5299", "ll-key", timeout=5.0, interval=0.1
+                        )
+                    )
+                self.assertEqual(open_mock.call_count, 1)
+                sleep_fast.assert_not_called()
+
+        for msg in ("Incorrect API key", "Missing api key", "API not enabled"):
+            with self.subTest(body=msg):
+                with (
+                    mock.patch(
+                        "lib.lazylibrarian._open_lazylibrarian_request",
+                        return_value=_FakeResponse(msg, status=200),
+                    ) as open_mock,
+                    mock.patch("lib.lazylibrarian.time.sleep") as sleep_fast,
+                ):
+                    self.assertFalse(
+                        ll_lib.wait_for_lazylibrarian_ready(
+                            "http://192.0.2.10:5299", "ll-key", timeout=5.0, interval=0.1
+                        )
+                    )
+                self.assertEqual(open_mock.call_count, 1)
+                sleep_fast.assert_not_called()
+
+        # Invalid URL or API key returns False immediately with zero network calls.
+        with mock.patch("lib.lazylibrarian._open_lazylibrarian_request") as open_invalid:
+            self.assertFalse(ll_lib.wait_for_lazylibrarian_ready("ftp://bad:5299", "ll-key"))
+            self.assertFalse(
+                ll_lib.wait_for_lazylibrarian_ready("http://192.0.2.10:5299", "bad key")
+            )
+            open_invalid.assert_not_called()
+
+        # Redirects must be refused so the apikey query parameter is never forwarded.
+        handler = ll_lib._NoRedirectHandler()
+        req = urllib.request.Request("http://192.0.2.10:5299/api?cmd=getVersion")
+        self.assertIsNone(
+            handler.redirect_request(
+                req, None, 302, "Found", http.client.HTTPMessage(), "http://evil.invalid/"
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -543,6 +543,119 @@ class TestProwlarrIntegrations(unittest.TestCase):
         ):
             prowlarr_lib.ensure_prowlarr_tag("http://prowlarr:9696", "pr-key", "vpn")
 
+    def test_ensure_prowlarr_application_supports_lazylibrarian_and_has_prowlarr_application(
+        self,
+    ) -> None:
+        posted: list[dict[str, Any]] = []
+        existing: list[dict[str, Any]] = []
+
+        def fake_open(req: urllib.request.Request, *, timeout: float) -> _FakeResponse:
+            _ = timeout
+            method = req.get_method()
+            path = urllib.parse.urlsplit(req.full_url).path
+            if method == "GET" and path == "/api/v1/applications":
+                return _FakeResponse(existing)
+            if method == "GET" and path == "/api/v1/applications/schema":
+                return _FakeResponse(
+                    [
+                        {
+                            "name": "LazyLibrarian",
+                            "implementation": "LazyLibrarian",
+                            "configContract": "LazyLibrarianSettings",
+                            "syncLevel": "addOnly",
+                            "fields": [
+                                {"name": "prowlarrUrl", "value": "http://localhost:9696"},
+                                {"name": "baseUrl", "value": "http://localhost:5299"},
+                                {"name": "apiKey", "value": ""},
+                                {"name": "syncCategories", "value": [7000, 7020, 8000]},
+                            ],
+                        }
+                    ]
+                )
+            if method == "POST" and path == "/api/v1/applications":
+                body = json.loads((req.data or b"{}").decode("utf-8"))
+                posted.append(body)
+                return _FakeResponse(body, status=201)
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        with mock.patch("lib.prowlarr._open_prowlarr_request", side_effect=fake_open):
+            self.assertFalse(
+                prowlarr_lib.has_prowlarr_application(
+                    "http://prowlarr:9696", "prowlarr-secret", "LazyLibrarian"
+                )
+            )
+            self.assertTrue(
+                prowlarr_lib.ensure_prowlarr_application(
+                    "http://prowlarr:9696",
+                    "prowlarr-secret",
+                    "LazyLibrarian",
+                    app_url="http://lazylibrarian:5299",
+                    app_api_key="ll-secret",
+                )
+            )
+            self.assertEqual(len(posted), 1)
+            payload = posted[0]
+            self.assertEqual(payload["syncLevel"], "fullSync")
+            fields = {f["name"]: f["value"] for f in payload["fields"]}
+            self.assertEqual(fields["prowlarrUrl"], "http://prowlarr:9696")
+            self.assertEqual(fields["baseUrl"], "http://lazylibrarian:5299")
+            self.assertEqual(fields["apiKey"], "ll-secret")
+            self.assertEqual(fields["syncCategories"], [7000, 7020, 8000])
+
+            existing.append({**payload, "implementation": "lazylibrarian"})
+            self.assertTrue(
+                prowlarr_lib.has_prowlarr_application(
+                    "http://prowlarr:9696", "prowlarr-secret", "LazyLibrarian"
+                )
+            )
+            self.assertFalse(
+                prowlarr_lib.ensure_prowlarr_application(
+                    "http://prowlarr:9696",
+                    "prowlarr-secret",
+                    "LazyLibrarian",
+                    app_url="http://lazylibrarian:5299",
+                    app_api_key="ll-secret",
+                )
+            )
+            self.assertEqual(len(posted), 1)
+
+        with self.assertRaises(ValueError):
+            prowlarr_lib.has_prowlarr_application(
+                "http://prowlarr:9696", "prowlarr-secret", "UnknownApp"
+            )
+
+        with (
+            mock.patch(
+                "lib.prowlarr._open_prowlarr_request",
+                return_value=_FakeResponse({"error": "bad"}),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            prowlarr_lib.has_prowlarr_application(
+                "http://prowlarr:9696", "prowlarr-secret", "LazyLibrarian"
+            )
+
+        with mock.patch(
+            "lib.prowlarr._open_prowlarr_request",
+            side_effect=OSError("fail prowlarr-secret ll-secret"),
+        ):
+            with self.assertRaises(prowlarr_lib.ProwlarrTransportError) as ctx_has:
+                prowlarr_lib.has_prowlarr_application(
+                    "http://prowlarr:9696", "prowlarr-secret", "LazyLibrarian"
+                )
+            self.assertNotIn("prowlarr-secret", str(ctx_has.exception))
+
+            with self.assertRaises(RuntimeError) as ctx_app:
+                prowlarr_lib.ensure_prowlarr_application(
+                    "http://prowlarr:9696",
+                    "prowlarr-secret",
+                    "LazyLibrarian",
+                    app_url="http://lazylibrarian:5299",
+                    app_api_key="ll-secret",
+                )
+            self.assertNotIn("prowlarr-secret", str(ctx_app.exception))
+            self.assertNotIn("ll-secret", str(ctx_app.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,7 @@ SUPPORTED_APPLICATIONS: dict[str, str] = {
     "sonarr": "Sonarr",
     "radarr": "Radarr",
     "lidarr": "Lidarr",
+    "lazylibrarian": "LazyLibrarian",
 }
 
 _TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -468,6 +469,28 @@ def ensure_prowlarr_vpn_http_proxy(
         secrets=(password,),
     )
     return True
+
+
+def has_prowlarr_application(
+    base_url: str,
+    api_key: str,
+    implementation: str,
+    *,
+    timeout: float = 10.0,
+) -> bool:
+    """Return True when Prowlarr already has an application matching implementation."""
+    canonical_impl = SUPPORTED_APPLICATIONS.get(implementation.strip().lower())
+    if canonical_impl is None:
+        raise ValueError(f"Unsupported Prowlarr application: {implementation!r}")
+    existing = _require_list(
+        _prowlarr_json(base_url, api_key, "GET", "/api/v1/applications", timeout=timeout),
+        "/api/v1/applications",
+    )
+    return any(
+        isinstance(item, dict)
+        and str(item.get("implementation", "")).lower() == canonical_impl.lower()
+        for item in existing
+    )
 
 
 def ensure_prowlarr_application(
