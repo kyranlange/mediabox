@@ -238,11 +238,11 @@ def ensure_bazarr_defaults(
     ):
         form_pairs.extend(
             [
-                ("settings-general-use_sonarr", "True"),
+                ("settings-general-use_sonarr", "true"),
                 ("settings-sonarr-ip", clean_sonarr_host),
                 ("settings-sonarr-port", str(clean_sonarr_port)),
                 ("settings-sonarr-base_url", ""),
-                ("settings-sonarr-ssl", "False"),
+                ("settings-sonarr-ssl", "false"),
                 ("settings-sonarr-apikey", clean_sonarr_key),
             ]
         )
@@ -255,11 +255,11 @@ def ensure_bazarr_defaults(
     ):
         form_pairs.extend(
             [
-                ("settings-general-use_radarr", "True"),
+                ("settings-general-use_radarr", "true"),
                 ("settings-radarr-ip", clean_radarr_host),
                 ("settings-radarr-port", str(clean_radarr_port)),
                 ("settings-radarr-base_url", ""),
-                ("settings-radarr-ssl", "False"),
+                ("settings-radarr-ssl", "false"),
                 ("settings-radarr-apikey", clean_radarr_key),
             ]
         )
@@ -310,9 +310,9 @@ def ensure_bazarr_defaults(
         form_pairs.extend(
             [
                 ("languages-profiles", json.dumps([english_profile])),
-                ("settings-general-serie_default_enabled", "True"),
+                ("settings-general-serie_default_enabled", "true"),
                 ("settings-general-serie_default_profile", "1"),
-                ("settings-general-movie_default_enabled", "True"),
+                ("settings-general-movie_default_enabled", "true"),
                 ("settings-general-movie_default_profile", "1"),
             ]
         )

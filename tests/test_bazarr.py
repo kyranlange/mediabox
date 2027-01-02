@@ -99,16 +99,16 @@ class TestBazarrProvisioning(unittest.TestCase):
         assert body is not None
         form = urllib.parse.parse_qs(body.decode("utf-8"))
 
-        self.assertEqual(form["settings-general-use_sonarr"], ["True"])
+        self.assertEqual(form["settings-general-use_sonarr"], ["true"])
         self.assertEqual(form["settings-sonarr-ip"], ["sonarr"])
         self.assertEqual(form["settings-sonarr-port"], ["8989"])
-        self.assertEqual(form["settings-sonarr-ssl"], ["False"])
+        self.assertEqual(form["settings-sonarr-ssl"], ["false"])
         self.assertEqual(form["settings-sonarr-apikey"], ["sonarr-key"])
 
-        self.assertEqual(form["settings-general-use_radarr"], ["True"])
+        self.assertEqual(form["settings-general-use_radarr"], ["true"])
         self.assertEqual(form["settings-radarr-ip"], ["radarr"])
         self.assertEqual(form["settings-radarr-port"], ["7878"])
-        self.assertEqual(form["settings-radarr-ssl"], ["False"])
+        self.assertEqual(form["settings-radarr-ssl"], ["false"])
         self.assertEqual(form["settings-radarr-apikey"], ["radarr-key"])
 
         self.assertEqual(
@@ -143,9 +143,9 @@ class TestBazarrProvisioning(unittest.TestCase):
                 },
             ],
         )
-        self.assertEqual(form["settings-general-serie_default_enabled"], ["True"])
+        self.assertEqual(form["settings-general-serie_default_enabled"], ["true"])
         self.assertEqual(form["settings-general-serie_default_profile"], ["1"])
-        self.assertEqual(form["settings-general-movie_default_enabled"], ["True"])
+        self.assertEqual(form["settings-general-movie_default_enabled"], ["true"])
         self.assertEqual(form["settings-general-movie_default_profile"], ["1"])
         self.assertEqual(
             task_payloads,
